@@ -13,6 +13,7 @@
 use crate::android;
 use crate::windows as winapps;
 use crate::boot;
+use crate::hardware;
 use crate::defaults;
 use crate::desktop;
 use crate::dotfiles;
@@ -177,6 +178,13 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
     if !manifest.system.is_empty() {
         step("Configuring system");
         system::apply(&manifest.system, ctx)?;
+    }
+
+    if full {
+        // Fixes for hardware that's actually in this machine (no-op elsewhere).
+        // Detected from the live /sys, which is the target's own hardware in
+        // the ISO installer's chroot too.
+        hardware::apply(ctx)?;
     }
 
     if full && !manifest.users.is_empty() {
