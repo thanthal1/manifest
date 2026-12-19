@@ -85,12 +85,35 @@ const DESKTOP_BASE: &[&str] = &[
     // `mesa` provides hardware GL *and* the llvmpipe software GL fallback;
     // `vulkan-swrast` (lavapipe) is a software Vulkan device, which is what lets
     // Vulkan-first toolkits like GTK4/libadwaita fall back to the CPU when no
-    // usable GPU Vulkan exists. On real hardware these are no-ops — the hardware
-    // driver is preferred; they only kick in when the GPU can't do the job.
+    // usable GPU Vulkan exists. On real hardware the hardware driver is
+    // preferred, but only if it is installed: Mesa's Vulkan drivers are
+    // separate packages, added per GPU by `vulkan_drivers_for` in `resolve`.
     "mesa",
     "vulkan-icd-loader",
     "vulkan-swrast",
 ];
+
+/// The hardware Vulkan driver for each GPU vendor present. DESKTOP_BASE ships
+/// lavapipe as the safety net; without the real driver beside it, lavapipe is
+/// the *only* Vulkan device, and GTK 4 (Vulkan by default since 4.16) draws
+/// every window on the CPU: apps take seconds to open, worst on a laptop in
+/// power-saver. NVIDIA is left to the manifest: its Vulkan driver depends on
+/// which NVIDIA driver it chooses (`nvidia-utils` brings its own, nouveau
+/// wants `vulkan-nouveau`), which manifests already gate on `gpu == nvidia`.
+pub fn vulkan_drivers_for(vendors: &[&str]) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for v in vendors {
+        let pkg = match *v {
+            "intel" => "vulkan-intel",
+            "amd" => "vulkan-radeon",
+            _ => continue,
+        };
+        if !out.contains(&pkg) {
+            out.push(pkg);
+        }
+    }
+    out
+}
 
 /// System services every graphical system wants enabled.
 const DESKTOP_BASE_SERVICES: &[&str] = &["NetworkManager"];
@@ -238,6 +261,9 @@ pub fn resolve(manifest: &Manifest) -> Result<Option<Resolved>> {
         }
     };
     for &p in DESKTOP_BASE {
+        push(p, &mut packages);
+    }
+    for p in vulkan_drivers_for(&crate::conditions::gpu_vendors()) {
         push(p, &mut packages);
     }
     // Command-line clipboard tools, matched to the session type. Without these,
@@ -976,6 +1002,20 @@ mod tests {
         // match list (the prose comment may mention it; the case arm may not).
         assert!(GPU_FALLBACK.contains("vmwgfx|vboxvideo|qxl|bochs|bochs-drm|cirrus)"));
         assert!(!GPU_FALLBACK.contains("virtio)") && !GPU_FALLBACK.contains("|virtio"));
+    }
+
+    #[test]
+    fn hardware_vulkan_driver_sits_beside_the_software_one() {
+        // the bug this guards: lavapipe alone made GTK 4 render on the CPU
+        assert_eq!(vulkan_drivers_for(&["intel"]), vec!["vulkan-intel"]);
+        assert_eq!(vulkan_drivers_for(&["amd"]), vec!["vulkan-radeon"]);
+        // hybrid laptops get their integrated GPU's driver; NVIDIA and virtual
+        // GPUs are left alone
+        assert_eq!(vulkan_drivers_for(&["intel", "nvidia"]), vec!["vulkan-intel"]);
+        assert_eq!(vulkan_drivers_for(&["amd", "intel", "amd"]), vec!["vulkan-radeon", "vulkan-intel"]);
+        assert!(vulkan_drivers_for(&["nvidia"]).is_empty());
+        assert!(vulkan_drivers_for(&["virtio", "vbox", "vmware", "qemu"]).is_empty());
+        assert!(DESKTOP_BASE.contains(&"vulkan-swrast"));
     }
 
     #[test]

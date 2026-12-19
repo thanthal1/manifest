@@ -228,6 +228,29 @@ fn gpu_vendor_from_text(l: &str) -> Option<&'static str> {
     }
 }
 
+/// Every GPU vendor on the PCI bus (display-class devices, `0x03xxxx`), in bus
+/// order, without repeats. Unlike `detect_gpu`, which names one GPU for `when`
+/// conditions, this sees both halves of a hybrid laptop (Intel + NVIDIA).
+pub fn gpu_vendors() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    let Ok(devs) = std::fs::read_dir("/sys/bus/pci/devices") else { return out };
+    let mut devs: Vec<_> = devs.flatten().map(|d| d.path()).collect();
+    devs.sort();
+    for dev in devs {
+        let class = std::fs::read_to_string(dev.join("class")).unwrap_or_default();
+        if !class.trim().starts_with("0x03") {
+            continue;
+        }
+        let vendor = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
+        if let Some(v) = gpu_vendor_from_pci_id(vendor.trim()) {
+            if !out.contains(&v) {
+                out.push(v);
+            }
+        }
+    }
+    out
+}
+
 fn gpu_vendor_from_pci_id(id: &str) -> Option<&'static str> {
     match id.to_ascii_lowercase().as_str() {
         "0x10de" => Some("nvidia"),
