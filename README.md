@@ -183,6 +183,10 @@ theme, or select a completely different one:
 }
 ```
 
+On greetd, `"greeter_command": "/usr/local/bin/aqua-greeter"` runs another
+greeter (one you've installed, like a desktop shell's own login screen) in
+place of tuigreet.
+
 `accent`/`panel`/`background`/`font` restyle the bundled SDDM theme;
 `"theme": "sugar-candy"` (with the package installed) selects *that* theme and
 skips ours entirely — it's a default, never a lock-in. The lock screen

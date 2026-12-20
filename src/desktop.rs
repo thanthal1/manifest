@@ -466,6 +466,25 @@ fn needs_dm_switch(current: Option<&str>, target: &str) -> bool {
 pub const TUIGREET_THEME: &str =
     "border=magenta;text=white;prompt=green;time=cyan;action=magenta;button=white;container=black;input=white";
 
+/// greetd's `default_session` command: the manifest's own greeter when it
+/// names one, otherwise tuigreet (themed, and pre-selecting the session when
+/// it's known). Returned ready to sit inside a TOML basic string.
+pub fn greetd_command(greeter_command: Option<&str>, tuigreet_theme: Option<&str>, session_exec: &str) -> String {
+    let command = match greeter_command.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(custom) => custom.to_string(),
+        None => {
+            let theme = tuigreet_theme.unwrap_or(TUIGREET_THEME);
+            let base = format!("tuigreet --time --remember --theme '{theme}'");
+            if session_exec.is_empty() {
+                base
+            } else {
+                format!("{base} --cmd {session_exec}")
+            }
+        }
+    };
+    command.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 const SDDM_THEME_QML: &str = include_str!("../assets/sddm-theme/Main.qml");
 const SDDM_THEME_METADATA: &str = include_str!("../assets/sddm-theme/metadata.desktop");
 
@@ -493,15 +512,11 @@ fn configure_display_manager(
         // greetd has no session picker of its own; tuigreet provides one, and
         // we can pre-select the environment via --cmd when we know it.
         "greetd" => {
-            let theme = login
-                .and_then(|l| l.tuigreet_theme.as_deref())
-                .unwrap_or(TUIGREET_THEME);
-            let base = format!("tuigreet --time --remember --theme '{theme}'");
-            let command = if session_exec.is_empty() {
-                base
-            } else {
-                format!("{base} --cmd {session_exec}")
-            };
+            let command = greetd_command(
+                login.and_then(|l| l.greeter_command.as_deref()),
+                login.and_then(|l| l.tuigreet_theme.as_deref()),
+                session_exec,
+            );
             let toml = format!(
                 "[terminal]\nvt = 1\n\n[default_session]\ncommand = \"{command}\"\nuser = \"greeter\"\n"
             );
@@ -944,6 +959,22 @@ mod tests {
     fn manifest_with_desktop(desktop: &str) -> Manifest {
         let json = format!(r#"{{"schema_version":"1.0.0","desktop":"{desktop}"}}"#);
         Manifest::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn greetd_uses_tuigreet_unless_the_manifest_names_a_greeter() {
+        // the default is exactly what was always written
+        assert_eq!(
+            greetd_command(None, None, "niri-session"),
+            format!("tuigreet --time --remember --theme '{TUIGREET_THEME}' --cmd niri-session")
+        );
+        assert_eq!(greetd_command(None, Some("text=white"), ""), "tuigreet --time --remember --theme 'text=white'");
+        // a greeter of the manifest's own replaces tuigreet entirely
+        assert_eq!(greetd_command(Some("/usr/local/bin/aqua-greeter"), Some("text=white"), "niri-session"), "/usr/local/bin/aqua-greeter");
+        // blank means "not set"
+        assert!(greetd_command(Some("  "), None, "niri-session").starts_with("tuigreet "));
+        // it sits inside a TOML basic string
+        assert_eq!(greetd_command(Some(r#"sh -c "x\y""#), None, ""), r#"sh -c \"x\\y\""#);
     }
 
     #[test]

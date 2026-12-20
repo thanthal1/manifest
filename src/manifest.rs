@@ -879,7 +879,8 @@ pub struct Meta {
 /// installed SDDM theme name (e.g. `"breeze"`, `"sugar-candy"` — install its
 /// package in `packages`) and ours is not shipped or selected at all. For
 /// **greetd/tuigreet** (Niri/Sway/i3 …), `tuigreet_theme` overrides the colour
-/// spec. Everything here is optional.
+/// spec, and `greeter_command` replaces tuigreet with another greeter (e.g. a
+/// desktop shell's own login screen). Everything here is optional.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Login {
     /// SDDM theme name. Unset / `"manifest"` = the bundled theme (styled by the
@@ -897,6 +898,10 @@ pub struct Login {
     /// Override the greetd/tuigreet colour spec (see
     /// [`crate::desktop::TUIGREET_THEME`] for the syntax).
     pub tuigreet_theme: Option<String>,
+    /// greetd only: the greeter to run instead of tuigreet, e.g.
+    /// `"/usr/local/bin/aqua-greeter"`. It must already be installed; tuigreet
+    /// stays the default whenever this is unset or empty.
+    pub greeter_command: Option<String>,
 }
 
 /// Display / scaling settings.
