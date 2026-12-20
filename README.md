@@ -21,10 +21,16 @@ setups and edit config visually (the node-graph "Designer"). The manifest
 lifecycle (`export` / `diff` / `sync` / `history` / `rollback`) is implemented.
 
 Beyond Arch itself, a manifest can also declare **foreign software**: a `strata`
-block runs **Debian/Ubuntu/Fedora/Alpine** apps beside `pacman`, and an `android`
-block runs **Android apps via Waydroid** — both launchable from your normal menu.
-See [Foreign software](#foreign-software-run-non-arch-apps) below and
+block runs **Debian/Ubuntu/Fedora/Alpine** apps beside `pacman`, an `android`
+block runs **Android apps via Waydroid**, and a `windows` block runs **Windows
+apps** under Wine or, for what Wine can't run, in a Windows VM whose apps show up
+as ordinary windows. All of them launch from your normal menu. See
+[Foreign software](#foreign-software-run-non-arch-apps) below and
 [HANDOFF.md](HANDOFF.md) for the full map and what's verified.
+
+Every `pacman` run also snapshots the exact package versions, so a bad update
+is one `manifest restore-versions` away from undone
+([History, rollback and package versions](#history-rollback-and-package-versions)).
 
 The core install flow:
 
@@ -39,7 +45,73 @@ The core install flow:
 | `post_install` hooks | author shell, run last |
 
 > Network, disk, partitioning and filesystem are **not** the manifest's job —
-> they belong to the ISO's TUI layer.
+> they belong to the installer ([The installer and the ISO](#the-installer-and-the-iso)).
+
+## Contents
+
+- [A manifest at a glance](#a-manifest-at-a-glance): every top-level field
+- Setting up the system: [Bootloader](#bootloader) ·
+  [Dotfiles](#dotfiles) · [Declarative config](#declarative-config-instead-of-hooks) ·
+  [Theme, wallpaper and keybindings](#theme-wallpaper-and-keybindings) ·
+  [System basics](#system-basics) · [Kernels](#kernels-always-one-switchable) ·
+  [Desktops](#desktops-one-field-full-setup)
+- Making it adapt: [Adaptive manifests](#adaptive-manifests-variables-conditions-machine-detection) ·
+  [Display scaling & settings app](#display-scaling--settings-app) ·
+  [Login screen](#login-screen) · [Touchpad gestures](#touchpad-gestures) ·
+  [Plugins](#plugins-new-blocks-without-bloating-the-core)
+- Beyond Arch: [Foreign software](#foreign-software-run-non-arch-apps)
+  (strata, Android, [Windows apps](#windows-apps)) ·
+  [Missing commands and foreign files](#missing-commands-and-foreign-files)
+- Done for you: [Hardware fixes](#hardware-fixes-automatic)
+- Living with it: [History, rollback and package versions](#history-rollback-and-package-versions) ·
+  [System Snapshots app](#system-snapshots-app) · [Commands](#commands)
+- Getting it: [The installer and the ISO](#the-installer-and-the-iso) ·
+  [Try it](#try-it-safely-anywhere) · [Packaging and updates](#packaging-and-updates)
+- Sharing: [Sharing manifests](#sharing-manifests-marketplace-tooling)
+
+## A manifest at a glance
+
+A manifest is one JSON file. Only `schema_version` is required; everything
+else is optional and opt-in by presence.
+
+```json
+{
+  "schema_version": "1.0.0",
+  "meta": { "name": "my-setup", "author": "you", "description": "…", "tags": ["niri"], "version": "1.0" },
+  "desktop": "niri",
+  "repos": { "multilib": true },
+  "packages": ["firefox", "neovim", "ripgrep"],
+  "services": { "system": ["bluetooth.service"], "user": ["pipewire.service"] }
+}
+```
+
+- **`meta`**: name, author, description, tags, version, and `license`
+  (`free`/`paid`, catalog metadata the installer ignores).
+- **`packages`**: official and AUR names together, installed in one `paru -S`.
+- **`repos`**: `multilib`, `cachyos` (implied by `kernel: "cachy"`), and
+  `cachy_optimized_packages`. Without that last one, the CachyOS repo is only
+  used for its kernel, and every other package still comes from Arch's mirrors.
+- **`services`**: systemd units to enable, `system` and `user`.
+
+Every top-level field:
+
+| Field | What it does | Section |
+|---|---|---|
+| `schema_version`, `meta` | version (required) and catalog metadata | above |
+| `packages`, `repos`, `services` | packages, extra repos, units to enable | above |
+| `system` | hostname, locale, timezone, keymap, kernel | [System basics](#system-basics) |
+| `boot` | bootloader (systemd-boot or GRUB) | [Bootloader](#bootloader) |
+| `desktop`, `display_manager` | a whole desktop from one name | [Desktops](#desktops-one-field-full-setup) |
+| `dotfiles` | git repos placed into `$HOME` file by file | [Dotfiles](#dotfiles) |
+| `users`, `files`, `snippets`, `flatpak`, `defaults` | accounts, whole files, fragments of files, Flatpak apps, default apps | [Declarative config](#declarative-config-instead-of-hooks) |
+| `theme`, `wallpaper`, `keybindings` | one look and one set of shortcuts on any desktop | [Theme, wallpaper and keybindings](#theme-wallpaper-and-keybindings) |
+| `variables`, `survey`, `detect`, `conditional`, `conditional_packages` | adapt to the machine and the person | [Adaptive manifests](#adaptive-manifests-variables-conditions-machine-detection) |
+| `display`, `settings` | HiDPI scale, and a settings panel after install | [Display scaling](#display-scaling--settings-app) |
+| `login` | the login screen | [Login screen](#login-screen) |
+| `gestures` | touchpad gestures | [Touchpad gestures](#touchpad-gestures) |
+| `strata`, `android`, `windows` | Debian/Fedora/…, Android and Windows apps | [Foreign software](#foreign-software-run-non-arch-apps) |
+| `plugins` (and any block a plugin defines) | new blocks such as `docker`, `tailscale` | [Plugins](#plugins-new-blocks-without-bloating-the-core) |
+| `pre_install`, `post_install` | shell hooks, the escape hatch | [Declarative config](#declarative-config-instead-of-hooks) |
 
 ## Bootloader
 
@@ -121,14 +193,87 @@ otherwise be `post_install` commands have first-class blocks the CLI executes:
   `chpasswd` over stdin (never logged; prefer a survey `secret`).
 - **`files`** — writes a file verbatim: `~/...` as the user, absolute paths as
   root, creating parent dirs and applying `mode`/`owner`. Replaces
-  `mkdir`/`echo >`/`cat >` hooks.
-- **`flatpak`** - installs Flatpak if needed, adds remotes such as Flathub, and
-  installs or updates declared app ids.
-- **`defaults`** - writes the primary user's `mimeapps.list` for browser and
-  MIME defaults without needing a desktop session.
+  `mkdir`/`echo >`/`cat >` hooks. `source` fetches the content from a URL or
+  a local path instead of inlining it, and `when` writes the file only on
+  matching machines (see [Adaptive manifests](#adaptive-manifests-variables-conditions-machine-detection)).
+- **`snippets`** — insert a fragment into an existing file instead of owning
+  all of it (below).
+- **`flatpak`** — installs Flatpak if needed, adds `remotes` such as Flathub,
+  and installs or updates the declared `apps`.
+- **`defaults`** — writes the primary user's `mimeapps.list` without needing a
+  desktop session: `browser` covers every web MIME type, and `mime` maps any
+  other type to a desktop file (`"application/pdf": "org.gnome.Papers.desktop"`).
+
+### Snippets: a piece of a file
+
+`files` owns whole files. A snippet drops one fragment into the right place in
+a file you otherwise leave alone, like a keybind into your niri config:
+
+```json
+"snippets": [
+  { "id": "waybar-bind", "path": "~/.config/niri/config.kdl",
+    "section": "binds", "content": "Mod+W { spawn \"waybar\"; }" }
+]
+```
+
+The fragment is wrapped in comment markers carrying its `id`, so re-applying
+replaces it in place, never duplicating it. `section` names a brace block
+(`binds { … }`) or an INI `[section]`; without one, the fragment is appended.
+The comment style follows the file (`//`, `/* */` or `#`), and a missing file
+is created.
 
 `pre_install` / `post_install` remain only as an escape hatch for the genuinely
 one-off.
+
+## Theme, wallpaper and keybindings
+
+Each environment stores these differently (gsettings, xfconf, KDE's own tools,
+plain config files). A manifest says them once, and the engine applies them the
+native way for whichever `desktop` it sets up. Settings that only a running
+session can write are applied once at first login, so you can still change them
+afterwards.
+
+```json
+"theme": {
+  "gtk": "Materia-dark", "icons": "Papirus-Dark",
+  "cursor": "Bibata-Modern-Classic", "cursor_size": 24,
+  "font": "Noto Sans 11", "monospace_font": "JetBrains Mono 11",
+  "dark": true
+},
+"wallpaper": { "source": "https://example.com/bg.jpg", "mode": "fill" },
+"keybindings": [
+  { "keys": "SUPER+Enter", "action": "terminal" },
+  { "keys": "SUPER+B", "command": "firefox" }
+]
+```
+
+- **`theme`** selects installed themes by name; put their packages in
+  `packages`.
+  - It writes the GTK 2/3/4 settings files and the cursor files, which are the
+    whole theme under bare window managers.
+  - On full desktops it also applies the theme through gsettings, xfconf or
+    KDE's tools.
+  - On KDE Plasma, `global` applies a global theme first, e.g.
+    `"org.kde.breezedark.desktop"`.
+  - `sources` lists git URLs for theme assets that aren't packaged. Each is
+    cloned and its installer run, by default `sudo sh ./install.sh`; give
+    `{ "url": …, "run": … }` to change that.
+- **`wallpaper`** is a URL or a path, as a plain string or with a fit `mode`:
+  `fill` (default), `fit`, `stretch`, `center` or `tile`.
+  - The image is saved under `/usr/share/backgrounds/manifest`, and a small
+    `manifest-wallpaper` script applies it at first login on any desktop.
+  - Window managers get the daemon they need (swaybg or feh).
+- **`keybindings`** are `+`-joined modifiers (SUPER/CTRL/ALT/SHIFT; WIN and
+  META mean SUPER) and a key (a letter, `Enter`, `F5`, `XF86AudioRaiseVolume`…).
+  - Give each one either a `command`, used as-is everywhere, or an `action`:
+    `terminal`, `browser`, `launcher`, `lock`, `screenshot`, `close_window`,
+    `fullscreen`, `volume_up`, `volume_down`, `volume_mute`, `brightness_up` or
+    `brightness_down`.
+  - An action becomes the desktop's own command (`kitty` on one, `konsole` on
+    another).
+  - They're written into niri, Hyprland, Sway and i3 configs, KDE's custom
+    shortcuts, LXQt's shortcut daemon, and the GNOME, Cinnamon, MATE and Xfce
+    settings databases.
 
 ## Adaptive manifests (variables, conditions, machine detection)
 
@@ -149,12 +294,25 @@ being a fixed snapshot:
 ```
 
 - **`variables`** — author-defined values, substituted as `{{name}}` anywhere.
-- **`survey`** — questions asked at install; answers become tokens too, with
-  optional `pattern` / `min` / `max` validation.
+- **`survey`** — questions asked at install; answers become tokens too.
+  - Types: `text`, `secret`, `boolean`, `select`, `multiselect`, `number`,
+    `path`, `color`.
+  - Each question can have a `description`, a `default` (used when unattended)
+    and `options`.
+  - Optional validation: a `pattern` regex, or `min` / `max`.
 - **`detect`** — auto-detected facts (`gpu`, `cpu`, `virt`, `is_vm`, `firmware`,
   `scale`) exposed as tokens.
-- **`when`** — gate a `conditional` package/file/service overlay, or any single
-  `files` entry, on those facts.
+- **`when`** — gate a `conditional` overlay, or any single `files` entry, on
+  those facts.
+  - `{ "gpu": "nvidia", "is_vm": false }` needs every key to match (AND).
+  - `{ "gpu": ["nvidia", "amd"] }` matches any listed value (OR).
+  - The older string form `"gpu != nvidia"` still works.
+- **`conditional`** — a slice of manifest applied only when its `when`
+  holds. It can carry `packages`, `files`, `services`, `snippets`,
+  `keybindings`, `flatpak` and hooks. It can also choose a `desktop` or
+  `theme`, but only when the base manifest didn't already set one.
+  `conditional_packages` (`{ "if": "gpu == nvidia", "packages": […] }`) is
+  the older, packages-only form.
 
 ## Display scaling & settings app
 
@@ -168,6 +326,12 @@ as a settings panel (scale, accent colour, wallpaper, opacity, …):
 "display":  { "scale": "{{scale}}" },
 "settings": [ { "id": "scale", "type": "scale", "label": "Display scale", "default": 1.0 } ]
 ```
+
+The scale reaches GTK and Qt apps through `GDK_SCALE` / `QT_SCALE_FACTOR` and
+the cursor size, plus each full desktop's own setting at first login. A
+compositor's per-output scale belongs in its own config: use `{{scale}}` there.
+Set `"native_scaling": true` to leave scaling entirely to the desktop. KDE
+Plasma needs this, because its own scaling stacks on top of the OS's.
 
 ## Login screen
 
@@ -232,7 +396,8 @@ fields *before* it parses the manifest. Plugins load from a plugins directory
 (bundled ones live in [`plugins/`](plugins)) or, so a shared manifest is fully
 self-contained, from the manifest's own inline `plugins: [ … ]` array. Expansion
 is pure data — no code runs — so a plugin is as reviewable as any other block,
-and the marketplace scanner vets what it expands into. See
+and the marketplace scanner vets what it expands into. A block that no plugin
+claims is an error from `verify` and `install`, so a typo can't pass silently. See
 [`plugins/README.md`](plugins/README.md) to write one, and
 [`examples/reference/plugins-demo.json`](examples/reference/plugins-demo.json)
 for bundled + inline plugins together.
@@ -256,6 +421,12 @@ engine enters it via a private-namespace chroot and drops per-binary shims so an
 ]
 ```
 
+`expose` is an explicit allowlist of binaries to put on the host PATH.
+`snapshot` routes the bootstrap through the distro's dated archive so the
+rootfs is reproducible; without it, you get "latest at install time" and a
+warning. `share` picks what the stratum sees of the host, from `home`,
+`resolv`, `tmp`, `x11` and `wayland` (by default, a sensible set).
+
 Or add one on the fly: `sudo manifest strata add fedora --expose dnf`. Installing
 inside a stratum (`apt install …`) auto-exposes the new binaries and mirrors GUI
 apps' launchers to your menu (one-click, no password). Type an uninstalled
@@ -278,11 +449,105 @@ starts on the first app launch and auto-stops after `idle_minutes` unused.
 APKMirror split bundles, or F-Droid ids — and those file types open-to-install.
 F-Droid is set up in-container as an app store.
 
+`system` picks the image: `VANILLA` (no Google), `GAPPS` (Play services, which
+many apps need) or `FOSS` (microG). `mode` is `multi_windows` (each app is its
+own window, the default) or `fullscreen` (one Android desktop). To reproduce
+an exact image instead of "newest at install time", pin `system_channel` and
+`vendor_channel`.
+
+### Windows apps
+
+Two tiers, picked per app. A compatibility check tells you up front which one
+an app needs, before you spend twenty minutes on an install that can't work.
+
+```json
+"windows": {
+  "winetricks": ["corefonts"],
+  "apps": [
+    { "name": "Notepad++", "installer": "https://…/npp.installer.x64.exe",
+      "exe": "Program Files/Notepad++/notepad++.exe" }
+  ],
+  "vm": { "version": "11", "ram": "8G", "cpus": 4, "idle_minutes": 30 }
+}
+```
+
+**Wine** is for small Windows tools, with no VM.
+- Each app gets its own prefix (`~/.local/share/manifest-os/wine/<app>`), so
+  one app's tweaks can't break another.
+- Per app: `winetricks` verbs, a `windows_version` (`win10`, `win7`…), and the
+  `exe` that the menu launcher opens.
+- Double-clicking an `.exe` or `.msi` offers to install it (`windows-install`).
+- The first time, `manifest windows-setup` installs Wine and what apps need.
+
+**The compatibility check** recognizes what Wine structurally can't run:
+kernel anti-cheat, kernel drivers, Store (MSIX/APPX) packages, hardware licence
+dongles and heavy CAD.
+- It matches the app's name against a knowledge base, and scans the installer
+  for telltale strings such as `EasyAntiCheat`, `vgk.sys` and `HASP`.
+- It always says why. `"force": true` installs anyway.
+
+**The Windows VM** is for everything else: CAD, anti-cheat, Store apps.
+- Windows runs in a container (dockur/windows installs it unattended), and
+  [WinApps](https://github.com/winapps-org/winapps) shows each app as its own
+  window on your desktop.
+- Both are GPL, so they're installed as separate components and driven, never
+  copied into this MIT tree.
+- `manifest windows-vm` sets it up on demand, never at install time: it's a
+  multi-gigabyte Windows install. `--link` adds menu launchers for the apps
+  installed in it.
+- Like Android, it starts when you open an app and stops after `idle_minutes`
+  (30 by default; `0` keeps it running).
+- `vm` settings: `backend` (`docker`, `podman`, `libvirt`), `version` (`11`,
+  `10`, LTSC `11e`/`10e`, Server `2022`/`2025`), `ram`, `cpus`, `disk`,
+  `language`.
+- `debloat` (on by default) strips the Store extras, Cortana, suggestions and
+  telemetry during setup; Windows still updates normally.
+- Leave `password` and `product_key` out of shared manifests: a password is
+  generated and kept with 0600 permissions, and setup asks for the key. The
+  marketplace scanner flags both.
+
+> The wine tier is verified on real hardware. The VM tier launches single apps
+> on real hardware; its borderless kiosk mode is built and unit-tested but not
+> yet run on hardware.
+
 **Update everything at once** — one command refreshes every source:
 
 ```bash
 manifest update    # host (repos + AUR) + each stratum + Flatpak + Waydroid
 ```
+
+## Missing commands and foreign files
+
+Every system gets a command-not-found handler and file handlers, so foreign
+software is one prompt away:
+
+- Type `apt`, `dnf` or `apk` with no stratum for it, and you're offered the
+  matching one. Type `paru` and it's installed (`manifest paru`). Type
+  `waydroid` and Android is set up (`manifest android`).
+- Open a `.deb` or `.rpm` and it installs into the matching stratum. An `.apk`
+  (or an APKMirror `.apkm`/`.apks`/`.xapk` bundle) installs into Android, and
+  an `.exe` or `.msi` into Wine.
+- Opened from a menu or file manager, with no terminal to type a password
+  into, the install asks for it graphically instead.
+
+## Hardware fixes (automatic)
+
+No manifest field: the engine looks at the machine's actual hardware and adds
+fixes only where they apply.
+
+- **GPU Vulkan driver.** Every desktop ships lavapipe, a software Vulkan
+  device, as a safety net. The real driver now goes in beside it: `vulkan-intel`
+  for Intel GPUs, `vulkan-radeon` for AMD. Without it, GTK 4 apps (which draw
+  with Vulkan) render on the CPU and take seconds to open. NVIDIA is left to
+  the manifest, since its driver choice decides its Vulkan driver.
+- **Intel Wi-Fi that dies until reboot.** Intel's CNVi cards (AX201/AX211 and
+  similar) sometimes lose their radio after a firmware crash, and the driver
+  can't bring it back.
+  - A udev rule keeps the card fully powered.
+  - `manifest-wifi-recover`, a small root service, watches the kernel log and
+    re-attaches the card when the driver gives up, which is what a reboot was
+    doing.
+  - Both are harmless on cards that never crash.
 
 > Strata are verified on real hardware; Android/Waydroid orchestration is verified
 > but its rendering needs a real GPU (design-and-ship, hardware-pending).
@@ -362,6 +627,70 @@ configs live in [`examples/reference/`](examples/reference).
 > Every package name across the catalog is validated against the real Arch repos
 > in CI-style container runs — no broken package names.
 
+## History, rollback and package versions
+
+Two separate histories, so a bad edit and a bad update are each one command
+from undone:
+
+- **Manifests.** Every `install` and `sync` commits the applied manifest to a
+  root-only git repo (`/var/lib/manifest-os/history`), with user passwords
+  scrubbed. `manifest diff` previews a change, `manifest history` lists past
+  ones, and `manifest rollback [N | ref]` re-applies an earlier manifest.
+- **Package versions.** After every pacman transaction, a hook records the
+  exact version of every package, AUR included, in
+  `/var/lib/manifest-os/versions`.
+  - `manifest history --versions` lists the snapshots.
+  - `manifest restore-versions [ref]` downgrades to one: from the local cache,
+    else the Arch Linux Archive.
+  - Newest-by-default is the secure default. `manifest pin-versions on` holds
+    everything at its current version until `off`.
+- **The system's own manifest.** `manifest export` writes a manifest that
+  would reproduce the running system. With `--install-hook`, it's regenerated
+  into `/etc/manifest-os/system.json` after every package change, so the
+  declared state tracks reality.
+
+## System Snapshots app
+
+`manifest-center`, a GTK4 app for people who never want to see JSON. The words
+"manifest", "sync" and "git" don't appear in it.
+
+- **Snapshots**: save a restore point of your setup, go back to one, or apply
+  a setup someone shared. Saving needs no password (a git repo in
+  `~/.local/share/manifest-os/snapshots`). Restoring asks once, through
+  `pkexec`.
+- **Designer**: a tree of your setup (window manager, bar, terminal,
+  notifications…) that you drop shareable *segments* onto.
+  - A segment knows what it fits, so a bar clock can't land on your window
+    manager config.
+  - A dropped segment is scanned, previewed, and applied only when you say so,
+    after a snapshot.
+- **Settings**: a manifest's `settings` block as real controls (sliders,
+  switches, dropdowns). Saving re-applies just what changed
+  (`manifest reconfigure`).
+- **Updates**: the package-version history, with restore and pin.
+
+## The installer and the ISO
+
+The ISO boots straight into **`manifest-gui`**, a GTK4 installer (with the
+`manifest tui` text installer as the fallback).
+- **Easy** mode asks only for a setup, a disk and an account.
+- **Advanced** mode adds the filesystem, swap, username and hostname.
+- It speaks English, Arabic, Chinese, French, German, Hindi, Italian,
+  Japanese, Portuguese, Russian and Spanish.
+
+What an install can do:
+- a blank disk, or **alongside Windows** (shrinking it and reusing its EFI
+  partition);
+- **LUKS** encryption (whole disk or `/home`), **LVM** and **RAID1**;
+- swap as none, zram, a file or a partition;
+- the NVIDIA proprietary driver, printing, autologin, a root password and
+  extra users;
+- Wi-Fi, a static IP, a VLAN or a proxy.
+
+`manifest provision` is the same install unattended, for automation and CI.
+To build the ISO: `cargo build --release --features gui`, then
+`sudo ./iso/build.sh` (see [`iso/README.md`](iso/README.md)).
+
 ## Try it (safely, anywhere)
 
 The `--dry-run` flag prints every step without touching the system, so it works
@@ -380,18 +709,22 @@ install is destructive and meant to be rolled back during development.
 ```bash
 manifest install <file.json> [--dry-run] [--answers a.json]   # apply a manifest
 manifest verify  <file.json>               # validate structure + schema version
-manifest export  [-o out.json]             # capture the running system into a manifest
+manifest export  [-o out.json] [--install-hook]   # capture the running system into a manifest
 manifest diff    <file.json>               # preview what applying would change
 manifest sync    <file.json>               # re-apply an edited manifest (full)
 manifest reconfigure <file.json>           # targeted re-apply for settings/config-only edits
-manifest history                           # list applied manifests (git-backed)
-manifest rollback [<ref>]                  # revert to a previous manifest
+manifest history [--versions]              # applied manifests, or package-version snapshots
+manifest rollback [<ref> | N] [--dry-run]  # re-apply an earlier manifest
+manifest restore-versions [<ref>]          # put back the package versions from a snapshot
+manifest pin-versions [on | off]           # hold every package at its version, or resume
+manifest update [--dry-run]                # update host + strata + Flatpak + Waydroid
 manifest desktops | kernels                # list supported desktops/WMs / kernels
 manifest tui | provision …                 # guided (ISO) / unattended headless installer
 manifest strata add <distro> [--expose …]  # add a Debian/Ubuntu/Fedora/Alpine stratum
 manifest paru                              # install the paru AUR helper
 manifest android                           # set up Android apps via Waydroid
-manifest update [--dry-run]                # update host + strata + Flatpak + Waydroid
+manifest windows-setup                     # install Wine and what Windows apps need
+manifest windows-vm [--link] [--debloat] [--file m.json]   # set up the Windows VM tier
 ```
 
 `--dry-run` prints every command without executing — safe to inspect on any OS.
@@ -415,6 +748,14 @@ Two auditors keep the bundled examples honest:
 [`scripts/audit-examples.sh`](scripts/audit-examples.sh) (fast: URL liveness,
 package existence, compositor-config validity) and
 [`scripts/audit-vms.sh`](scripts/audit-vms.sh) (full VM installs).
+
+## Packaging and updates
+
+Manifest OS's own components are ordinary Arch packages from a signed pacman
+repo, so `pacman -Syu` updates them: `manifest-os` (the CLI), `manifest-os-gui`
+(the installer and System Snapshots), `manifest-os-plugins`,
+`manifest-os-examples` and `manifest-os-keyring`. See
+[`packaging/README.md`](packaging/README.md).
 
 ## License
 

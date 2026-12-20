@@ -610,9 +610,8 @@ pub struct Stratum {
     /// Keep it a bare word (`debian`, `ubuntu-noble`); it names files.
     pub name: String,
 
-    /// Which distro this is → selects the bootstrap backend. Phase 1 supports
-    /// `debian`/`ubuntu` (debootstrap, glibc). `fedora`/`alpine` parse but are
-    /// not yet implemented and error at apply time with a clear message.
+    /// Which distro this is → selects the bootstrap backend: `debian`/`ubuntu`
+    /// (debootstrap), `fedora` (dnf) or `alpine` (apk).
     pub distro: String,
 
     /// Release/suite to bootstrap (`bookworm`, `noble`, …). Backend-specific;
