@@ -704,6 +704,14 @@ engine: a live ISO whose installer (GTK, text, or headless
 manifest; the System Snapshots desktop app; the signed package repo; and the
 marketplace review pipeline for shared manifests.
 
+**Fix the engine, not the OS.** Manifest OS is how this engine gets built: it
+is the engine's main user and its stress test. When the distro needs something
+a manifest can't express, the change lands here (a new field, a better step, a
+fix), never as a workaround in the installer. So most engine changes start as
+a Manifest OS problem. See [Manifest OS's build
+philosophy](https://github.com/thanthal1/manifest-os#build-philosophy-fix-the-engine-not-the-os)
+for the line between the two.
+
 Two auditors keep the bundled examples honest:
 [`scripts/audit-examples.sh`](scripts/audit-examples.sh) (fast: URL liveness,
 package existence, compositor-config validity) and Manifest OS's
