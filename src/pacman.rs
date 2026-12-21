@@ -317,8 +317,18 @@ pub fn install_packages(
         ctx.shell(&with_retries(&cmd, 3), true)?;
     }
 
+    // AUR packages that are already installed are left alone: installing only
+    // adds what's missing (`manifest update` upgrades AUR packages). Asking
+    // paru for them anyway fails the whole install when one has since left
+    // the AUR — `--needed` can't help, because paru must resolve every target
+    // first. Seen with `noctalia-shell` on a `manifest sync`.
+    let (aur, present) = drop_installed(aur, &installed_packages(ctx));
+    if !present.is_empty() {
+        println!("  · {} AUR package(s) already installed — leaving them as they are", present.len());
+    }
+
     if aur.is_empty() {
-        println!("  · no AUR packages — skipping the paru bootstrap");
+        println!("  · no AUR packages to install — skipping the paru bootstrap");
         return Ok(());
     }
 
@@ -352,6 +362,21 @@ fn partition_packages(pkgs: &[String], official: &HashSet<String>) -> (Vec<Strin
     pkgs.iter().cloned().partition(|p| official.contains(p))
 }
 
+/// Every installed package's name (`pacman -Qq`), as a set. Empty if it can't
+/// be read, which then drops nothing. Read-only, so no root needed.
+fn installed_packages(ctx: &Ctx) -> HashSet<String> {
+    ctx.output(false, "pacman", &["-Qq"])
+        .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+        .unwrap_or_default()
+}
+
+/// Split packages into `(to_install, already_installed)`. Only exact package
+/// names count as installed: a group or a virtual name never matches, so it
+/// still goes to paru to resolve.
+fn drop_installed(pkgs: Vec<String>, installed: &HashSet<String>) -> (Vec<String>, Vec<String>) {
+    pkgs.into_iter().partition(|p| !installed.contains(p))
+}
+
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
@@ -362,6 +387,18 @@ mod tests {
 
     fn set(items: &[&str]) -> HashSet<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn installed_aur_packages_are_not_requested_again() {
+        let installed: HashSet<String> = ["noctalia-shell", "paru"].iter().map(|s| s.to_string()).collect();
+        let pkgs = vec!["noctalia-shell".to_string(), "new-aur-pkg".to_string()];
+        let (todo, present) = drop_installed(pkgs, &installed);
+        assert_eq!(todo, vec!["new-aur-pkg".to_string()]);
+        assert_eq!(present, vec!["noctalia-shell".to_string()]);
+        // Unreadable local database: nothing is dropped.
+        let (todo, present) = drop_installed(vec!["a".to_string()], &HashSet::new());
+        assert_eq!((todo, present), (vec!["a".to_string()], Vec::new()));
     }
 
     #[test]
