@@ -39,8 +39,8 @@
 > Cross-refs: [`src/flatpak.rs`](../src/flatpak.rs) (the module this copies its
 > shape from), [`src/install.rs`](../src/install.rs) (`apply()` step order),
 > [`src/exec.rs`](../src/exec.rs) (`Ctx`), [`src/plugins.rs`](../src/plugins.rs)
-> (could ship as a plugin instead of core), [`marketplace/scan.py`](../../manifest-os/marketplace/scan.py)
-> (new attack surface), [HANDOFF.md](../../HANDOFF.md).
+> (could ship as a plugin instead of core), [`marketplace/scan.py`](https://github.com/thanthal1/manifest-os/blob/main/marketplace/scan.py)
+> (new attack surface), [HANDOFF.md](https://github.com/thanthal1/manifest-os/blob/main/HANDOFF.md).
 
 ## 0. One-line mental model
 
@@ -55,7 +55,7 @@ The whole thing stays true to the repo thesis — *manifest.json is the source o
 truth; the engine is a thin orchestrator of standard tools* — because a stratum
 is declared, bootstrapped with the distro's **own** standard tool (`debootstrap`),
 entered with our **existing** standard tool (`arch-chroot`, already used in
-[`installer.rs`](../../manifest-os/src/installer.rs)), and exposed with **generated shell shims**.
+[`installer.rs`](https://github.com/thanthal1/manifest-os/blob/main/src/installer.rs)), and exposed with **generated shell shims**.
 No bespoke daemon, no FUSE, no PID-1 takeover in v1.
 
 ```
@@ -112,7 +112,7 @@ resolution with path rewriting; the chroot just has it.
 ### 1.2 Shims are pure orchestration; crossfs is bespoke magic
 
 A generated shim is a 3-line shell script — greppable, diffable, reproducible,
-trivially rolled back, and reviewable by [`marketplace/scan.py`](../../manifest-os/marketplace/scan.py).
+trivially rolled back, and reviewable by [`marketplace/scan.py`](https://github.com/thanthal1/manifest-os/blob/main/marketplace/scan.py).
 crossfs is a vendored C FUSE daemon in the hot path of **every** `exec()` and
 library load. That is the precise antithesis of "thin orchestrator, no bespoke
 magic." Leading with shims keeps the subsystem inside the repo's design contract;
@@ -258,7 +258,7 @@ capabilities grow at the edges as plugins") **favours a plugin**:
   `post_install` hooks (the bootstrap + in-stratum install). **Problem:** plugin
   expansion is *pure data* — it can't run `debootstrap` at expansion time, only
   emit hooks that do. That pushes all the real logic into a shell blob inside a
-  hook, which is exactly the anti-pattern [CLAUDE.md](../../CLAUDE.md) warns against
+  hook, which is exactly the anti-pattern [CLAUDE.md](../CLAUDE.md) warns against
   ("anything that would be a `post_install` line should become a first-class
   block the engine executes"). A stratum is too stateful (bootstrap, idempotency,
   rollback, shim regeneration) to live as a data-expansion.
@@ -272,7 +272,7 @@ capabilities grow at the edges as plugins") **favours a plugin**:
 **Decision: core block, `src/strata.rs`, modeled on `flatpak.rs`.** Revisit only
 if it proves it can be pure-data.
 
-### 5.2 Schema wiring checklist (per [CLAUDE.md](../../CLAUDE.md) "Adding a field")
+### 5.2 Schema wiring checklist (per [CLAUDE.md](../CLAUDE.md) "Adding a field")
 
 - `src/manifest.rs`: add `pub strata: Vec<Stratum>` to `Manifest` (+ `#[serde(default, skip_serializing_if = "Vec::is_empty")]`), define `struct Stratum`, add its `is_empty()`.
 - `src/manifest.rs`: add `strata` to `Manifest::is_empty()` if such a gate exists.
@@ -308,7 +308,7 @@ it head-on. Three options, pick per-stratum:
 
 **Decision needed before Phase 1 ships.** Recommend: support `snapshot` (option
 1), default to option 3 with a **loud warning** when `snapshot` is absent, so the
-non-reproducible case is a choice, not a surprise. Track in [HANDOFF.md](../../HANDOFF.md).
+non-reproducible case is a choice, not a surprise. Track in [HANDOFF.md](https://github.com/thanthal1/manifest-os/blob/main/HANDOFF.md).
 
 ---
 
@@ -378,7 +378,7 @@ is invisible to the inner loop.
 ## 9. Security / marketplace impact
 
 A shared manifest that bootstraps a foreign distro and runs its package manager
-**as root** is a large new attack surface. [`marketplace/scan.py`](../../manifest-os/marketplace/scan.py)
+**as root** is a large new attack surface. [`marketplace/scan.py`](https://github.com/thanthal1/manifest-os/blob/main/marketplace/scan.py)
 must learn about `strata`:
 
 - **Foreign mirror URL** — flag non-official mirrors (anything but the distro's

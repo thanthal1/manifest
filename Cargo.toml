@@ -1,21 +1,26 @@
 [package]
 name = "manifest"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
 default-run = "manifest"
 description = "Declare a complete Linux system in a single manifest.json and reproduce it with one command."
-repository = "https://github.com/manifest-os/manifest"
+repository = "https://github.com/thanthal1/manifest"
 
 [[bin]]
 name = "manifest"
 path = "src/main.rs"
 
 [dependencies]
-clap.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-anyhow.workspace = true
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
 # Survey field validation (`pattern`). Trimmed to the features we use to keep
 # the binary small.
 regex = { version = "1", default-features = false, features = ["std", "unicode"] }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

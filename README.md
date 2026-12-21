@@ -12,7 +12,7 @@ manifest install ./my-setup.json
 
 `manifest` is the engine: it makes the running system (or a mounted root) match
 a manifest. It doesn't partition disks or install operating systems — that's
-[Manifest OS](../manifest-os/README.md), a separate project built on this one,
+[Manifest OS](https://github.com/thanthal1/manifest-os), a separate project built on this one,
 whose installer bootstraps a base system and then runs `manifest install`
 inside it.
 
@@ -31,7 +31,7 @@ the host's, an `android` block runs **Android apps via Waydroid**, and a
 `windows` block runs **Windows apps** under Wine or, for what Wine can't run, in
 a Windows VM whose apps show up as ordinary windows. All of them launch from your
 normal menu. See [Foreign software](#foreign-software-run-non-arch-apps) below
-and [HANDOFF.md](../HANDOFF.md) for the full map and what's verified.
+and [HANDOFF.md](https://github.com/thanthal1/manifest-os/blob/main/HANDOFF.md) for the full map and what's verified.
 
 Every `pacman` run also snapshots the exact package versions, so a bad update
 is one `manifest restore-versions` away from undone
@@ -50,7 +50,7 @@ The core install flow:
 | `post_install` hooks | author shell, run last |
 
 > Network, disk, partitioning and filesystem are **not** the manifest's job —
-> they belong to [Manifest OS's installer](../manifest-os/README.md#the-installer-and-the-iso).
+> they belong to [Manifest OS's installer](https://github.com/thanthal1/manifest-os#the-installer-and-the-iso).
 
 ## Contents
 
@@ -655,7 +655,7 @@ from undone:
 ## Try it (safely, anywhere)
 
 The `--dry-run` flag prints every step without touching the system, so it works
-even on a non-Arch dev machine. From this folder:
+even on a non-Arch dev machine:
 
 ```bash
 cargo run -- verify  examples/reference/minimal.json
@@ -698,7 +698,7 @@ for a complete all-declarative desktop. The schema is defined in
 
 ## Manifest OS
 
-[Manifest OS](../manifest-os/README.md) is the metadistribution built on this
+[Manifest OS](https://github.com/thanthal1/manifest-os) is the metadistribution built on this
 engine: a live ISO whose installer (GTK, text, or headless
 `manifest-os provision`) partitions a disk, bootstraps a base and applies a
 manifest; the System Snapshots desktop app; the signed package repo; and the
@@ -707,7 +707,7 @@ marketplace review pipeline for shared manifests.
 Two auditors keep the bundled examples honest:
 [`scripts/audit-examples.sh`](scripts/audit-examples.sh) (fast: URL liveness,
 package existence, compositor-config validity) and Manifest OS's
-[`scripts/audit-vms.sh`](../manifest-os/scripts/audit-vms.sh) (full VM installs).
+[`scripts/audit-vms.sh`](https://github.com/thanthal1/manifest-os/blob/main/scripts/audit-vms.sh) (full VM installs).
 
 ## License
 

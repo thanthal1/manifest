@@ -1,18 +1,5 @@
 /target
 /dist
-/manifest-os/dist
-# scripts/audit-vms.sh output: throwaway VM disks + per-run logs/screenshots,
-# fully reproducible — never commit (the .vdi files are multi-GB each).
-/audit-results/
-/manifest-os/audit-results/
-
-# marketplace/cache-proxy.py: the package cache (multi-GB) and its log
-/manifest-os/marketplace/pkg-cache/
-/manifest-os/marketplace/cache-proxy.log
-# boot-test / server.py throwaway + kept VM disks (multi-GB, reproducible)
-/manifest-os/marketplace/*.vdi
-# server.py per-job temp submission files (written + reaped at runtime)
-/manifest-os/marketplace/.review-*.json
 __pycache__/
 **/*.rs.bk
 *.pdb
@@ -28,33 +15,3 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 .claude/
-vendor-archiso/
-
-# Packaging: built packages + the repo db live on the GitHub release, not in git.
-manifest-os/packaging/out/
-manifest-os/packaging/pkg/*.tar.gz
-manifest-os/packaging/pkg/src/
-manifest-os/packaging/pkg/pkg/
-manifest-os/packaging/keyring/src/
-manifest-os/packaging/keyring/pkg/
-*.pkg.tar.zst
-*.pkg.tar.zst.sig
-# NEVER commit private key material (gen-key.sh never writes these into the
-# repo; this is a second line of defence against a stray manual export).
-*.sec.asc
-*.sec.gpg
-*secring*
-*private*.asc
-
-# ISO build artifacts
-manifest-os/iso/work/
-manifest-os/iso/out/
-manifest-os/iso/manifest-os/airootfs/usr/local/bin/manifest
-manifest-os/iso/manifest-os/airootfs/usr/local/bin/manifest-os
-
-manifest-os/iso/manifest-os/airootfs/usr/share/manifest-os/
-# Prebuilt paru baked into the live ISO's pacman cache so a fresh install skips
-# the 20-30 min source build (bootstrap_paru picks it up, verifies it runs, and
-# falls back to a source build if the ABI moved). Large + machine-specific.
-manifest-os/iso/manifest-os/airootfs/var/cache/pacman/pkg/
-vmdisks/
