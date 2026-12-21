@@ -460,7 +460,7 @@ fn write_sudoers(ctx: &Ctx) -> Result<()> {
     let staged = format!("{SUDOERS}.staged");
     ctx.write_root(&staged, &body)?;
     ctx.sudo("chmod", &["0440", &staged])?;
-    if ctx.dry_run || ctx.check("visudo", &["-cf", &staged]) {
+    if ctx.dry_run || ctx.sudo_check("visudo", &["-cf", &staged]) {
         ctx.sudo("mv", &["-f", &staged, SUDOERS])
     } else {
         let _ = ctx.sudo("rm", &["-f", &staged]);

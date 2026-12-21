@@ -290,4 +290,22 @@ impl Ctx {
             .map(|s| s.success())
             .unwrap_or(false)
     }
+
+    /// [`Ctx::check`], as root: for checks that must read root-only files,
+    /// such as `visudo -cf` on a staged sudoers drop-in (mode 0440). Run
+    /// unprivileged, that check can't open the file and always fails, which
+    /// is what broke `manifest sync` as a user while installs (as root) passed.
+    pub fn sudo_check(&self, program: &str, args: &[&str]) -> bool {
+        if self.dry_run {
+            return false;
+        }
+        let mut c = sudo_command();
+        c.arg(program)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
 }
