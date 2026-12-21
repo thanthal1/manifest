@@ -2,7 +2,7 @@
 //!
 //! Replaces `useradd` / `chpasswd` / sudoers-editing hooks — which are both
 //! tedious and too security-sensitive to leave as raw shell. Idempotent: an
-//! existing user is left in place.
+//! existing user is kept, and only gains the declared groups it lacks.
 
 use crate::exec::Ctx;
 use crate::manifest::UserSpec;
@@ -13,6 +13,7 @@ pub fn apply(users: &[UserSpec], ctx: &Ctx) -> Result<()> {
         let existed = ctx.check("id", &["--", &u.name]);
         if existed {
             println!("  · user {} already exists", u.name);
+            add_missing_groups(u, ctx)?;
         } else {
             create(u, ctx)?;
         }
@@ -52,6 +53,30 @@ fn create(u: &UserSpec, ctx: &Ctx) -> Result<()> {
     ctx.sudo("useradd", &args)
 }
 
+/// Give an existing user the declared groups it isn't in yet, so a group added
+/// to the manifest reaches them on `manifest sync`. Only ever adds (`usermod
+/// -aG`): a group the manifest stops declaring is left in place, the same way a
+/// removed package is never uninstalled.
+fn add_missing_groups(u: &UserSpec, ctx: &Ctx) -> Result<()> {
+    if u.groups.is_empty() {
+        return Ok(());
+    }
+    let current = ctx.output(false, "id", &["-nG", "--", &u.name]).unwrap_or_default();
+    let missing = missing_groups(&u.groups, &current);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let list = missing.join(",");
+    println!("  · adding {} to {list}", u.name);
+    ctx.sudo("usermod", &["-aG", &list, "--", &u.name])
+}
+
+/// The declared groups not in `current` (`id -nG` output), in declared order.
+fn missing_groups(declared: &[String], current: &str) -> Vec<String> {
+    let have: Vec<&str> = current.split_whitespace().collect();
+    declared.iter().filter(|g| !have.contains(&g.as_str())).cloned().collect()
+}
+
 /// Drop a validated sudoers file granting the user sudo. Written to
 /// /etc/sudoers.d (the safe, non-clobbering way) with the required 0440 mode.
 fn grant_sudo(name: &str, ctx: &Ctx) -> Result<()> {
@@ -68,4 +93,16 @@ fn grant_sudo(name: &str, ctx: &Ctx) -> Result<()> {
         return Err(e);
     }
     ctx.sudo("mv", &[staged.as_str(), path.as_str()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_groups_the_user_lacks_are_added() {
+        let declared: Vec<String> = ["wheel", "docker", "libvirt", "kvm"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(missing_groups(&declared, "thanthal wheel input video docker\n"), vec!["libvirt", "kvm"]);
+        assert!(missing_groups(&declared, "thanthal wheel docker libvirt kvm").is_empty());
+    }
 }
