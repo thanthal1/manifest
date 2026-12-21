@@ -50,7 +50,7 @@ impl Ctx {
     }
 
     /// A Ctx sharing an existing cancellation flag, so something outside the
-    /// worker thread running `installer::execute` (e.g. the GUI's Cancel
+    /// worker thread running an install (e.g. Manifest OS's GUI Cancel
     /// button, in the main thread) can signal it.
     pub fn with_cancel_flag(dry_run: bool, cancelled: Arc<AtomicBool>) -> Self {
         Self { dry_run, cancelled }

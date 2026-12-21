@@ -786,12 +786,23 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "manifest-os"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
  "crossterm",
  "flate2",
  "gtk4",
  "libadwaita",
+ "manifest",
  "ratatui",
- "regex",
  "serde",
  "serde_json",
 ]

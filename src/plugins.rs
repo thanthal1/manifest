@@ -293,7 +293,9 @@ fn load_dir(dir: &PathBuf, out: &mut Vec<Plugin>) {
 
 /// Directories searched for plugin `*.json`, lowest priority first.
 fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![PathBuf::from("plugins")]; // repo-local (dev)
+    // Repo-local, for development: `plugins/` from inside the engine's folder,
+    // `manifest/plugins/` from the workspace root.
+    let mut dirs = vec![PathBuf::from("plugins"), PathBuf::from("manifest/plugins")];
     if let Ok(exe) = std::env::current_exe() {
         if let Some(bin) = exe.parent() {
             dirs.push(bin.join("plugins"));

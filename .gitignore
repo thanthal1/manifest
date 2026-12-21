@@ -1,16 +1,18 @@
 /target
 /dist
+/manifest-os/dist
 # scripts/audit-vms.sh output: throwaway VM disks + per-run logs/screenshots,
 # fully reproducible — never commit (the .vdi files are multi-GB each).
 /audit-results/
+/manifest-os/audit-results/
 
 # marketplace/cache-proxy.py: the package cache (multi-GB) and its log
-/marketplace/pkg-cache/
-/marketplace/cache-proxy.log
+/manifest-os/marketplace/pkg-cache/
+/manifest-os/marketplace/cache-proxy.log
 # boot-test / server.py throwaway + kept VM disks (multi-GB, reproducible)
-/marketplace/*.vdi
+/manifest-os/marketplace/*.vdi
 # server.py per-job temp submission files (written + reaped at runtime)
-/marketplace/.review-*.json
+/manifest-os/marketplace/.review-*.json
 __pycache__/
 **/*.rs.bk
 *.pdb
@@ -29,12 +31,12 @@ Thumbs.db
 vendor-archiso/
 
 # Packaging: built packages + the repo db live on the GitHub release, not in git.
-packaging/out/
-packaging/pkg/*.tar.gz
-packaging/pkg/src/
-packaging/pkg/pkg/
-packaging/keyring/src/
-packaging/keyring/pkg/
+manifest-os/packaging/out/
+manifest-os/packaging/pkg/*.tar.gz
+manifest-os/packaging/pkg/src/
+manifest-os/packaging/pkg/pkg/
+manifest-os/packaging/keyring/src/
+manifest-os/packaging/keyring/pkg/
 *.pkg.tar.zst
 *.pkg.tar.zst.sig
 # NEVER commit private key material (gen-key.sh never writes these into the
@@ -45,13 +47,14 @@ packaging/keyring/pkg/
 *private*.asc
 
 # ISO build artifacts
-iso/work/
-iso/out/
-iso/manifest-os/airootfs/usr/local/bin/manifest
+manifest-os/iso/work/
+manifest-os/iso/out/
+manifest-os/iso/manifest-os/airootfs/usr/local/bin/manifest
+manifest-os/iso/manifest-os/airootfs/usr/local/bin/manifest-os
 
-iso/manifest-os/airootfs/usr/share/manifest-os/
+manifest-os/iso/manifest-os/airootfs/usr/share/manifest-os/
 # Prebuilt paru baked into the live ISO's pacman cache so a fresh install skips
 # the 20-30 min source build (bootstrap_paru picks it up, verifies it runs, and
 # falls back to a source build if the ABI moved). Large + machine-specific.
-iso/manifest-os/airootfs/var/cache/pacman/pkg/
+manifest-os/iso/manifest-os/airootfs/var/cache/pacman/pkg/
 vmdisks/

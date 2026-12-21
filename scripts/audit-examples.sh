@@ -31,8 +31,11 @@ while getopts "c" o; do case "$o" in c) DEEP_CONFIG=1 ;; *) ;; esac; done
 shift $((OPTIND-1))
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-manifest_bin="$(command -v manifest || echo "$repo/target/release/manifest")"
-[ -x "$manifest_bin" ] || manifest_bin="$repo/target/debug/manifest"
+# Cargo's target/ is this project's own when built alone, the workspace root's
+# when built beside Manifest OS.
+target="$repo/target"; [ -d "$target" ] || target="$repo/../target"
+manifest_bin="$(command -v manifest || echo "$target/release/manifest")"
+[ -x "$manifest_bin" ] || manifest_bin="$target/debug/manifest"
 
 FILES=( "$@" )
 [ "${#FILES[@]}" -eq 0 ] && FILES=( "$repo"/examples/*.json )

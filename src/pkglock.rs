@@ -702,7 +702,7 @@ mod tests {
     /// stops snapshotting versions.
     #[test]
     fn the_packaged_hook_matches_the_runtime_one() {
-        let shipped = include_str!("../packaging/pkg/96-manifest-versions.hook");
+        let shipped = include_str!("../data/alpm-hooks/96-manifest-versions.hook");
         assert!(shipped.contains("Exec = /usr/bin/manifest snapshot-packages"), "{shipped}");
         assert!(shipped.contains("When = PostTransaction"), "{shipped}");
         // Same trigger set, or the two copies snapshot different events.

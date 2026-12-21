@@ -1,32 +1,37 @@
-# Manifest OS
+# manifest
 
 > *Declare it. Share it. Deploy it.*
 
-Declare a complete Arch Linux system — packages, kernel, repos, services,
-dotfiles, and pre/post hooks — in a single `manifest.json`, and reproduce it
+Declare a complete Linux system — packages, kernel, repos, services, dotfiles,
+theme, and pre/post hooks — in a single `manifest.json`, and reproduce it
 exactly on any machine with one command.
 
 ```bash
 manifest install ./my-setup.json
 ```
 
+`manifest` is the engine: it makes the running system (or a mounted root) match
+a manifest. It doesn't partition disks or install operating systems — that's
+[Manifest OS](../manifest-os/README.md), a separate project built on this one,
+whose installer bootstraps a base system and then runs `manifest install`
+inside it.
+
 ## Status
 
-Working end-to-end: the **`manifest` CLI** applies a manifest to a running Arch
-system; a **bootable ISO** boots straight into a **graphical installer**
-(`manifest-gui`, GTK4) or a text TUI and installs to a blank disk, alongside
-Windows, or onto encrypted/LVM/RAID layouts; and an installed system gets
-**System Snapshots** (`manifest-center`) — a friendly desktop app to save/restore
-setups and edit config visually (the node-graph "Designer"). The manifest
-lifecycle (`export` / `diff` / `sync` / `history` / `rollback`) is implemented.
+Working end-to-end on **Arch Linux** (pacman + the AUR via paru). That's the
+only package backend today; the next step is putting package management behind
+a backend interface so the same manifest can drive apt, dnf and others, with
+Arch-only features (the AUR, CachyOS repos, kernel switching, package-version
+pinning) saying so instead of failing. The manifest lifecycle (`export` /
+`diff` / `sync` / `history` / `rollback`) is implemented.
 
-Beyond Arch itself, a manifest can also declare **foreign software**: a `strata`
-block runs **Debian/Ubuntu/Fedora/Alpine** apps beside `pacman`, an `android`
-block runs **Android apps via Waydroid**, and a `windows` block runs **Windows
-apps** under Wine or, for what Wine can't run, in a Windows VM whose apps show up
-as ordinary windows. All of them launch from your normal menu. See
-[Foreign software](#foreign-software-run-non-arch-apps) below and
-[HANDOFF.md](HANDOFF.md) for the full map and what's verified.
+Beyond the host's own packages, a manifest can also declare **foreign
+software**: a `strata` block runs **Debian/Ubuntu/Fedora/Alpine** apps beside
+the host's, an `android` block runs **Android apps via Waydroid**, and a
+`windows` block runs **Windows apps** under Wine or, for what Wine can't run, in
+a Windows VM whose apps show up as ordinary windows. All of them launch from your
+normal menu. See [Foreign software](#foreign-software-run-non-arch-apps) below
+and [HANDOFF.md](../HANDOFF.md) for the full map and what's verified.
 
 Every `pacman` run also snapshots the exact package versions, so a bad update
 is one `manifest restore-versions` away from undone
@@ -45,7 +50,7 @@ The core install flow:
 | `post_install` hooks | author shell, run last |
 
 > Network, disk, partitioning and filesystem are **not** the manifest's job —
-> they belong to the installer ([The installer and the ISO](#the-installer-and-the-iso)).
+> they belong to [Manifest OS's installer](../manifest-os/README.md#the-installer-and-the-iso).
 
 ## Contents
 
@@ -64,10 +69,8 @@ The core install flow:
   [Missing commands and foreign files](#missing-commands-and-foreign-files)
 - Done for you: [Hardware fixes](#hardware-fixes-automatic)
 - Living with it: [History, rollback and package versions](#history-rollback-and-package-versions) ·
-  [System Snapshots app](#system-snapshots-app) · [Commands](#commands)
-- Getting it: [The installer and the ISO](#the-installer-and-the-iso) ·
-  [Try it](#try-it-safely-anywhere) · [Packaging and updates](#packaging-and-updates)
-- Sharing: [Sharing manifests](#sharing-manifests-marketplace-tooling)
+  [Commands](#commands)
+- Getting it: [Try it](#try-it-safely-anywhere) · [Manifest OS](#manifest-os)
 
 ## A manifest at a glance
 
@@ -649,52 +652,10 @@ from undone:
   into `/etc/manifest-os/system.json` after every package change, so the
   declared state tracks reality.
 
-## System Snapshots app
-
-`manifest-center`, a GTK4 app for people who never want to see JSON. The words
-"manifest", "sync" and "git" don't appear in it.
-
-- **Snapshots**: save a restore point of your setup, go back to one, or apply
-  a setup someone shared. Saving needs no password (a git repo in
-  `~/.local/share/manifest-os/snapshots`). Restoring asks once, through
-  `pkexec`.
-- **Designer**: a tree of your setup (window manager, bar, terminal,
-  notifications…) that you drop shareable *segments* onto.
-  - A segment knows what it fits, so a bar clock can't land on your window
-    manager config.
-  - A dropped segment is scanned, previewed, and applied only when you say so,
-    after a snapshot.
-- **Settings**: a manifest's `settings` block as real controls (sliders,
-  switches, dropdowns). Saving re-applies just what changed
-  (`manifest reconfigure`).
-- **Updates**: the package-version history, with restore and pin.
-
-## The installer and the ISO
-
-The ISO boots straight into **`manifest-gui`**, a GTK4 installer (with the
-`manifest tui` text installer as the fallback).
-- **Easy** mode asks only for a setup, a disk and an account.
-- **Advanced** mode adds the filesystem, swap, username and hostname.
-- It speaks English, Arabic, Chinese, French, German, Hindi, Italian,
-  Japanese, Portuguese, Russian and Spanish.
-
-What an install can do:
-- a blank disk, or **alongside Windows** (shrinking it and reusing its EFI
-  partition);
-- **LUKS** encryption (whole disk or `/home`), **LVM** and **RAID1**;
-- swap as none, zram, a file or a partition;
-- the NVIDIA proprietary driver, printing, autologin, a root password and
-  extra users;
-- Wi-Fi, a static IP, a VLAN or a proxy.
-
-`manifest provision` is the same install unattended, for automation and CI.
-To build the ISO: `cargo build --release --features gui`, then
-`sudo ./iso/build.sh` (see [`iso/README.md`](iso/README.md)).
-
 ## Try it (safely, anywhere)
 
 The `--dry-run` flag prints every step without touching the system, so it works
-even on a non-Arch dev machine:
+even on a non-Arch dev machine. From this folder:
 
 ```bash
 cargo run -- verify  examples/reference/minimal.json
@@ -719,7 +680,6 @@ manifest restore-versions [<ref>]          # put back the package versions from 
 manifest pin-versions [on | off]           # hold every package at its version, or resume
 manifest update [--dry-run]                # update host + strata + Flatpak + Waydroid
 manifest desktops | kernels                # list supported desktops/WMs / kernels
-manifest tui | provision …                 # guided (ISO) / unattended headless installer
 manifest strata add <distro> [--expose …]  # add a Debian/Ubuntu/Fedora/Alpine stratum
 manifest paru                              # install the paru AUR helper
 manifest android                           # set up Android apps via Waydroid
@@ -736,26 +696,18 @@ minimal v1.0.0 manifest, or [`examples/tokyonight-aurora.json`](examples/tokyoni
 for a complete all-declarative desktop. The schema is defined in
 [`src/manifest.rs`](src/manifest.rs).
 
-## Sharing manifests (marketplace tooling)
+## Manifest OS
 
-A manifest installs as root, so a shared one is untrusted until reviewed.
-[`marketplace/`](marketplace/) has the review pipeline: a static security
-scanner (`scan.py` — flags shell hooks, sudoers/SSH/DNS-spoofing/RCE patterns,
-untrusted sources), a self-contained web console, and a package-cached VM
-boot-test. See [`marketplace/README.md`](marketplace/README.md).
+[Manifest OS](../manifest-os/README.md) is the metadistribution built on this
+engine: a live ISO whose installer (GTK, text, or headless
+`manifest-os provision`) partitions a disk, bootstraps a base and applies a
+manifest; the System Snapshots desktop app; the signed package repo; and the
+marketplace review pipeline for shared manifests.
 
 Two auditors keep the bundled examples honest:
 [`scripts/audit-examples.sh`](scripts/audit-examples.sh) (fast: URL liveness,
-package existence, compositor-config validity) and
-[`scripts/audit-vms.sh`](scripts/audit-vms.sh) (full VM installs).
-
-## Packaging and updates
-
-Manifest OS's own components are ordinary Arch packages from a signed pacman
-repo, so `pacman -Syu` updates them: `manifest-os` (the CLI), `manifest-os-gui`
-(the installer and System Snapshots), `manifest-os-plugins`,
-`manifest-os-examples` and `manifest-os-keyring`. See
-[`packaging/README.md`](packaging/README.md).
+package existence, compositor-config validity) and Manifest OS's
+[`scripts/audit-vms.sh`](../manifest-os/scripts/audit-vms.sh) (full VM installs).
 
 ## License
 
