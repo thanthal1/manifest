@@ -9,10 +9,7 @@
     "license": "free"
   },
   "system": {
-    "hostname": "snippet-demo",
-    "locale": "en_US.UTF-8",
-    "timezone": "UTC",
-    "keymap": "us"
+    "hostname": "snippet-demo"
   },
   "users": [
     {

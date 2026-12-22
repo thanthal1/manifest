@@ -194,6 +194,10 @@ otherwise be `post_install` commands have first-class blocks the CLI executes:
 - **`users`** — creates accounts (idempotent), sets groups/shell, drops a
   validated `/etc/sudoers.d` file for `sudo: true`, and sets `password` via
   `chpasswd` over stdin (never logged; prefer a survey `secret`).
+  `full_name` is shown on the login screen. `locked: true` locks the
+  password instead (`usermod -L`). `{ "name": "root", "locked": true }`
+  needs a `sudo` user beside it, and lets rescue and emergency mode open a
+  root shell without the password nobody has.
 - **`files`** — writes a file verbatim: `~/...` as the user, absolute paths as
   root, creating parent dirs and applying `mode`/`owner`. Replaces
   `mkdir`/`echo >`/`cat >` hooks. `source` fetches the content from a URL or

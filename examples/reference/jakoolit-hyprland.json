@@ -8,10 +8,7 @@
     "license": "free"
   },
   "system": {
-    "hostname": "hypr-dots",
-    "locale": "en_US.UTF-8",
-    "timezone": "UTC",
-    "keymap": "us"
+    "hostname": "hypr-dots"
   },
   "boot": { "loader": "grub", "cmdline": ["quiet"], "timeout": 3 },
   "repos": { "multilib": true },

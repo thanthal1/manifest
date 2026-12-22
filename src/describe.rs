@@ -24,6 +24,9 @@ pub struct Summary {
     pub display_manager: Option<String>,
     /// The kernel package; `None` means the default kernel.
     pub kernel: Option<String>,
+    /// The computer's name, if the manifest sets a fixed one (not a
+    /// `{{token}}` the survey fills in).
+    pub hostname: Option<String>,
     /// How many packages the manifest lists itself. Desktop and kernel
     /// packages come on top.
     pub packages: usize,
@@ -33,7 +36,9 @@ pub struct Summary {
     pub android: bool,
     pub windows: bool,
     pub flatpak: bool,
-    /// The survey questions an install will ask, in order.
+    /// The survey questions an install will ask, in order: the manifest's
+    /// own, then the ones every install asks that it leaves unset
+    /// (`system.timezone`, `system.locale`, `system.keyboard`).
     pub survey: Vec<Question>,
 }
 
@@ -58,7 +63,11 @@ pub struct Stratum {
 pub fn summary(raw: &str) -> Result<Summary> {
     let expanded = crate::plugins::expand(raw)?;
     let m = Manifest::from_str(&expanded)?;
-    Ok(summarise(&m))
+    let mut s = summarise(&m);
+    // The questions an install asks: the manifest's own, checked, and the
+    // ones every install asks that it leaves unset.
+    s.survey = crate::survey::questions(&expanded)?;
+    Ok(s)
 }
 
 fn summarise(m: &Manifest) -> Summary {
@@ -74,6 +83,7 @@ fn summarise(m: &Manifest) -> Summary {
         }),
         display_manager: m.display_manager.clone(),
         kernel: m.system.kernel.clone(),
+        hostname: m.system.hostname.clone().filter(|h| !h.contains("{{") && !h.trim().is_empty()),
         packages: m.packages.len(),
         strata: m.strata.iter().map(|s| Stratum { name: s.name.clone(), distro: s.distro.clone() }).collect(),
         android: m.android.is_some(),

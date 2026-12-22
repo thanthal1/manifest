@@ -9,10 +9,7 @@
     "license": "free"
   },
   "system": {
-    "hostname": "niri-keys",
-    "locale": "en_US.UTF-8",
-    "timezone": "UTC",
-    "keymap": "us"
+    "hostname": "niri-keys"
   },
   "users": [
     {

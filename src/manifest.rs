@@ -277,6 +277,14 @@ pub struct UserSpec {
     pub sudo: bool,
     /// Initial password. Sensitive — never logged. Prefer a survey `secret`.
     pub password: Option<String>,
+    /// The person's full name ("Ada Lovelace"), shown on the login screen.
+    pub full_name: Option<String>,
+    /// Lock the account's password so nobody logs in with one (`usermod -L`).
+    /// For `root`, with a `sudo` user beside it: rescue and emergency mode
+    /// then open a root shell without asking for the password, since there
+    /// is none to give.
+    #[serde(default)]
+    pub locked: bool,
 }
 
 /// A file to write. The content is either inline (`content`) or pulled from a

@@ -44,9 +44,6 @@
   ],
   "system": {
     "hostname": "plasma",
-    "locale": "en_US.UTF-8",
-    "timezone": "UTC",
-    "keymap": "us",
     "kernel": "cachy"
   },
   "boot": {

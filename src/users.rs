@@ -6,19 +6,36 @@
 
 use crate::exec::Ctx;
 use crate::manifest::UserSpec;
-use anyhow::Result;
+use anyhow::{bail, Result};
 
 pub fn apply(users: &[UserSpec], ctx: &Ctx) -> Result<()> {
     for u in users {
+        if u.locked && u.password.is_some() {
+            bail!("user {} is `locked` and has a `password`: choose one", u.name);
+        }
+        if u.name == "root" && u.locked && !users.iter().any(|o| o.name != "root" && o.sudo) {
+            bail!("locking root needs a user with `sudo`, or nobody could administer the system");
+        }
         let existed = ctx.check("id", &["--", &u.name]);
         if existed {
             println!("  · user {} already exists", u.name);
             add_missing_groups(u, ctx)?;
+            if let Some(full) = &u.full_name {
+                ctx.sudo("usermod", &["-c", full, "--", &u.name])?;
+            }
         } else {
             create(u, ctx)?;
         }
         if u.sudo {
             grant_sudo(&u.name, ctx)?;
+        }
+        if u.locked {
+            println!("  · locking {}'s password", u.name);
+            ctx.sudo("usermod", &["-L", "--", &u.name])?;
+            if u.name == "root" {
+                open_rescue_without_root_password(ctx)?;
+            }
+            continue;
         }
         if let Some(pw) = &u.password {
             ctx.set_password(&u.name, pw)?;
@@ -48,9 +65,25 @@ fn create(u: &UserSpec, ctx: &Ctx) -> Result<()> {
         args.push("-s");
         args.push(shell);
     }
+    if let Some(full) = &u.full_name {
+        args.push("-c");
+        args.push(full);
+    }
     args.push("--");
     args.push(&u.name);
     ctx.sudo("useradd", &args)
+}
+
+/// With root locked, systemd's rescue and emergency modes would ask for a
+/// root password nobody has, and refuse. Let them open a root shell instead
+/// (`SYSTEMD_SULOGIN_FORCE`). Reaching them takes the boot menu or the
+/// console, as with any rescue shell.
+fn open_rescue_without_root_password(ctx: &Ctx) -> Result<()> {
+    let dropin = "# Written by manifest: root is locked, so rescue mode can't ask for its password.\n[Service]\nEnvironment=SYSTEMD_SULOGIN_FORCE=1\n";
+    for unit in ["rescue", "emergency"] {
+        ctx.write_root(&format!("/etc/systemd/system/{unit}.service.d/manifest-locked-root.conf"), dropin)?;
+    }
+    Ok(())
 }
 
 /// Give an existing user the declared groups it isn't in yet, so a group added
@@ -104,5 +137,20 @@ mod tests {
         let declared: Vec<String> = ["wheel", "docker", "libvirt", "kvm"].iter().map(|s| s.to_string()).collect();
         assert_eq!(missing_groups(&declared, "thanthal wheel input video docker\n"), vec!["libvirt", "kvm"]);
         assert!(missing_groups(&declared, "thanthal wheel docker libvirt kvm").is_empty());
+    }
+
+    fn users(json: &str) -> Vec<UserSpec> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn root_is_locked_only_beside_an_administrator() {
+        let ctx = Ctx::new(true);
+        let alone = users(r#"[{"name":"root","locked":true}]"#);
+        assert!(apply(&alone, &ctx).unwrap_err().to_string().contains("needs a user with `sudo`"));
+        let both = users(r#"[{"name":"ada","sudo":true,"password":"x","full_name":"Ada Lovelace"},{"name":"root","locked":true}]"#);
+        assert!(apply(&both, &ctx).is_ok());
+        let muddled = users(r#"[{"name":"ada","locked":true,"password":"x"}]"#);
+        assert!(apply(&muddled, &ctx).unwrap_err().to_string().contains("choose one"));
     }
 }
