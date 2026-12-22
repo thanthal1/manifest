@@ -62,14 +62,24 @@ pub fn apply(b: &Branding, ctx: &Ctx) -> Result<()> {
 
     if let Some(logo) = &b.logo {
         ctx.write_root(LOGO, &format!("{}\n", logo.trim_end()))?;
-        // Only the logo: fastfetch's own defaults decide the rest.
-        ctx.write_root(
-            FASTFETCH,
-            &format!("{{\n  \"logo\": {{ \"type\": \"file\", \"source\": \"{LOGO}\" }}\n}}\n"),
-        )?;
+        ctx.write_root(FASTFETCH, &fastfetch_config())?;
     }
     println!("  · this system is \"{}\"", b.name);
     Ok(())
+}
+
+/// fastfetch's config: our logo, and the lines it shows by default. Those have
+/// to be listed, because with a config that has no `modules` it shows none.
+fn fastfetch_config() -> String {
+    let config = serde_json::json!({
+        "logo": { "type": "file", "source": LOGO },
+        "modules": [
+            "title", "separator", "os", "host", "kernel", "uptime", "packages", "shell", "display", "de", "wm",
+            "wmtheme", "theme", "icons", "font", "cursor", "terminal", "terminalfont", "cpu", "gpu", "memory",
+            "swap", "disk", "localip", "battery", "poweradapter", "locale", "break", "colors"
+        ]
+    });
+    format!("{config:#}\n")
 }
 
 /// The os-release file for `b`.
@@ -175,6 +185,13 @@ mod tests {
         assert!(os_release(&branding(r#"{"name":"x\nID=arch"}"#)).is_err());
         assert!(os_release(&branding(r#"{"name":"x","id":"../x"}"#)).is_err());
         assert!(os_release(&branding(r#"{"name":"!!"}"#)).is_err());
+    }
+
+    #[test]
+    fn fastfetch_keeps_its_lines() {
+        let config: serde_json::Value = serde_json::from_str(&fastfetch_config()).unwrap();
+        assert_eq!(config["logo"]["source"], LOGO);
+        assert!(config["modules"].as_array().unwrap().iter().any(|m| m == "os"));
     }
 
     #[test]
