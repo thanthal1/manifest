@@ -349,6 +349,23 @@ persistent binds via generated `systemd.mount` units activated at boot. **v1:
 per-invocation via arch-chroot** (stateless, nothing to leak or leave mounted on
 rollback). Measure the overhead before optimizing to persistent mounts.
 
+### 7.2 Removing a stratum (`manifest strata remove <name>`)
+
+The reverse of `strata add`, in `strata::remove`. It deletes, in this order:
+the stratum's shims in `/strata/.bin` (found by the helper each one calls, not by
+file name, so `debian` never matches `debian-sid`), its `strata-<name>-*.desktop`
+menu entries (only ones carrying the generated header), and its enter helper, so
+nothing can start inside it; then it unmounts everything under
+`/strata/<name>`, deepest first, and runs `rm -rf --one-file-system` only once no
+mount is left (a stray `/home` bind would otherwise be deleted with the rootfs).
+It refuses while a process has its root inside the stratum. A bare binary name
+the stratum held passes to the next stratum that exposes it, by the same
+first-in-order rule `apply` uses. The sudoers rule and profile.d PATH entry are
+shared by all strata, so they go only with the last one. The system manifest is
+recaptured without the stratum and recorded to the history, like `add`.
+`--dry-run` prints the plan; without `--yes` it asks on the terminal and refuses
+when there is none.
+
 ---
 
 ## 8. The dev loop can't test most of this
@@ -531,7 +548,8 @@ GPU. It stays design-only until the seam (6a) is proven.
    install-time only; never bake a stratum into the ISO.*
 5. **Rollback semantics.** Does `manifest rollback` that removes a stratum
    `rm -rf` the rootfs, or leave it (data-loss caution)? → mirror how dotfiles/
-   packages are handled; probably leave + warn.
+   packages are handled; probably leave + warn. (The explicit
+   `manifest strata remove` does delete it, §7.2; rollback still doesn't.)
 6. **Docker testability** (§8): does the engine test container need `--privileged`
    for debootstrap+chroot, and is that acceptable in CI? Confirm before relying on
    it.

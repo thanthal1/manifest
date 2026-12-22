@@ -254,6 +254,22 @@ enum StrataAction {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Remove a stratum: the reverse of `add`. Deletes its PATH shims in
+    /// /strata/.bin, its enter helper, its app-menu entries, unmounts and deletes
+    /// its rootfs /strata/<name> (everything installed inside it goes too), and
+    /// records the system manifest without it. A bare name it held on PATH goes
+    /// to the next stratum that exposes the same binary. Removing the last
+    /// stratum also removes the shared PATH entry and sudoers rule.
+    Remove {
+        /// The stratum's name, as `ls /strata` shows it (debian, ubuntu, fedora).
+        name: String,
+        /// Print every step without changing anything.
+        #[arg(long)]
+        dry_run: bool,
+        /// Don't ask before deleting. Needed when there's no terminal to ask on.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
 }
 
 fn main() {
@@ -292,7 +308,10 @@ fn run() -> Result<()> {
             history::record(&json, &manifest.meta.name, &ctx);
             Ok(())
         }
-        Command::Strata { action } => strata_add(action),
+        Command::Strata { action } => match action {
+            add @ StrataAction::Add { .. } => strata_add(add),
+            StrataAction::Remove { name, dry_run, yes } => strata_remove(&name, dry_run, yes),
+        },
         Command::Paru => {
             refuse_if_run_via_sudo("paru")?;
             let ctx = Ctx::new(false);
@@ -594,7 +613,10 @@ fn strata_add(action: StrataAction) -> Result<()> {
         expose,
         suite,
         name,
-    } = action;
+    } = action
+    else {
+        unreachable!("strata_add takes the add action");
+    };
     let ctx = Ctx::new(false);
     let name = name.unwrap_or_else(|| distro.clone());
 
@@ -627,6 +649,68 @@ fn strata_add(action: StrataAction) -> Result<()> {
          \x20     exec $SHELL   # or open a new terminal\n\
          \x20   Run them WITHOUT sudo — the shim elevates itself."
     );
+    Ok(())
+}
+
+/// `manifest strata remove <name>`: take a stratum off this system and record
+/// the system manifest without it. The reverse of [`strata_add`]: the same
+/// capture is the base, the stratum is dropped from it, the host side is undone
+/// by `strata::remove`, and the result goes to the rollback history.
+fn strata_remove(name: &str, dry_run: bool, yes: bool) -> Result<()> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let ctx = Ctx::new(dry_run);
+
+    let mut root = export::capture_value();
+    let listed = export::remove_stratum(&mut root, name);
+    let strata_val = root.get("strata").cloned().unwrap_or_else(|| serde_json::json!([]));
+    let remaining: Vec<manifest::manifest::Stratum> = serde_json::from_value(strata_val)
+        .context("re-reading the strata list after removing one")?;
+
+    if !dry_run && !yes {
+        if !std::io::stdin().is_terminal() {
+            anyhow::bail!(
+                "`manifest strata remove {name}` deletes /strata/{name} and everything \
+                 installed in it. Pass --yes to confirm without a terminal."
+            );
+        }
+        eprint!(
+            "Remove stratum '{name}'? This deletes /strata/{name} and everything installed \
+             in it. [y/N] "
+        );
+        std::io::stderr().flush().ok();
+        let mut answer = String::new();
+        std::io::stdin().lock().read_line(&mut answer)?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes" | "YES") {
+            println!("Nothing removed.");
+            return Ok(());
+        }
+    }
+
+    strata::remove(name, &remaining, &ctx)?;
+    if !listed {
+        println!("  · note: '{name}' wasn't in the captured manifest (no rootfs), only its files were left");
+    }
+
+    let json = serde_json::to_string_pretty(&root)? + "\n";
+    let mname = root
+        .get("meta")
+        .and_then(|m| m.get("name"))
+        .and_then(|n| n.as_str())
+        .unwrap_or("system")
+        .to_string();
+    if dry_run {
+        let left: Vec<&str> = remaining.iter().map(|s| s.name.as_str()).collect();
+        println!(
+            "  · the recorded manifest would list strata: {}",
+            if left.is_empty() { "(none)".to_string() } else { left.join(", ") }
+        );
+    }
+    history::record(&json, &mname, &ctx);
+    if dry_run {
+        println!("\n(dry run) stratum '{name}' would be removed.");
+    } else {
+        println!("\n✓ stratum '{name}' removed.");
+    }
     Ok(())
 }
 

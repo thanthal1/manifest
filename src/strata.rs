@@ -614,8 +614,255 @@ fn deb_rpm_handler_desktop() -> &'static str {
 }
 
 // ---------------------------------------------------------------------------
+// Removal: the reverse of `apply_one`
+// ---------------------------------------------------------------------------
+
+/// Remove the stratum `name` from this host: everything [`apply_one`] (and the
+/// auto-expose shims it spawns) wrote for it. `remaining` is the strata that
+/// stay, in manifest order; it decides who inherits a bare shim name this
+/// stratum held, and whether the shared files go too.
+///
+/// Order matters for safety. Entry points go first (shims, menu entries, the
+/// enter helper), so nothing can start a process in the stratum while it is
+/// being deleted. Then every mount under the rootfs is unmounted, and the
+/// rootfs is deleted only once none is left: a bind of `/home` still mounted
+/// under `/strata/<name>/home` would otherwise be deleted with it. `rm` also
+/// gets `--one-file-system` as a second guard.
+///
+/// What the stratum shares with the others stays while any other remains: the
+/// sudoers drop-in is one wildcard rule over every `enter-*` helper (see
+/// [`write_sudoers`]), and the profile.d PATH entry covers all of `.bin`. When
+/// the last stratum goes, they go too, the way `apply` only writes them when
+/// there is a stratum.
+pub fn remove(name: &str, remaining: &[Stratum], ctx: &Ctx) -> Result<()> {
+    validate_stratum_name(name)?;
+    let root = stratum_root(name);
+    let helper = enter_helper_path(name);
+    let rootfs = std::path::Path::new(&root).is_dir();
+    let has_helper = std::path::Path::new(&helper).exists();
+
+    // Shims: every `.bin` entry that hands off to this stratum's helper. Read by
+    // content, not name, since `<name>-<bin>` can't tell `debian` from `debian-sid`.
+    let shims: Vec<(String, String)> = read_dir_files(BIN_DIR)
+        .into_iter()
+        .filter_map(|(file, content)| match shim_target(&content) {
+            Some((stratum, bin)) if stratum == name => Some((file, bin)),
+            _ => None,
+        })
+        .collect();
+
+    let menu_files: Vec<(String, String)> = read_dir_files(APPLICATIONS_DIR);
+    let others: Vec<String> = remaining.iter().map(|s| s.name.clone()).collect();
+    let menu = owned_menu_entries(&menu_files, name, &others);
+
+    if !rootfs && !has_helper && shims.is_empty() && menu.is_empty() {
+        bail!("no stratum named '{name}' on this system (nothing under {root})");
+    }
+
+    // Refuse while something runs inside: deleting a rootfs under a live
+    // process breaks it in odd ways, and its private mounts hold the tree.
+    let busy = procs_rooted_in(&root);
+    if !busy.is_empty() {
+        let pids = busy.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+        if ctx.dry_run {
+            println!("  · note: processes still run inside '{name}' (pid {pids}); a real run refuses");
+        } else {
+            bail!(
+                "stratum '{name}' is in use: process(es) {pids} run inside {root}. \
+                 Close them and try again."
+            );
+        }
+    }
+
+    println!("  · removing stratum '{name}' → {root}");
+
+    let mut freed_bare = Vec::new();
+    for (file, bin) in &shims {
+        if file == bin {
+            freed_bare.push(bin.clone());
+        }
+        ctx.sudo("rm", &["-f", &shim_path(file)])?;
+    }
+    for entry in &menu {
+        ctx.sudo("rm", &["-f", &format!("{APPLICATIONS_DIR}/{entry}")])?;
+    }
+    if has_helper {
+        ctx.sudo("rm", &["-f", &helper])?;
+    }
+
+    if rootfs {
+        let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        for m in mounts_under(&mountinfo, &root) {
+            ctx.sudo("umount", &[&m])?;
+        }
+        if !ctx.dry_run {
+            let left = mounts_under(
+                &std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default(),
+                &root,
+            );
+            if !left.is_empty() {
+                bail!(
+                    "stratum '{name}': still mounted after unmounting ({}). \
+                     Not deleting {root}.",
+                    left.join(", ")
+                );
+            }
+        }
+        ctx.sudo("rm", &["-rf", "--one-file-system", "--", &root])?;
+    }
+
+    // A bare name this stratum held goes to the next stratum that exposes it,
+    // by the same first-in-order rule `apply` uses (see [`bare_shim_winners`]).
+    for (stratum, bin) in bare_reassignments(&freed_bare, remaining) {
+        let bare = shim_path(&bin);
+        println!("  · `{bin}` now runs from stratum '{stratum}'");
+        ctx.write_root(&bare, &shim_script(&stratum, &bin))?;
+        ctx.sudo("chmod", &["0755", &bare])?;
+    }
+
+    if remaining.iter().all(Stratum::is_empty) {
+        println!("  · no strata left: removing the shared PATH entry and sudoers rule");
+        ctx.sudo("rm", &["-f", PROFILE_D, SUDOERS])?;
+        ctx.shell(
+            &format!("rmdir --ignore-fail-on-non-empty {BIN_DIR} {LIBEXEC_DIR} 2>/dev/null || true"),
+            true,
+        )?;
+    }
+    Ok(())
+}
+
+/// Every regular file in `dir` as `(file name, content)`. Missing dir or an
+/// unreadable file is skipped: the callers only look for what we generated.
+fn read_dir_files(dir: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            Some((name, std::fs::read_to_string(e.path()).ok()?))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// PIDs whose root directory is `root` or inside it: processes a shim or the
+/// enter helper chrooted into the stratum. Other users' processes need root
+/// to read; run as a user, only your own are seen.
+fn procs_rooted_in(root: &str) -> Vec<u32> {
+    let mut pids: Vec<u32> = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            let r = std::fs::read_link(e.path().join("root")).ok()?;
+            path_is_within(&r.to_string_lossy(), root).then_some(pid)
+        })
+        .collect();
+    pids.sort();
+    pids
+}
+
+// ---------------------------------------------------------------------------
 // Pure logic (unit-tested; no side effects)
 // ---------------------------------------------------------------------------
+
+/// A stratum name is a bare word: it names `/strata/<name>`, so a `/`, a
+/// leading `.` (the `.bin`/`.libexec` dirs, `..`) or whitespace would point the
+/// removal somewhere else.
+fn validate_stratum_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && !name.starts_with('.')
+        && !name.starts_with('-')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !ok {
+        bail!("'{name}' is not a stratum name (a bare word such as `debian` or `ubuntu-noble`)");
+    }
+    Ok(())
+}
+
+/// The `(stratum, bin)` a generated shim runs, read from the line that calls the
+/// enter helper: `… /strata/.libexec/enter-<stratum> <mode> … '<bin>' "$@"`.
+/// The binary is the last single-quoted word before `"$@"`, which holds for
+/// root shims, user shims (whose earlier `tr ' ' ,` has quotes of its own) and
+/// the older one-mode shape. None for anything that isn't a strata shim.
+pub fn shim_target(content: &str) -> Option<(String, String)> {
+    let needle = format!("{LIBEXEC_DIR}/enter-");
+    let line = content.lines().find(|l| l.contains(&needle) && l.contains("\"$@\""))?;
+    let after = line.split_once(&needle)?.1;
+    let stratum = after.split_whitespace().next()?;
+    let head = after.rsplit_once("' \"$@\"")?.0;
+    let bin = head.rsplit_once('\'')?.1;
+    (!stratum.is_empty() && !bin.is_empty()).then(|| (stratum.to_string(), bin.to_string()))
+}
+
+/// The menu entries [`write_desktop_entries`] wrote for stratum `name`:
+/// `strata-<name>-<file>.desktop` carrying our generated header. A file that
+/// belongs to another stratum whose name extends this one (`strata-debian-sid-…`
+/// when removing `debian`) is left alone.
+fn owned_menu_entries(files: &[(String, String)], name: &str, others: &[String]) -> Vec<String> {
+    let prefix = format!("strata-{name}-");
+    let extends = format!("{name}-");
+    let longer: Vec<String> = others
+        .iter()
+        .filter(|o| o.starts_with(&extends))
+        .map(|o| format!("strata-{o}-"))
+        .collect();
+    files
+        .iter()
+        .filter(|(f, c)| {
+            f.starts_with(&prefix)
+                && f.ends_with(".desktop")
+                && c.starts_with("# Generated by ManifestOS strata")
+                && !longer.iter().any(|l| f.starts_with(l.as_str()))
+        })
+        .map(|(f, _)| f.clone())
+        .collect()
+}
+
+/// Mount points at or under `root`, from `/proc/self/mountinfo`, deepest first
+/// so each can be unmounted before its parent.
+fn mounts_under(mountinfo: &str, root: &str) -> Vec<String> {
+    let mut out: Vec<String> = mountinfo
+        .lines()
+        .filter_map(|l| l.split(' ').nth(4))
+        .map(unescape_mountinfo)
+        .filter(|m| path_is_within(m, root))
+        .collect();
+    // No dedup: two mounts stacked on one point take one umount each.
+    out.sort_by(|a, b| b.matches('/').count().cmp(&a.matches('/').count()).then(b.cmp(a)));
+    out
+}
+
+/// mountinfo writes space, tab, newline and backslash in paths as octal escapes.
+fn unescape_mountinfo(s: &str) -> String {
+    s.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
+}
+
+/// Whether `path` is `root` or below it (by path component, so `/strata/deb`
+/// is not inside `/strata/de`).
+fn path_is_within(path: &str, root: &str) -> bool {
+    let root = root.trim_end_matches('/');
+    path == root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// For each bare binary name a removed stratum held, the first remaining
+/// stratum (in order) that exposes it, which now gets the bare name.
+fn bare_reassignments(freed: &[String], remaining: &[Stratum]) -> Vec<(String, String)> {
+    freed
+        .iter()
+        .filter_map(|bin| {
+            remaining
+                .iter()
+                .filter(|s| !s.is_empty())
+                .find(|s| s.expose.contains(bin))
+                .map(|s| (s.name.clone(), bin.clone()))
+        })
+        .collect()
+}
 
 fn stratum_root(name: &str) -> String {
     format!("{STRATA_ROOT}/{name}")
@@ -1069,6 +1316,101 @@ mod tests {
             expose: vec![],
             share: vec![],
         }
+    }
+
+    #[test]
+    fn shim_target_reads_every_generated_shape() {
+        // Both shapes `shim_script` writes today map back to (stratum, bin).
+        let root = shim_script("debian", "apt");
+        assert_eq!(shim_target(&root), Some(("debian".into(), "apt".into())));
+        let user = shim_script("ubuntu-noble", "htop");
+        assert_eq!(shim_target(&user), Some(("ubuntu-noble".into(), "htop".into())));
+        // The older one-mode shape.
+        let old = "#!/bin/sh\nexec sudo /strata/.libexec/enter-fedora 'dnf' \"$@\"\n";
+        assert_eq!(shim_target(old), Some(("fedora".into(), "dnf".into())));
+        // Not a shim.
+        assert_eq!(shim_target("#!/bin/sh\necho hi \"$@\"\n"), None);
+    }
+
+    #[test]
+    fn stratum_names_must_be_bare_words() {
+        for ok in ["debian", "ubuntu-noble", "fedora_42", "alpine3.20"] {
+            assert!(validate_stratum_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", ".", "..", ".bin", ".libexec", "../etc", "a/b", "-rf", "deb ian", "*"] {
+            assert!(validate_stratum_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn menu_entries_are_this_strata_generated_ones_only() {
+        let gen = "# Generated by ManifestOS strata — launches via the shim; do not edit.\n[Desktop Entry]\n";
+        let files: Vec<(String, String)> = [
+            ("strata-debian-chromium.desktop", gen),
+            ("strata-debian-sid-firefox.desktop", gen), // another stratum, debian-sid
+            ("strata-debianx-foo.desktop", gen),        // not `debian-`
+            ("strata-debian-handmade.desktop", "[Desktop Entry]\n"), // not ours
+            ("manifest-strata-install.desktop", gen),   // the shared .deb/.rpm handler
+            ("strata-debian-notes.txt", gen),
+        ]
+        .iter()
+        .map(|(f, c)| (f.to_string(), c.to_string()))
+        .collect();
+        let others = vec!["debian-sid".to_string(), "fedora".to_string()];
+        assert_eq!(owned_menu_entries(&files, "debian", &others), vec!["strata-debian-chromium.desktop"]);
+        // Once debian-sid is the one being removed, its entry is found.
+        assert_eq!(
+            owned_menu_entries(&files, "debian-sid", &["debian".to_string()]),
+            vec!["strata-debian-sid-firefox.desktop"]
+        );
+    }
+
+    #[test]
+    fn mounts_under_finds_nested_mounts_deepest_first() {
+        let mi = "\
+22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw
+90 22 0:5 / /strata/debian/dev rw shared:2 - devtmpfs dev rw
+91 90 0:6 / /strata/debian/dev/pts rw shared:3 - devpts devpts rw
+92 22 259:2 /home /strata/debian/home rw shared:1 - ext4 /dev/nvme0n1p2 rw
+93 22 0:7 / /strata/debian-sid/proc rw - proc proc rw
+94 22 0:8 / /strata/deb\\040x/tmp rw - tmpfs tmpfs rw
+";
+        assert_eq!(
+            mounts_under(mi, "/strata/debian"),
+            vec!["/strata/debian/dev/pts", "/strata/debian/home", "/strata/debian/dev"]
+        );
+        assert_eq!(mounts_under(mi, "/strata/deb x"), vec!["/strata/deb x/tmp"]);
+        assert!(mounts_under(mi, "/strata/fedora").is_empty());
+    }
+
+    #[test]
+    fn path_within_is_by_component() {
+        assert!(path_is_within("/strata/debian", "/strata/debian"));
+        assert!(path_is_within("/strata/debian/usr", "/strata/debian/"));
+        assert!(!path_is_within("/strata/debian-sid", "/strata/debian"));
+        assert!(!path_is_within("/strata", "/strata/debian"));
+    }
+
+    #[test]
+    fn freed_bare_names_go_to_the_first_remaining_exposer() {
+        let mut ubuntu = stratum("ubuntu", "ubuntu");
+        ubuntu.expose = vec!["apt".into(), "htop".into()];
+        let mut sid = stratum("sid", "debian");
+        sid.expose = vec!["apt".into(), "tree".into()];
+        let freed = vec!["apt".to_string(), "tree".to_string(), "gone".to_string()];
+        assert_eq!(
+            bare_reassignments(&freed, &[ubuntu, sid]),
+            vec![("ubuntu".into(), "apt".into()), ("sid".into(), "tree".into())]
+        );
+        assert!(bare_reassignments(&freed, &[]).is_empty());
+    }
+
+    #[test]
+    fn remove_dry_run_of_a_missing_stratum_fails_cleanly() {
+        let ctx = Ctx::new(true);
+        let err = remove("no-such-stratum-here", &[], &ctx).unwrap_err().to_string();
+        assert!(err.contains("no stratum named"), "{err}");
+        assert!(remove("../etc", &[], &ctx).is_err());
     }
 
     #[test]

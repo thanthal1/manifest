@@ -122,6 +122,25 @@ pub fn add_stratum(root: &mut Value, name: &str, distro: &str, suite: Option<&st
     arr.push(Value::Object(s));
 }
 
+/// Drop the stratum `name` from a manifest [`Value`], the reverse of
+/// [`add_stratum`]. An emptied `strata` array goes too, as a fresh capture of a
+/// host with no strata has none. Returns whether one was there. Pure — unit-tested.
+pub fn remove_stratum(root: &mut Value, name: &str) -> bool {
+    let Some(obj) = root.as_object_mut() else {
+        return false;
+    };
+    let Some(arr) = obj.get_mut("strata").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let before = arr.len();
+    arr.retain(|s| s.get("name").and_then(Value::as_str) != Some(name));
+    let removed = arr.len() != before;
+    if arr.is_empty() {
+        obj.remove("strata");
+    }
+    removed
+}
+
 /// Build the manifest describing the current system.
 fn capture() -> Value {
     let mut m = Map::new();
@@ -401,15 +420,13 @@ fn exposed_binaries(stratum: &str) -> Vec<String> {
     bins
 }
 
-/// Extract the bare binary name a shim runs *for a given stratum*, from the shim
-/// body `exec sudo /strata/.libexec/enter-<stratum> '<bin>' "$@"`. Returns None
-/// if the shim targets a different stratum.
+/// Extract the bare binary name a shim runs *for a given stratum* (see
+/// [`crate::strata::shim_target`]). Returns None if the shim targets a different
+/// stratum.
 fn parse_shim_binary(content: &str, stratum: &str) -> Option<String> {
-    let needle = format!("enter-{stratum} ");
-    let after = content.split_once(&needle)?.1;
-    let quoted = after.split_once('\'')?.1;
-    let bin = quoted.split_once('\'')?.0;
-    (!bin.is_empty()).then(|| bin.to_string())
+    crate::strata::shim_target(content)
+        .filter(|(s, _)| s == stratum)
+        .map(|(_, bin)| bin)
 }
 
 // ---------------------------------------------------------------------------
@@ -726,5 +743,26 @@ mod tests {
         assert_eq!(parse_shim_binary(shim, "debian").as_deref(), Some("apt"));
         // A shim for a different stratum must not match.
         assert_eq!(parse_shim_binary(shim, "ubuntu"), None);
+        // The user-mode shim quotes `tr ' ' ,` before the binary; the binary is
+        // still the last quoted word, not the space.
+        let user = "exec sudo /strata/.libexec/enter-ubuntu user \"$(id -u)\" \"$(id -G | tr ' ' ,)\" 'htop' \"$@\"\n";
+        assert_eq!(parse_shim_binary(user, "ubuntu").as_deref(), Some("htop"));
+    }
+
+    #[test]
+    fn remove_stratum_drops_it_and_an_emptied_block() {
+        let mut root = json!({ "meta": { "name": "t" } });
+        add_stratum(&mut root, "debian", "debian", None, &["apt".into()]);
+        add_stratum(&mut root, "fedora", "fedora", None, &[]);
+        assert!(remove_stratum(&mut root, "debian"));
+        let arr = root["strata"].as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["name"], "fedora");
+        // Not there: nothing changes.
+        assert!(!remove_stratum(&mut root, "debian"));
+        // The last one takes the block with it.
+        assert!(remove_stratum(&mut root, "fedora"));
+        assert!(root.get("strata").is_none());
+        assert!(!remove_stratum(&mut root, "fedora"));
     }
 }
