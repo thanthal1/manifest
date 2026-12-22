@@ -11,8 +11,14 @@
 //!
 //! Answer precedence: `--answers` file > question `default` > interactive
 //! prompt (only on a TTY) > error if `required`.
+//!
+//! A question can sit under a `section` heading, and can be asked only `when`
+//! earlier answers match. [`check_survey`] holds a survey to the rules for
+//! both, [`sections`] groups it for display, and [`asked`] says which
+//! questions are asked given the answers so far.
 
-use crate::manifest::{ConditionalPackages, Question};
+use crate::conditions::{eval_expr, value_matches, Facts};
+use crate::manifest::{Condition, ConditionalPackages, Question};
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
@@ -64,6 +70,7 @@ pub fn collect(raw: &str, answers_path: Option<&Path>) -> Result<Answers> {
     }
     let blocks = serde_json::from_str::<Blocks>(raw).context("reading variables/survey blocks")?;
     let survey = blocks.survey;
+    check_survey(&survey)?;
 
     let provided: HashMap<String, serde_json::Value> = match answers_path {
         Some(p) => {
@@ -83,9 +90,26 @@ pub fn collect(raw: &str, answers_path: Option<&Path>) -> Result<Answers> {
         values.insert(id.clone(), value_to_string(v));
     }
 
+    // Each question's answer so far, for the `when` of the ones after it.
+    let mut so_far: HashMap<String, String> = HashMap::new();
+    let mut heading: Option<&str> = None;
     for q in &survey {
         if q.qtype == "secret" {
             secrets.push(q.id.clone());
+        }
+        if !when_holds(q, &survey, &so_far) {
+            // Not asked: its default (or nothing), never required.
+            let answer = match &q.default {
+                Some(d) => {
+                    let a = value_to_string(d);
+                    validate(q, &a).with_context(|| format!("default for `{}`", q.id))?;
+                    a
+                }
+                None => String::new(),
+            };
+            so_far.insert(q.id.clone(), answer.clone());
+            values.insert(q.id.clone(), answer);
+            continue;
         }
         let answer = if let Some(v) = provided.get(&q.id) {
             let a = value_to_string(v);
@@ -96,6 +120,10 @@ pub fn collect(raw: &str, answers_path: Option<&Path>) -> Result<Answers> {
             validate(q, &a).with_context(|| format!("default for `{}`", q.id))?;
             a
         } else if interactive {
+            if q.section.is_some() && q.section.as_deref() != heading {
+                heading = q.section.as_deref();
+                println!("\n== {}", heading.unwrap_or_default());
+            }
             prompt_valid(q)?
         } else if q.required {
             bail!(
@@ -105,6 +133,7 @@ pub fn collect(raw: &str, answers_path: Option<&Path>) -> Result<Answers> {
         } else {
             String::new()
         };
+        so_far.insert(q.id.clone(), answer.clone());
         values.insert(q.id.clone(), answer);
     }
     Ok(Answers { values, secrets })
@@ -118,7 +147,128 @@ pub fn questions(raw: &str) -> Result<Vec<Question>> {
         #[serde(default)]
         survey: Vec<Question>,
     }
-    Ok(serde_json::from_str::<SurveyOnly>(raw).context("reading the survey block")?.survey)
+    let survey = serde_json::from_str::<SurveyOnly>(raw).context("reading the survey block")?.survey;
+    check_survey(&survey)?;
+    Ok(survey)
+}
+
+/// The rules a survey's structure must follow, beyond each question's own:
+/// ids are unique; a `section`'s questions are consecutive; a `when` names
+/// only earlier questions, each with a value that question accepts (which
+/// catches a misspelt option).
+pub fn check_survey(questions: &[Question]) -> Result<()> {
+    let mut seen_sections: Vec<&str> = Vec::new();
+    let mut current: Option<&str> = None;
+    for (i, q) in questions.iter().enumerate() {
+        if questions[..i].iter().any(|o| o.id == q.id) {
+            bail!("the survey asks `{}` twice", q.id);
+        }
+        let section = q.section.as_deref();
+        if section != current {
+            if let Some(title) = section {
+                if seen_sections.contains(&title) {
+                    bail!("section `{title}` is split: keep its questions together (at `{}`)", q.id);
+                }
+                seen_sections.push(title);
+            }
+            current = section;
+        }
+        let earlier = |id: &str| questions[..i].iter().find(|o| o.id == id);
+        match &q.when {
+            None => {}
+            Some(Condition::Match(map)) => {
+                for (key, want) in map {
+                    let Some(dep) = earlier(key) else {
+                        bail!("`{}` is asked `when` `{key}` matches, but `{key}` isn't an earlier question", q.id);
+                    };
+                    let wants = match want {
+                        serde_json::Value::Array(items) => items.clone(),
+                        other => vec![other.clone()],
+                    };
+                    for w in wants {
+                        let w = value_to_string(&w);
+                        validate(dep, &w).map_err(|e| {
+                            anyhow::anyhow!("`{}`'s `when` wants `{key}` to be `{w}`, which it can't be: {e}", q.id)
+                        })?;
+                    }
+                }
+            }
+            Some(Condition::Expr(expr)) => {
+                let key = expr.split(['=', '!']).next().unwrap_or("").trim();
+                if earlier(key).is_none() {
+                    bail!("`{}` is asked `when` `{expr}`, but `{key}` isn't an earlier question", q.id);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A run of consecutive questions under one heading. `title` is `None` for
+/// questions with no `section`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Section<'a> {
+    pub title: Option<&'a str>,
+    pub questions: Vec<&'a Question>,
+}
+
+/// The survey grouped for display: each run of consecutive questions with the
+/// same `section` under its heading, in the manifest's order.
+pub fn sections(questions: &[Question]) -> Vec<Section<'_>> {
+    let mut out: Vec<Section<'_>> = Vec::new();
+    for q in questions {
+        match out.last_mut() {
+            Some(last) if last.title == q.section.as_deref() => last.questions.push(q),
+            _ => out.push(Section { title: q.section.as_deref(), questions: vec![q] }),
+        }
+    }
+    out
+}
+
+/// Which questions are asked, given the answers so far: one flag per
+/// question, in order. A front-end shows the asked ones and hides the rest,
+/// recomputing as answers change. A question's answer counts only while it's
+/// asked; otherwise its default does.
+pub fn asked(questions: &[Question], answers: &serde_json::Map<String, serde_json::Value>) -> Vec<bool> {
+    let mut so_far: HashMap<String, String> = HashMap::new();
+    questions
+        .iter()
+        .map(|q| {
+            let shown = when_holds(q, questions, &so_far);
+            let given = if shown { answers.get(&q.id) } else { None };
+            let value = given.or(q.default.as_ref()).map(value_to_string).unwrap_or_default();
+            so_far.insert(q.id.clone(), value);
+            shown
+        })
+        .collect()
+}
+
+/// Whether `q`'s `when` holds, given the earlier answers in `so_far`.
+fn when_holds(q: &Question, questions: &[Question], so_far: &HashMap<String, String>) -> bool {
+    match &q.when {
+        None => true,
+        Some(Condition::Match(map)) => map.iter().all(|(key, want)| {
+            let got = so_far.get(key).map(String::as_str).unwrap_or("");
+            let multiselect = questions.iter().any(|o| &o.id == key && o.qtype == "multiselect");
+            if multiselect {
+                got.split_whitespace().any(|item| value_matches(want, item))
+            } else {
+                value_matches(want, got)
+            }
+        }),
+        Some(Condition::Expr(expr)) => {
+            let mut facts = Facts::default();
+            facts.overlay(so_far.iter().map(|(k, v)| (k.clone(), v.clone())));
+            eval_expr(expr, &facts)
+        }
+    }
+}
+
+/// Check one answer by its question's rules, as a front-end does while the
+/// person fills a row in. `None` means it's fine; otherwise what's wrong, as
+/// a person would read it. [`check_answers`] checks a whole survey.
+pub fn check_answer(question: &Question, answer: &serde_json::Value) -> Option<String> {
+    validate(question, &value_to_string(answer)).err().map(|e| e.to_string())
 }
 
 /// One answer that an install would reject.
@@ -133,14 +283,18 @@ pub struct AnswerProblem {
 /// Check answers the way an install will, without installing: every given
 /// answer against its question's rules, every required question that has
 /// neither an answer nor a default, and every answer to a question the survey
-/// doesn't have (an install would silently ignore it). Empty means an install
-/// would accept them.
+/// doesn't have (an install would silently ignore it). Questions that aren't
+/// asked (their `when` doesn't hold) are skipped, answers to them included.
+/// Empty means an install would accept them.
 pub fn check_answers(
     questions: &[Question],
     answers: &serde_json::Map<String, serde_json::Value>,
 ) -> Vec<AnswerProblem> {
     let mut problems = Vec::new();
-    for q in questions {
+    for (q, shown) in questions.iter().zip(asked(questions, answers)) {
+        if !shown {
+            continue;
+        }
         let problem = match answers.get(&q.id) {
             Some(v) => validate(q, &value_to_string(v)).err().map(|e| e.to_string()),
             None if q.required && q.default.is_none() => Some("this one is required".to_string()),
@@ -421,5 +575,93 @@ mod tests {
         let raw = r#"{"schema_version":"1.0.0","survey":[
             {"id":"port","type":"number","label":"Port","default":99999,"max":65535}]}"#;
         assert!(collect(raw, None).is_err());
+    }
+
+    fn survey(json: &str) -> Vec<Question> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn answers(json: &str) -> serde_json::Map<String, serde_json::Value> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    const GAMING: &str = r#"[
+        {"id":"name","type":"text","label":"Name"},
+        {"id":"gaming","type":"boolean","label":"Gaming?","section":"Extras","default":false},
+        {"id":"launcher","type":"select","label":"Launcher","section":"Extras","options":["steam","lutris"],
+         "required":true,"when":{"gaming":true}},
+        {"id":"extras","type":"multiselect","label":"Extras","section":"Extras","options":["obs","discord"]},
+        {"id":"obs_scene","type":"text","label":"Scene","section":"Extras","when":{"extras":"obs"}},
+        {"id":"theme","type":"select","label":"Theme","section":"Look","options":["dark","light"],
+         "when":{"launcher":["steam","lutris"]}}
+    ]"#;
+
+    #[test]
+    fn sections_are_runs_in_order() {
+        let qs = survey(GAMING);
+        let got: Vec<(Option<&str>, usize)> = sections(&qs).iter().map(|s| (s.title, s.questions.len())).collect();
+        assert_eq!(got, vec![(None, 1), (Some("Extras"), 4), (Some("Look"), 1)]);
+    }
+
+    #[test]
+    fn questions_are_asked_when_earlier_answers_match() {
+        let qs = survey(GAMING);
+        // Defaults only: gaming is false, so the launcher (and the theme,
+        // which depends on it) aren't asked.
+        assert_eq!(asked(&qs, &answers("{}")), [true, true, false, true, false, false]);
+        assert_eq!(
+            asked(&qs, &answers(r#"{"gaming":true,"launcher":"steam","extras":["obs"]}"#)),
+            [true, true, true, true, true, true]
+        );
+        // A launcher answer counts only while the launcher is asked.
+        assert!(!asked(&qs, &answers(r#"{"gaming":false,"launcher":"steam"}"#))[5]);
+    }
+
+    #[test]
+    fn answers_to_questions_not_asked_are_ignored() {
+        let qs = survey(GAMING);
+        // The launcher is required, but not asked here, so not missing; its
+        // stale answer isn't checked either.
+        assert!(check_answers(&qs, &answers(r#"{"gaming":false,"launcher":"origin"}"#)).is_empty());
+        let p = check_answers(&qs, &answers(r#"{"gaming":true}"#));
+        assert_eq!(p, vec![AnswerProblem { id: "launcher".into(), message: "this one is required".into() }]);
+    }
+
+    #[test]
+    fn a_survey_breaking_the_layout_rules_is_an_error() {
+        let bad = [
+            (r#"[{"id":"a","type":"text","label":"A"},{"id":"a","type":"text","label":"A"}]"#, "twice"),
+            (r#"[{"id":"a","type":"text","label":"A","section":"X"},{"id":"b","type":"text","label":"B","section":"Y"},
+                {"id":"c","type":"text","label":"C","section":"X"}]"#, "is split"),
+            (r#"[{"id":"a","type":"text","label":"A","when":{"b":"x"}},{"id":"b","type":"text","label":"B"}]"#, "isn't an earlier question"),
+            (r#"[{"id":"a","type":"select","label":"A","options":["x","y"]},
+                {"id":"b","type":"text","label":"B","when":{"a":"z"}}]"#, "which it can't be"),
+            (r#"[{"id":"a","type":"boolean","label":"A"},{"id":"b","type":"text","label":"B","when":"c == true"}]"#, "isn't an earlier question"),
+        ];
+        for (json, why) in bad {
+            let err = check_survey(&survey(json)).unwrap_err().to_string();
+            assert!(err.contains(why), "{json}: {err}");
+        }
+        assert!(check_survey(&survey(GAMING)).is_ok());
+    }
+
+    #[test]
+    fn a_question_not_asked_takes_its_default_when_installing() {
+        let raw = r#"{"schema_version":"1.0.0","survey":[
+            {"id":"gaming","type":"boolean","label":"Gaming?","default":false},
+            {"id":"launcher","type":"select","label":"L","options":["steam","lutris"],"default":"steam",
+             "required":true,"when":{"gaming":true}},
+            {"id":"fps","type":"number","label":"FPS","required":true,"when":"gaming == true"}]}"#;
+        let a = collect(raw, None).unwrap();
+        let got: HashMap<_, _> = a.pairs().collect();
+        assert_eq!(got["launcher"], "steam");
+        assert_eq!(got["fps"], "");
+    }
+
+    #[test]
+    fn one_answer_is_checked_on_its_own() {
+        let q: Question = serde_json::from_str(r#"{"id":"n","type":"number","label":"N","max":10}"#).unwrap();
+        assert_eq!(check_answer(&q, &serde_json::json!(5)), None);
+        assert_eq!(check_answer(&q, &serde_json::json!(50)).as_deref(), Some("must be at most 10"));
     }
 }

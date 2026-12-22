@@ -237,6 +237,21 @@ pub struct Question {
     pub min: Option<f64>,
     /// Upper bound: a `number` answer's value, or a text answer's length.
     pub max: Option<f64>,
+
+    // ---- layout (all optional) -----------------------------------------
+    /// The heading the question is shown under. Consecutive questions with
+    /// the same section share one heading ([`crate::survey::sections`]); a
+    /// section can't be split across the survey.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    /// Ask this question only when earlier answers match. It means what
+    /// `when` means everywhere else (several keys must all match; an array
+    /// value matches any of its items), and for a `multiselect` answer, a
+    /// value matches when it's among those selected. It may only name
+    /// earlier questions. A question that isn't asked takes its default (or
+    /// nothing), isn't required, and ignores an answer given for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<Condition>,
 }
 
 /// A package list applied only when its condition holds.
@@ -297,7 +312,7 @@ pub struct FileSpec {
 /// "when": "install_gaming == true"            // legacy string expression
 /// ```
 /// An object with several keys is an AND; an array value is an OR for that key.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum Condition {
     /// `{ "gpu": "nvidia", "is_vm": false }` — all keys must match.

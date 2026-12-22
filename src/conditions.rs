@@ -138,7 +138,7 @@ pub fn resolve(manifest: &mut Manifest, facts: &Facts) {
 
 /// Whether the condition value (a scalar, or an array = "any of") matches the
 /// fact string. Case-insensitive; JSON scalars are stringified (`true`, `8`).
-fn value_matches(want: &serde_json::Value, got: &str) -> bool {
+pub(crate) fn value_matches(want: &serde_json::Value, got: &str) -> bool {
     match want {
         serde_json::Value::Array(items) => items.iter().any(|it| value_matches(it, got)),
         other => scalar_to_string(other).eq_ignore_ascii_case(got),
@@ -156,7 +156,7 @@ fn scalar_to_string(v: &serde_json::Value) -> String {
 }
 
 /// Evaluate a legacy `id == value` / `id != value` expression against facts.
-fn eval_expr(expr: &str, facts: &Facts) -> bool {
+pub(crate) fn eval_expr(expr: &str, facts: &Facts) -> bool {
     let (id, want, negate) = if let Some((l, r)) = expr.split_once("==") {
         (l.trim(), r.trim(), false)
     } else if let Some((l, r)) = expr.split_once("!=") {

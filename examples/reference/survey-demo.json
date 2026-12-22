@@ -2,16 +2,20 @@
   "schema_version": "1.0.0",
   "meta": { "name": "Survey Demo", "description": "Author-defined first-run questions." },
   "survey": [
-    { "id": "hostname", "type": "text", "label": "Hostname", "default": "archbox" },
-    { "id": "theme", "type": "select", "label": "Theme", "options": ["dark", "light"], "default": "dark" },
-    { "id": "install_gaming", "type": "boolean", "label": "Include gaming packages?", "default": false },
-    { "id": "gpu", "type": "select", "label": "GPU vendor", "options": ["nvidia", "amd", "intel"], "default": "intel" },
-    { "id": "wifi_password", "type": "secret", "label": "WiFi password", "required": false }
+    { "id": "hostname", "type": "text", "label": "Hostname", "default": "archbox", "section": "This computer" },
+    { "id": "gpu", "type": "select", "label": "GPU vendor", "options": ["nvidia", "amd", "intel"], "default": "intel", "section": "This computer" },
+    { "id": "theme", "type": "select", "label": "Theme", "options": ["dark", "light"], "default": "dark", "section": "Look" },
+    { "id": "install_gaming", "type": "boolean", "label": "Include gaming packages?", "default": false, "section": "Extras" },
+    { "id": "launcher", "type": "select", "label": "Game launcher", "options": ["steam", "lutris"], "default": "steam",
+      "section": "Extras", "when": { "install_gaming": true } },
+    { "id": "wifi_password", "type": "secret", "label": "WiFi password", "required": false, "section": "Extras" }
   ],
   "system": { "hostname": "{{hostname}}" },
   "packages": ["git", "neovim"],
   "conditional_packages": [
-    { "if": "install_gaming == true", "packages": ["steam", "gamemode"] },
+    { "if": "install_gaming == true", "packages": ["gamemode"] },
+    { "if": "launcher == steam", "packages": ["steam"] },
+    { "if": "launcher == lutris", "packages": ["lutris"] },
     { "if": "gpu == nvidia", "packages": ["nvidia-dkms", "nvidia-utils"] },
     { "if": "gpu == amd", "packages": ["mesa", "vulkan-radeon"] }
   ],

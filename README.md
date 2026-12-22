@@ -303,6 +303,14 @@ being a fixed snapshot:
   - Each question can have a `description`, a `default` (used when unattended)
     and `options`.
   - Optional validation: a `pattern` regex, or `min` / `max`.
+  - A `section` puts a question under a heading. A section's questions are
+    consecutive.
+  - A `when` asks a question only if earlier answers match, written like any
+    other `when` (below): `{ "install_gaming": true }`. For a `multiselect`,
+    a value matches when it's selected. A question that isn't asked takes its
+    default and is never required. The survey is checked before anything
+    runs: a `when` naming a later question, or a value the question can't
+    take, is an error.
 - **`detect`** — auto-detected facts (`gpu`, `cpu`, `virt`, `is_vm`, `firmware`,
   `scale`) exposed as tokens.
 - **`when`** — gate a `conditional` overlay, or any single `files` entry, on
@@ -698,7 +706,9 @@ a manifest's name, description, desktop, kernel, strata, package count and
 survey questions as JSON, and with `--answers` checks those answers by the same
 rules an install uses, exiting 1 if any would be rejected. Rust front-ends can
 call the same functions directly: `describe::summary`, `survey::questions` and
-`survey::check_answers`.
+`survey::check_answers`, plus `survey::sections` (the headings),
+`survey::asked` (which questions are asked, given the answers so far) and
+`survey::check_answer` (one answer, for checking a row as it's filled in).
 
 ## Schema
 
