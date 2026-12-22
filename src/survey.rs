@@ -110,6 +110,54 @@ pub fn collect(raw: &str, answers_path: Option<&Path>) -> Result<Answers> {
     Ok(Answers { values, secrets })
 }
 
+/// A manifest's survey questions, in order, without resolving or asking
+/// anything. What a front-end draws its questions page from.
+pub fn questions(raw: &str) -> Result<Vec<Question>> {
+    #[derive(serde::Deserialize)]
+    struct SurveyOnly {
+        #[serde(default)]
+        survey: Vec<Question>,
+    }
+    Ok(serde_json::from_str::<SurveyOnly>(raw).context("reading the survey block")?.survey)
+}
+
+/// One answer that an install would reject.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct AnswerProblem {
+    /// The question's id.
+    pub id: String,
+    /// What's wrong, as a person would read it: "must be at most 65535".
+    pub message: String,
+}
+
+/// Check answers the way an install will, without installing: every given
+/// answer against its question's rules, every required question that has
+/// neither an answer nor a default, and every answer to a question the survey
+/// doesn't have (an install would silently ignore it). Empty means an install
+/// would accept them.
+pub fn check_answers(
+    questions: &[Question],
+    answers: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<AnswerProblem> {
+    let mut problems = Vec::new();
+    for q in questions {
+        let problem = match answers.get(&q.id) {
+            Some(v) => validate(q, &value_to_string(v)).err().map(|e| e.to_string()),
+            None if q.required && q.default.is_none() => Some("this one is required".to_string()),
+            None => None,
+        };
+        if let Some(message) = problem {
+            problems.push(AnswerProblem { id: q.id.clone(), message });
+        }
+    }
+    for id in answers.keys() {
+        if !questions.iter().any(|q| &q.id == id) {
+            problems.push(AnswerProblem { id: id.clone(), message: "the survey has no such question".to_string() });
+        }
+    }
+    problems
+}
+
 /// Replace every `{{id}}` in the raw manifest with its (JSON-escaped) answer.
 pub fn substitute(raw: &str, answers: &Answers) -> String {
     let mut out = raw.to_string();
@@ -204,6 +252,11 @@ fn validate(q: &Question, answer: &str) -> Result<()> {
                 }
             }
         }
+        "boolean" => {
+            if answer != "true" && answer != "false" {
+                bail!("`{answer}` must be true or false");
+            }
+        }
         "select" => enum_check(q, answer)?,
         "multiselect" => {
             for item in answer.split_whitespace() {
@@ -211,7 +264,7 @@ fn validate(q: &Question, answer: &str) -> Result<()> {
             }
         }
         _ => {
-            // text / secret / path / boolean — bound the length.
+            // text / secret / path / color — bound the length.
             let len = answer.chars().count() as f64;
             if let Some(min) = q.min {
                 if len < min {

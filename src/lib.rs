@@ -10,6 +10,7 @@ pub mod android;
 pub mod boot;
 pub mod conditions;
 pub mod defaults;
+pub mod describe;
 pub mod desktop;
 pub mod diff;
 pub mod dotfiles;

@@ -50,6 +50,17 @@ enum Command {
         /// Path to a manifest.json.
         file: PathBuf,
     },
+    /// Print what a manifest builds, as JSON, for front-ends: name,
+    /// description, desktop, kernel, strata, package count, and its survey
+    /// questions. With --answers, also check those answers the way an install
+    /// would, list any problems, and exit 1 if there are some. Read-only.
+    Describe {
+        /// Path to a manifest.json.
+        file: PathBuf,
+        /// A JSON object of survey answers to check.
+        #[arg(long)]
+        answers: Option<PathBuf>,
+    },
     /// Capture the running system into a manifest.json: explicitly-installed
     /// packages, desktop, system settings, repos, users and services. Prints to
     /// stdout by default.
@@ -478,6 +489,27 @@ fn run() -> Result<()> {
             }
             Some(other) => anyhow::bail!("unknown state `{other}` — use `on` or `off`"),
         },
+        Command::Describe { file, answers } => {
+            let raw = std::fs::read_to_string(&file)
+                .with_context(|| format!("reading manifest at {}", file.display()))?;
+            let summary = manifest::describe::summary(&raw)?;
+            let mut out = serde_json::to_value(&summary)?;
+            let mut problems = 0;
+            if let Some(path) = answers {
+                let txt = std::fs::read_to_string(&path)
+                    .with_context(|| format!("reading answers file {}", path.display()))?;
+                let given: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&txt)
+                    .with_context(|| format!("{} must be a JSON object of answers", path.display()))?;
+                let found = manifest::survey::check_answers(&summary.survey, &given);
+                problems = found.len();
+                out["problems"] = serde_json::to_value(found)?;
+            }
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            if problems > 0 {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Command::Verify { file } => {
             let raw = std::fs::read_to_string(&file)
                 .with_context(|| format!("reading manifest at {}", file.display()))?;

@@ -6,7 +6,7 @@
 //! is valid and useful.
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// A fully parsed manifest.
@@ -207,8 +207,9 @@ pub struct Manifest {
     pub extensions: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
-/// A first-run survey question.
-#[derive(Debug, Deserialize)]
+/// A first-run survey question. Serializable too, so a front-end can be handed
+/// the questions as JSON (`manifest describe`).
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Question {
     pub id: String,
     /// "text" | "secret" | "boolean" | "select" | "multiselect" | "number" |

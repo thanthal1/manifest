@@ -670,6 +670,7 @@ install is destructive and meant to be rolled back during development.
 ```bash
 manifest install <file.json> [--dry-run] [--answers a.json]   # apply a manifest
 manifest verify  <file.json>               # validate structure + schema version
+manifest describe <file.json> [--answers a.json]   # what it builds + its survey, as JSON; checks answers
 manifest export  [-o out.json] [--install-hook]   # capture the running system into a manifest
 manifest diff    <file.json>               # preview what applying would change
 manifest sync    <file.json>               # re-apply an edited manifest (full)
@@ -688,6 +689,13 @@ manifest windows-vm [--link] [--debloat] [--file m.json]   # set up the Windows 
 ```
 
 `--dry-run` prints every command without executing — safe to inspect on any OS.
+
+`manifest describe` is for front-ends such as Manifest OS's installer: it prints
+a manifest's name, description, desktop, kernel, strata, package count and
+survey questions as JSON, and with `--answers` checks those answers by the same
+rules an install uses, exiting 1 if any would be rejected. Rust front-ends can
+call the same functions directly: `describe::summary`, `survey::questions` and
+`survey::check_answers`.
 
 ## Schema
 
