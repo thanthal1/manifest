@@ -181,14 +181,20 @@ fn grub(boot: &Boot, fw: Firmware, ctx: &Ctx) -> Result<()> {
         // A distinct bootloader-id (\EFI\ManifestOS\, not the generic \EFI\GRUB\)
         // so installing alongside another distro never overwrites *its* GRUB EFI
         // binary — both keep their own firmware entry.
-        Firmware::Uefi => ctx.sudo(
-            "grub-install",
-            &[
-                "--target=x86_64-efi",
-                &format!("--efi-directory={}", boot.esp),
-                "--bootloader-id=ManifestOS",
-            ],
-        )?,
+        Firmware::Uefi => {
+            ctx.sudo(
+                "grub-install",
+                &[
+                    "--target=x86_64-efi",
+                    &format!("--efi-directory={}", boot.esp),
+                    "--bootloader-id=ManifestOS",
+                ],
+            )?;
+            // The system boots without it, so a failure here isn't fatal.
+            if let Err(e) = grub_fallback(&boot.esp, true, ctx) {
+                println!("  · note: no fallback boot loader was written: {e:#}");
+            }
+        }
         Firmware::Bios => {
             let disk = root_disk(ctx)?;
             ctx.sudo("grub-install", &["--target=i386-pc", &disk])?;
@@ -196,6 +202,36 @@ fn grub(boot: &Boot, fw: Firmware, ctx: &Ctx) -> Result<()> {
     }
     ctx.sudo("grub-mkconfig", &["-o", "/boot/grub/grub.cfg"])?;
     Ok(())
+}
+
+/// Copy GRUB to `EFI/BOOT/BOOTX64.EFI` as well, the path firmware tries when it
+/// has no boot entry: a disk moved to another computer, or firmware that lost
+/// its settings. (`bootctl install` does this itself for systemd-boot.)
+///
+/// An EFI partition can be shared, and the fallback may be another system's. So
+/// it's written only when there's none, or when it's the one written here
+/// before, known by the checksum kept beside our loader. That also refreshes it
+/// after a GRUB update: an old copy can't load the new modules.
+fn grub_fallback(esp: &str, root: bool, ctx: &Ctx) -> Result<()> {
+    let esp = esp.trim_end_matches('/').replace('\'', r"'\''");
+    let script = format!(
+        r#"set -e
+efi='{esp}/EFI'
+ours="$efi/ManifestOS/grubx64.efi" mark="$efi/ManifestOS/fallback.sha256"
+fallback="$efi/BOOT/BOOTX64.EFI"
+if [ -e "$fallback" ] && ! cmp -s "$ours" "$fallback" &&
+    [ "$(sha256sum < "$fallback")" != "$(cat "$mark" 2>/dev/null)" ]; then
+    echo "  · left the fallback boot loader alone: it's another system's"
+    exit 0
+fi
+mkdir -p "$efi/BOOT"
+trap 'rm -f "$fallback.new"' EXIT
+cp "$ours" "$fallback.new"
+mv -f "$fallback.new" "$fallback"
+sha256sum < "$fallback" > "$mark"
+echo "  · wrote the fallback boot loader, for firmware with no boot entry""#
+    );
+    ctx.shell(&script, root)
 }
 
 /// The whole disk holding `/`, for BIOS `grub-install` (which targets a disk,
@@ -225,5 +261,37 @@ fn detect_ucode() -> Option<&'static str> {
         Some("amd-ucode")
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fallback_loader_is_ours_or_left_alone() {
+        let esp = std::env::temp_dir().join(format!("manifest-esp it's-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&esp);
+        let (ours, fallback) = (esp.join("EFI/ManifestOS/grubx64.efi"), esp.join("EFI/BOOT/BOOTX64.EFI"));
+        std::fs::create_dir_all(ours.parent().unwrap()).unwrap();
+        let ctx = Ctx::new(false);
+        let run = |loader: &str| {
+            std::fs::write(&ours, loader).unwrap();
+            grub_fallback(esp.to_str().unwrap(), false, &ctx).unwrap();
+            std::fs::read_to_string(&fallback).unwrap()
+        };
+        // None yet: written. Then ours: it follows a GRUB update.
+        assert_eq!(run("grub 1"), "grub 1");
+        assert_eq!(run("grub 2"), "grub 2");
+        // Another system replaced it: kept, now and later.
+        std::fs::write(&fallback, "windows").unwrap();
+        assert_eq!(run("grub 2"), "windows");
+        assert_eq!(run("grub 3"), "windows");
+        // No loader of ours to copy: an error, and nothing left behind.
+        std::fs::remove_file(&ours).unwrap();
+        std::fs::remove_file(&fallback).unwrap();
+        assert!(grub_fallback(esp.to_str().unwrap(), false, &ctx).is_err());
+        assert_eq!(std::fs::read_dir(esp.join("EFI/BOOT")).unwrap().count(), 0);
+        std::fs::remove_dir_all(&esp).unwrap();
     }
 }

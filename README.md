@@ -133,7 +133,10 @@ are resolved automatically.
 - **systemd-boot** (UEFI): `bootctl install`, writes `loader.conf` + a
   per-kernel entry with `root=PARTUUID=…` and the microcode initrd.
 - **grub** (UEFI or BIOS): sets `/etc/default/grub`, runs `grub-install` for the
-  detected firmware, then `grub-mkconfig`.
+  detected firmware, then `grub-mkconfig`. On UEFI it's also the fallback
+  loader (`EFI/BOOT/BOOTX64.EFI`), so the disk boots in another computer or
+  after the firmware loses its settings. Another system's fallback on a shared
+  EFI partition is left alone.
 
 Opt-in by presence — omit `boot` and the installer leaves the bootloader alone.
 This step is designed for the ISO's chroot context and must be tested in a VM.
