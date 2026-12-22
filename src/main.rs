@@ -217,6 +217,14 @@ enum Command {
         /// Which version snapshot to restore (default: the previous one).
         reference: Option<String>,
     },
+    /// Apply the parts of the last-applied manifest that need Bedrock Linux
+    /// (its `bedrock` settings, and the system's name). Run it once, right
+    /// after converting a system: an install or sync on Bedrock does it too.
+    Bedrock {
+        /// Print every step without executing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Snapshot the current package versions into the rollback history if they
     /// changed. Run automatically by a pacman hook after every transaction.
     #[command(hide = true)]
@@ -495,6 +503,7 @@ fn run() -> Result<()> {
         Command::RestoreVersions { reference } => {
             pkglock::restore(reference.as_deref(), &Ctx::new(false))
         }
+        Command::Bedrock { dry_run } => manifest::bedrock::after_conversion(&Ctx::new(dry_run)),
         Command::SnapshotPackages => pkglock::snapshot(&Ctx::new(false)),
         Command::PinVersions { state } => match state.as_deref() {
             Some("on") | Some("true") => pkglock::set_pin(true, &Ctx::new(false)),

@@ -35,9 +35,7 @@ pub fn apply(b: &Branding, ctx: &Ctx) -> Result<()> {
 
     ctx.write_root(&format!("/etc/systemd/system/{UNIT}"), &unit())?;
     ctx.sudo("systemctl", &["enable", UNIT])?;
-    if ctx.check("test", &["-f", BEDROCK_OS_RELEASE]) {
-        ctx.sudo("cp", &[OS_RELEASE, BEDROCK_OS_RELEASE])?;
-    }
+    name_bedrock(ctx)?;
 
     if let Some(icon) = &b.icon {
         let inline = icon.trim_start().starts_with('<');
@@ -65,6 +63,15 @@ pub fn apply(b: &Branding, ctx: &Ctx) -> Result<()> {
         ctx.write_root(FASTFETCH, &fastfetch_config())?;
     }
     println!("  · this system is \"{}\"", b.name);
+    Ok(())
+}
+
+/// Copy our os-release over Bedrock's, if this is a Bedrock system: what the
+/// unit does at boot, but now.
+pub fn name_bedrock(ctx: &Ctx) -> Result<()> {
+    if ctx.check("test", &["-f", BEDROCK_OS_RELEASE]) {
+        ctx.sudo("cp", &[OS_RELEASE, BEDROCK_OS_RELEASE])?;
+    }
     Ok(())
 }
 

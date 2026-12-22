@@ -182,6 +182,11 @@ pub struct Manifest {
     /// base distro's. See [`Branding`] and [`crate::branding`].
     pub branding: Option<Branding>,
 
+    /// Bedrock Linux's settings: sections of keys, as in its `bedrock.conf`.
+    /// Does nothing on a system that isn't Bedrock. See [`crate::bedrock`].
+    #[serde(default)]
+    pub bedrock: BedrockSettings,
+
     /// Shell commands run *before* package installation. Escape hatch only.
     #[serde(default)]
     pub pre_install: Vec<String>,
@@ -930,6 +935,10 @@ pub struct Login {
     /// stays the default whenever this is unset or empty.
     pub greeter_command: Option<String>,
 }
+
+/// `bedrock.conf`, as a manifest declares it: section → key → value.
+pub type BedrockSettings =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, serde_json::Value>>;
 
 /// The system's name and logo, as `os-release`, "About" pages and fastfetch
 /// show them. Only `name` is needed. Applied by [`crate::branding`].

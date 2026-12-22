@@ -7,6 +7,7 @@
 //! `manifest install` inside it.
 
 pub mod android;
+pub mod bedrock;
 pub mod boot;
 pub mod branding;
 pub mod conditions;

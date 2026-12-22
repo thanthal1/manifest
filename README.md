@@ -62,7 +62,8 @@ The core install flow:
   [Desktops](#desktops-one-field-full-setup)
 - Making it adapt: [Adaptive manifests](#adaptive-manifests-variables-conditions-machine-detection) ·
   [Display scaling & settings app](#display-scaling--settings-app) ·
-  [Login screen](#login-screen) · [Branding](#branding) · [Touchpad gestures](#touchpad-gestures) ·
+  [Login screen](#login-screen) · [Branding](#branding) ·
+  [Bedrock Linux](#bedrock-linux) · [Touchpad gestures](#touchpad-gestures) ·
   [Plugins](#plugins-new-blocks-without-bloating-the-core)
 - Beyond Arch: [Foreign software](#foreign-software-run-non-arch-apps)
   (strata, Android, [Windows apps](#windows-apps)) ·
@@ -112,6 +113,7 @@ Every top-level field:
 | `display`, `settings` | HiDPI scale, and a settings panel after install | [Display scaling](#display-scaling--settings-app) |
 | `login` | the login screen | [Login screen](#login-screen) |
 | `branding` | the system's name and logo | [Branding](#branding) |
+| `bedrock` | Bedrock Linux's own settings | [Bedrock Linux](#bedrock-linux) |
 | `gestures` | touchpad gestures | [Touchpad gestures](#touchpad-gestures) |
 | `strata`, `android`, `windows` | Debian/Fedora/…, Android and Windows apps | [Foreign software](#foreign-software-run-non-arch-apps) |
 | `plugins` (and any block a plugin defines) | new blocks such as `docker`, `tailscale` | [Plugins](#plugins-new-blocks-without-bloating-the-core) |
@@ -400,6 +402,26 @@ of their own. `icon` is an SVG: a URL, a path, or the SVG itself.
 The name goes in `/etc/os-release`, which package upgrades leave alone. On
 Bedrock Linux it's also copied over Bedrock's own os-release at each boot,
 because that's the one fastfetch reads there.
+
+## Bedrock Linux
+
+On a [Bedrock Linux](https://bedrocklinux.org) system, `bedrock` sets what's in
+its `bedrock.conf`, section by section:
+
+```json
+"bedrock": {
+  "init": { "timeout": 0 }
+}
+```
+
+That one skips the wait at Bedrock's boot menu: it starts the default init at
+once, and still stops to ask if that default can't be started. Keys you don't
+mention keep Bedrock's value, and a list becomes a comma-separated one.
+
+The file doesn't exist until a system has been converted to Bedrock. If the
+manifest was applied before that, run `sudo manifest bedrock` after the
+conversion; it uses the manifest already applied. On any other system the block
+does nothing.
 
 ## Touchpad gestures
 
@@ -743,6 +765,7 @@ manifest rollback [<ref> | N] [--dry-run]  # re-apply an earlier manifest
 manifest restore-versions [<ref>]          # put back the package versions from a snapshot
 manifest pin-versions [on | off]           # hold every package at its version, or resume
 manifest update [--dry-run]                # update host + strata + Flatpak + Waydroid
+manifest bedrock [--dry-run]               # after converting to Bedrock Linux: apply what had to wait for it
 manifest desktops | kernels                # list supported desktops/WMs / kernels
 manifest strata add <distro> [--expose …]  # add a Debian/Ubuntu/Fedora/Alpine stratum
 manifest paru                              # install the paru AUR helper

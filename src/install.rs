@@ -12,6 +12,7 @@
 
 use crate::android;
 use crate::windows as winapps;
+use crate::bedrock;
 use crate::boot;
 use crate::branding;
 use crate::hardware;
@@ -186,6 +187,10 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
     if let Some(b) = &manifest.branding {
         step("Naming the system");
         branding::apply(b, ctx)?;
+    }
+    if !manifest.bedrock.is_empty() {
+        step("Setting up Bedrock Linux");
+        bedrock::apply(&manifest.bedrock, ctx)?;
     }
 
     if full {
