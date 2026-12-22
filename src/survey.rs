@@ -94,6 +94,29 @@ impl Answers {
 /// prompting. They seed the substitution map first; a survey answer with the
 /// same id overrides its variable (interactive input beats a static default).
 pub fn collect(raw: &str, answers_path: Option<&Path>) -> Result<Answers> {
+    let provided: HashMap<String, serde_json::Value> = match answers_path {
+        Some(p) => {
+            let txt = std::fs::read_to_string(p)
+                .with_context(|| format!("reading answers file {}", p.display()))?;
+            serde_json::from_str(&txt).context("answers file must be a JSON object")?
+        }
+        None => HashMap::new(),
+    };
+    resolve(raw, provided, std::io::stdin().is_terminal())
+}
+
+/// The manifest as an install with these answers would apply it: every
+/// `{{id}}` filled in, and the answers to the questions every install asks
+/// written into `system`. Nothing is asked: an unanswered required question
+/// without a default is an error. For a front-end's review page, so the
+/// person sees the manifest the system will keep, not the one they picked.
+pub fn render(raw: &str, answers: &serde_json::Map<String, serde_json::Value>) -> Result<String> {
+    let provided = answers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let resolved = resolve(raw, provided, false)?;
+    fill_standard(&substitute(raw, &resolved), &resolved)
+}
+
+fn resolve(raw: &str, provided: HashMap<String, serde_json::Value>, interactive: bool) -> Result<Answers> {
     #[derive(serde::Deserialize)]
     struct Blocks {
         #[serde(default)]
@@ -106,16 +129,6 @@ pub fn collect(raw: &str, answers_path: Option<&Path>) -> Result<Answers> {
     check_survey(&survey)?;
     survey.extend(standard_questions(raw));
 
-    let provided: HashMap<String, serde_json::Value> = match answers_path {
-        Some(p) => {
-            let txt = std::fs::read_to_string(p)
-                .with_context(|| format!("reading answers file {}", p.display()))?;
-            serde_json::from_str(&txt).context("answers file must be a JSON object")?
-        }
-        None => HashMap::new(),
-    };
-
-    let interactive = std::io::stdin().is_terminal();
     let mut values = HashMap::new();
     let mut secrets = Vec::new();
 
@@ -837,5 +850,16 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         let filled: serde_json::Value = serde_json::from_str(&fill_standard(raw, &some).unwrap()).unwrap();
         assert_eq!(filled["system"], serde_json::json!({"locale":"de_DE.UTF-8","timezone":"UTC","keyboard":"us"}));
+    }
+
+    #[test]
+    fn render_fills_in_what_an_install_would() {
+        let raw = r#"{"schema_version":"1.0.0","system":{"hostname":"{{name}}"},
+            "survey":[{"id":"name","type":"text","label":"Name","required":true}]}"#;
+        let answers = serde_json::json!({"name": "box", "system.timezone": "UTC"});
+        let out: serde_json::Value = serde_json::from_str(&render(raw, answers.as_object().unwrap()).unwrap()).unwrap();
+        assert_eq!(out["system"]["hostname"], "box");
+        assert_eq!(out["system"]["timezone"], "UTC");
+        assert!(render(raw, &serde_json::Map::new()).unwrap_err().to_string().contains("required"));
     }
 }

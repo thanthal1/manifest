@@ -604,6 +604,11 @@ machine (its zoneinfo, `/usr/share/i18n/SUPPORTED` and XKB's layout list).
 one nothing is, since the default is only a suggestion, so a `sync` never
 resets a machine's time zone. A survey can't use `system.` ids of its own.
 
+**Seeing the result first.** `manifest::survey::render(raw, answers)` returns
+the manifest an install with those answers applies: every `{{id}}` filled in
+and the region answers in `system`, asking nothing. An installer's review page
+shows that, rather than the file the person picked.
+
 ## Kernels (always one, switchable)
 
 Every install gets a kernel — without one the system won't boot. Omit
