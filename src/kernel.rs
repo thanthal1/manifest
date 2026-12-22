@@ -5,16 +5,20 @@
 //! same kernel `pacstrap base` would give you. Authors switch it out via
 //! `system.kernel`.
 //!
-//! Each kernel also has a matching `*-headers` package. Headers are installed
-//! alongside the kernel because out-of-tree/DKMS modules (nvidia-dkms,
-//! virtualbox, broadcom-wl, ...) fail to build without the headers that match
-//! the *running* kernel — forgetting them is one of the most common Arch
-//! setup mistakes.
+//! Each kernel also has a matching `*-headers` package. DKMS modules
+//! (`nvidia-dkms`, `virtualbox-host-dkms`, ...) fail to build without the
+//! headers of the kernel they're for, and pacman won't pull them in: `dkms`
+//! only *optionally* depends on them. Forgetting them is one of the most
+//! common Arch setup mistakes, so the engine installs them whenever the system
+//! builds modules with DKMS ([`builds_modules`], [`ensure_headers`]), and not
+//! otherwise: they're 70 MiB to download and over 300 MiB on disk. A manifest
+//! that wants them anyway (to build modules by hand) lists them in `packages`.
 //!
 //! Installing a kernel package triggers pacman's mkinitcpio hook automatically,
 //! so the initramfs is (re)generated for us. Adding a *bootloader* entry is a
 //! separate concern owned by the ISO's boot step, not the manifest.
 
+use crate::exec::Ctx;
 use anyhow::Result;
 
 pub struct Kernel {
@@ -92,6 +96,27 @@ pub fn resolve(key: Option<&str>) -> Result<&'static Kernel> {
             names.join(", ")
         )
     })
+}
+
+/// Whether installing `pkgs` builds kernel modules with DKMS: `dkms` itself,
+/// or a DKMS package, which Arch and the AUR name `*-dkms` (`nvidia-dkms`,
+/// `xone-dkms-git`). Then the kernel's headers belong in the same transaction,
+/// so the modules build the first time. A package that depends on `dkms`
+/// without the name is caught afterwards by [`ensure_headers`].
+pub fn builds_modules(pkgs: &[String]) -> bool {
+    pkgs.iter().any(|p| p == "dkms" || p.ends_with("-dkms") || p.contains("-dkms-"))
+}
+
+/// Install `kernel`'s headers if `dkms` ended up installed (by any package,
+/// AUR ones and hardware fixes included) and they aren't there yet. Arch's
+/// dkms hook then builds every module for the kernel. Run after every step
+/// that installs packages.
+pub fn ensure_headers(kernel: &Kernel, ctx: &Ctx) -> Result<()> {
+    if !ctx.check("pacman", &["-Q", "dkms"]) || ctx.check("pacman", &["-Q", kernel.headers]) {
+        return Ok(());
+    }
+    println!("  · dkms is installed: adding {} so its modules build", kernel.headers);
+    ctx.sudo("pacman", &["-S", "--needed", "--noconfirm", kernel.headers])
 }
 
 /// Every supported kernel, for `manifest kernels`.
@@ -185,5 +210,15 @@ mod tests {
     fn cachy_alias_still_resolves() {
         assert_eq!(resolve(Some("cachy")).unwrap().key, "linux-cachyos");
         assert_eq!(resolve(Some("cachyos")).unwrap().key, "linux-cachyos");
+    }
+
+    #[test]
+    fn headers_come_only_with_dkms_packages() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!builds_modules(&names(&["htop", "linux", "firefox"])));
+        assert!(!builds_modules(&names(&["dkms-helper-docs", "nvidia-utils"])));
+        assert!(builds_modules(&names(&["htop", "nvidia-dkms"])));
+        assert!(builds_modules(&names(&["xone-dkms-git"])));
+        assert!(builds_modules(&names(&["dkms"])));
     }
 }

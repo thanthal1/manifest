@@ -291,13 +291,17 @@ pub fn install_packages(
     extra: &[String],
     ctx: &Ctx,
 ) -> Result<()> {
-    // Order: kernel + headers, then desktop-recipe packages, then the
-    // manifest's own list. De-duplicated, first occurrence wins.
-    let mut pkgs: Vec<String> = vec![kernel.package.to_string(), kernel.headers.to_string()];
+    // Order: the kernel, then desktop-recipe packages, then the manifest's own
+    // list. De-duplicated, first occurrence wins. The kernel's headers join
+    // only when something here builds modules with DKMS (see kernel.rs).
+    let mut pkgs: Vec<String> = vec![kernel.package.to_string()];
     for p in extra.iter().chain(manifest.packages.iter()) {
         if !pkgs.iter().any(|x| x == p) {
             pkgs.push(p.clone());
         }
+    }
+    if crate::kernel::builds_modules(&pkgs) && !pkgs.iter().any(|p| p == kernel.headers) {
+        pkgs.insert(1, kernel.headers.to_string());
     }
     println!("  {} package(s) total", pkgs.len());
 

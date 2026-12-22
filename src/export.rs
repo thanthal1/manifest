@@ -186,9 +186,14 @@ fn capture() -> Value {
     if let Some(d) = desktop {
         skip.extend(desktop::implied_packages(d));
     }
+    // A kernel's headers are implied only where dkms is installed (the engine
+    // adds them then); anywhere else they were asked for, so they're kept.
+    let has_dkms = is_pkg_installed("dkms");
     for k in kernel::catalog() {
         skip.push(k.package.to_string());
-        skip.push(k.headers.to_string());
+        if has_dkms {
+            skip.push(k.headers.to_string());
+        }
     }
     let packages: Vec<String> = installed
         .iter()

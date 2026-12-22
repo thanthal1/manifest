@@ -584,8 +584,11 @@ Every field is optional and idempotent.
 
 Every install gets a kernel — without one the system won't boot. Omit
 `system.kernel` and you get stock Arch **`linux`** (the bootstrap default);
-set it to switch. The matching `*-headers` are always installed too, so DKMS
-drivers (e.g. `nvidia-dkms`) build cleanly.
+set it to switch. The matching `*-headers` come along whenever the system
+builds modules with DKMS (`nvidia-dkms`, or any package that pulls in `dkms`),
+so those drivers build cleanly. Otherwise they're left out: they're 70 MiB to
+download and over 300 MiB on disk. To build modules by hand, list the headers
+in `packages`.
 
 | `system.kernel` | Package | Notes |
 |---|---|---|

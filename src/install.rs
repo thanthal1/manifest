@@ -118,7 +118,7 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         run_hooks("pre_install", &manifest.pre_install, ctx)?;
 
         step("Installing packages");
-        println!("  · kernel: {} ({} + {})", kernel.display, kernel.package, kernel.headers);
+        println!("  · kernel: {} ({})", kernel.display, kernel.package);
         if kernel.key != crate::kernel::DEFAULT_KEY {
             println!("  · note: non-default kernel — ensure the bootloader has an entry for it");
         }
@@ -185,6 +185,10 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         // Detected from the live /sys, which is the target's own hardware in
         // the ISO installer's chroot too.
         hardware::apply(ctx)?;
+
+        // Every package step is done: if any of them brought in dkms, the
+        // kernel's headers come now, so its modules build.
+        kernel::ensure_headers(kernel, ctx)?;
     }
 
     if full && !manifest.users.is_empty() {
