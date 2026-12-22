@@ -291,18 +291,7 @@ pub fn install_packages(
     extra: &[String],
     ctx: &Ctx,
 ) -> Result<()> {
-    // Order: the kernel, then desktop-recipe packages, then the manifest's own
-    // list. De-duplicated, first occurrence wins. The kernel's headers join
-    // only when something here builds modules with DKMS (see kernel.rs).
-    let mut pkgs: Vec<String> = vec![kernel.package.to_string()];
-    for p in extra.iter().chain(manifest.packages.iter()) {
-        if !pkgs.iter().any(|x| x == p) {
-            pkgs.push(p.clone());
-        }
-    }
-    if crate::kernel::builds_modules(&pkgs) && !pkgs.iter().any(|p| p == kernel.headers) {
-        pkgs.insert(1, kernel.headers.to_string());
-    }
+    let pkgs = wanted_packages(manifest, kernel, extra);
     println!("  {} package(s) total", pkgs.len());
 
     // Route official-repo packages through plain `pacman` and only the rest
@@ -344,6 +333,26 @@ pub fn install_packages(
         "MAKEFLAGS=-j1 CARGO_BUILD_JOBS=1 paru -S --needed --noconfirm --disable-download-timeout {list}"
     );
     ctx.shell(&with_retries(&cmd, 3), false)
+}
+
+/// Everything to install: the kernel, then desktop-recipe packages, then the
+/// manifest's own list, then git. De-duplicated, first occurrence wins. The
+/// kernel's headers join only when something here builds modules with DKMS
+/// (see kernel.rs).
+///
+/// git is the engine's own need: the applied-manifest history and the package
+/// snapshots are git repositories, so without it there is no rollback.
+fn wanted_packages(manifest: &Manifest, kernel: &Kernel, extra: &[String]) -> Vec<String> {
+    let mut pkgs: Vec<String> = vec![kernel.package.to_string()];
+    for p in extra.iter().chain(manifest.packages.iter()).chain([&"git".to_string()]) {
+        if !pkgs.iter().any(|x| x == p) {
+            pkgs.push(p.clone());
+        }
+    }
+    if crate::kernel::builds_modules(&pkgs) && !pkgs.iter().any(|p| p == kernel.headers) {
+        pkgs.insert(1, kernel.headers.to_string());
+    }
+    pkgs
 }
 
 /// Every package name available in the enabled sync repos (`pacman -Slq`), as a
@@ -391,6 +400,14 @@ mod tests {
 
     fn set(items: &[&str]) -> HashSet<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn git_is_always_installed_for_rollback() {
+        let kernel = crate::kernel::resolve_bootable(None).unwrap();
+        let wanted = |json: &str| wanted_packages(&Manifest::from_str(json).unwrap(), kernel, &["niri".to_string()]);
+        assert_eq!(wanted(r#"{"schema_version":"1.0.0","packages":["htop"]}"#), ["linux", "niri", "htop", "git"]);
+        assert_eq!(wanted(r#"{"schema_version":"1.0.0","packages":["git","niri"]}"#), ["linux", "niri", "git"]);
     }
 
     #[test]

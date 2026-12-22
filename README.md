@@ -717,7 +717,8 @@ Two separate histories, so a bad edit and a bad update are each one command
 from undone:
 
 - **Manifests.** Every `install` and `sync` commits the applied manifest to a
-  root-only git repo (`/var/lib/manifest-os/history`), with user passwords
+  root-only git repo (`/var/lib/manifest-os/history`; every install includes
+  git for it), with user passwords
   scrubbed. `manifest diff` previews a change, `manifest history` lists past
   ones, and `manifest rollback [N | ref]` re-applies an earlier manifest.
   The recorded manifest has the survey's answers settled in it: a
