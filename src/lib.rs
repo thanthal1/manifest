@@ -8,6 +8,7 @@
 
 pub mod android;
 pub mod boot;
+pub mod branding;
 pub mod conditions;
 pub mod defaults;
 pub mod describe;

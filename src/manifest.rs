@@ -178,6 +178,10 @@ pub struct Manifest {
     /// ours entirely. See [`Login`] and [`crate::desktop`].
     pub login: Option<Login>,
 
+    /// What the system calls itself: its name and logo. Omit it to leave the
+    /// base distro's. See [`Branding`] and [`crate::branding`].
+    pub branding: Option<Branding>,
+
     /// Shell commands run *before* package installation. Escape hatch only.
     #[serde(default)]
     pub pre_install: Vec<String>,
@@ -925,6 +929,42 @@ pub struct Login {
     /// `"/usr/local/bin/aqua-greeter"`. It must already be installed; tuigreet
     /// stays the default whenever this is unset or empty.
     pub greeter_command: Option<String>,
+}
+
+/// The system's name and logo, as `os-release`, "About" pages and fastfetch
+/// show them. Only `name` is needed. Applied by [`crate::branding`].
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Branding {
+    /// The name people see, e.g. `"Manifest OS"`.
+    pub name: String,
+    /// The name programs see (`ID`): a-z, 0-9, `.`, `_` and `-`. Defaults to
+    /// `name` in lowercase with everything else dropped.
+    pub id: Option<String>,
+    /// The distros this one is built on (`ID_LIKE`), which is how programs
+    /// that don't know it decide how to treat it. Defaults to `arch`.
+    #[serde(default = "default_id_like")]
+    pub id_like: String,
+    /// Leave unset for a rolling system.
+    pub version: Option<String>,
+    pub home_url: Option<String>,
+    pub support_url: Option<String>,
+    /// Text art for the terminal: fastfetch's logo.
+    pub logo: Option<String>,
+    /// An SVG icon: the SVG itself, or a path or URL to fetch it from.
+    pub icon: Option<String>,
+}
+
+fn default_id_like() -> String {
+    "arch".to_string()
+}
+
+impl Branding {
+    pub fn id(&self) -> String {
+        self.id.clone().unwrap_or_else(|| {
+            self.name.to_lowercase().chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).collect()
+        })
+    }
 }
 
 /// Display / scaling settings.

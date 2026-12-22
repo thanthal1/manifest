@@ -223,6 +223,20 @@ fn scalar_str(v: &Value) -> Option<String> {
     }
 }
 
+/// Put `base` under `manifest`: a distribution's own fields, beneath whichever
+/// manifest someone picked. Lists gain the base's entries after the manifest's,
+/// and wherever both set something the manifest wins, as with a plugin's
+/// fields. `branding` is taken whole or not at all, so a manifest that names
+/// its system never gets the base's logo with it. `null` in the manifest turns
+/// a base's block off.
+pub fn layer_under(manifest: &mut Map<String, Value>, base: &Map<String, Value>) {
+    let mut base = base.clone();
+    if manifest.contains_key("branding") {
+        base.remove("branding");
+    }
+    deep_merge(manifest, base);
+}
+
 /// Merge `src` into `target`: arrays concatenate, objects merge recursively,
 /// and on a scalar/type conflict the existing (`target`) value wins — so a
 /// plugin adds to the manifest but never overrides what the author set.
@@ -333,6 +347,23 @@ mod tests {
             { "when": { "rootless": true }, "packages": ["docker-rootless-extras"] }
         ]
     }"#;
+
+    #[test]
+    fn a_base_goes_under_a_manifest() {
+        let base = serde_json::json!({"branding":{"name":"Base","logo":"{ }"},"packages":["b"],"system":{"locale":"C","hostname":"base"}});
+        let layered = |m: Value| {
+            let mut m = m.as_object().unwrap().clone();
+            layer_under(&mut m, base.as_object().unwrap());
+            Value::Object(m)
+        };
+        let m = layered(serde_json::json!({"packages":["a"],"system":{"hostname":"mine"}}));
+        assert_eq!(m["branding"]["name"], "Base");
+        assert_eq!(m["packages"], serde_json::json!(["a", "b"]));
+        assert_eq!(m["system"], serde_json::json!({"locale":"C","hostname":"mine"}));
+        // Someone else's name doesn't come with the base's logo.
+        assert_eq!(layered(serde_json::json!({"branding":{"name":"Mine"}}))["branding"], serde_json::json!({"name":"Mine"}));
+        assert_eq!(layered(serde_json::json!({"branding":null}))["branding"], Value::Null);
+    }
 
     #[test]
     fn block_expands_into_core_packages_and_services() {

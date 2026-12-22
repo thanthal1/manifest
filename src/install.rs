@@ -13,6 +13,7 @@
 use crate::android;
 use crate::windows as winapps;
 use crate::boot;
+use crate::branding;
 use crate::hardware;
 use crate::defaults;
 use crate::desktop;
@@ -178,6 +179,13 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
     if !manifest.system.is_empty() {
         step("Configuring system");
         system::apply(&manifest.system, ctx)?;
+    }
+
+    // Before the file steps, so a manifest's own `files` (a fastfetch config,
+    // say) have the last word.
+    if let Some(b) = &manifest.branding {
+        step("Naming the system");
+        branding::apply(b, ctx)?;
     }
 
     if full {

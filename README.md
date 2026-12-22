@@ -62,7 +62,7 @@ The core install flow:
   [Desktops](#desktops-one-field-full-setup)
 - Making it adapt: [Adaptive manifests](#adaptive-manifests-variables-conditions-machine-detection) ·
   [Display scaling & settings app](#display-scaling--settings-app) ·
-  [Login screen](#login-screen) · [Touchpad gestures](#touchpad-gestures) ·
+  [Login screen](#login-screen) · [Branding](#branding) · [Touchpad gestures](#touchpad-gestures) ·
   [Plugins](#plugins-new-blocks-without-bloating-the-core)
 - Beyond Arch: [Foreign software](#foreign-software-run-non-arch-apps)
   (strata, Android, [Windows apps](#windows-apps)) ·
@@ -111,6 +111,7 @@ Every top-level field:
 | `variables`, `survey`, `detect`, `conditional`, `conditional_packages` | adapt to the machine and the person | [Adaptive manifests](#adaptive-manifests-variables-conditions-machine-detection) |
 | `display`, `settings` | HiDPI scale, and a settings panel after install | [Display scaling](#display-scaling--settings-app) |
 | `login` | the login screen | [Login screen](#login-screen) |
+| `branding` | the system's name and logo | [Branding](#branding) |
 | `gestures` | touchpad gestures | [Touchpad gestures](#touchpad-gestures) |
 | `strata`, `android`, `windows` | Debian/Fedora/…, Android and Windows apps | [Foreign software](#foreign-software-run-non-arch-apps) |
 | `plugins` (and any block a plugin defines) | new blocks such as `docker`, `tailscale` | [Plugins](#plugins-new-blocks-without-bloating-the-core) |
@@ -376,6 +377,29 @@ place of tuigreet.
 skips ours entirely — it's a default, never a lock-in. The lock screen
 (`hyprlock`/`swaylock`) is a separate, session-level thing you configure as an
 ordinary `files` entry.
+
+## Branding
+
+What the installed system calls itself, in `os-release`, on "About" pages, and
+in fastfetch. Omit it to leave the base distro's name:
+
+```json
+"branding": {
+  "name": "My OS",
+  "home_url": "https://example.org",
+  "logo": "{ }",
+  "icon": "https://example.org/logo.svg"
+}
+```
+
+Only `name` is needed. `id` (what programs see) comes from the name, `id_like`
+is `arch`, and without a `version` the system is marked as rolling. `logo` is
+text art, which becomes fastfetch's logo for everyone without a fastfetch config
+of their own. `icon` is an SVG: a URL, a path, or the SVG itself.
+
+The name goes in `/etc/os-release`, which package upgrades leave alone. On
+Bedrock Linux it's also copied over Bedrock's own os-release at each boot,
+because that's the one fastfetch reads there.
 
 ## Touchpad gestures
 

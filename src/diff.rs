@@ -37,6 +37,7 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
 
     list_changes(&mut out, "Apps", &old.packages, &new.packages);
     value_change(&mut out, "Desktop", old.desktop.as_deref(), new.desktop.as_deref());
+    value_change(&mut out, "System name", old.branding.as_ref().map(|b| b.name.as_str()), new.branding.as_ref().map(|b| b.name.as_str()));
     value_change(&mut out, "Login screen", old.display_manager.as_deref(), new.display_manager.as_deref());
     value_change(&mut out, "Kernel", old.system.kernel.as_deref(), new.system.kernel.as_deref());
     value_change(&mut out, "Computer name", old.system.hostname.as_deref(), new.system.hostname.as_deref());
