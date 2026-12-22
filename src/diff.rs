@@ -42,7 +42,8 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
     value_change(&mut out, "Computer name", old.system.hostname.as_deref(), new.system.hostname.as_deref());
     value_change(&mut out, "Language", old.system.locale.as_deref(), new.system.locale.as_deref());
     value_change(&mut out, "Time zone", old.system.timezone.as_deref(), new.system.timezone.as_deref());
-    value_change(&mut out, "Keyboard", old.system.keymap.as_deref(), new.system.keymap.as_deref());
+    value_change(&mut out, "Keyboard layout", old.system.keyboard.as_deref(), new.system.keyboard.as_deref());
+    value_change(&mut out, "Console keymap", old.system.keymap.as_deref(), new.system.keymap.as_deref());
 
     let (wall_old, wall_new) = wall_pair(old, new);
     value_change(&mut out, "Wallpaper", wall_old.as_deref(), wall_new.as_deref());

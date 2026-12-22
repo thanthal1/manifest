@@ -165,6 +165,9 @@ fn capture() -> Value {
     if let Some(v) = kv("/etc/vconsole.conf", "KEYMAP") {
         system.insert("keymap".into(), json!(v));
     }
+    if let Some(v) = xkb_layout() {
+        system.insert("keyboard".into(), json!(v));
+    }
     let installed = installed_explicit();
     if let Some(k) = detect_kernel(&installed) {
         system.insert("kernel".into(), json!(k));
@@ -668,6 +671,16 @@ fn install_the_hook(ctx: &Ctx) -> Result<()> {
     ctx.write_root(HOOK_PATH, &hook)
 }
 
+/// The desktop keyboard layout systemd-localed keeps, from the X11 keyboard
+/// config (`Option "XkbLayout" "gb"`).
+fn xkb_layout() -> Option<String> {
+    let text = std::fs::read_to_string("/etc/X11/xorg.conf.d/00-keyboard.conf").ok()?;
+    text.lines().find_map(|l| {
+        let rest = l.trim().strip_prefix("Option")?.trim().strip_prefix("\"XkbLayout\"")?;
+        Some(rest.trim().trim_matches('"').to_string()).filter(|v| !v.is_empty())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,3 +779,4 @@ mod tests {
         assert!(!remove_stratum(&mut root, "fedora"));
     }
 }
+

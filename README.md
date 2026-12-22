@@ -102,7 +102,7 @@ Every top-level field:
 |---|---|---|
 | `schema_version`, `meta` | version (required) and catalog metadata | above |
 | `packages`, `repos`, `services` | packages, extra repos, units to enable | above |
-| `system` | hostname, locale, timezone, keymap, kernel | [System basics](#system-basics) |
+| `system` | hostname, locale, timezone, keyboard layout, console keymap, kernel | [System basics](#system-basics) |
 | `boot` | bootloader (systemd-boot or GRUB) | [Bootloader](#bootloader) |
 | `desktop`, `display_manager` | a whole desktop from one name | [Desktops](#desktops-one-field-full-setup) |
 | `dotfiles` | git repos placed into `$HOME` file by file | [Dotfiles](#dotfiles) |
@@ -575,7 +575,7 @@ with file operations (so they also work inside `arch-chroot`):
   "hostname": "archbox",
   "locale":   "en_US.UTF-8",
   "timezone": "America/New_York",
-  "keymap":   "us",
+  "keyboard": "gb",
   "kernel":   "linux-zen"
 }
 ```
@@ -585,10 +585,20 @@ with file operations (so they also work inside `arch-chroot`):
 | `hostname` | writes `/etc/hostname` + the `/etc/hosts` loopback block |
 | `locale` | uncomments it in `/etc/locale.gen`, runs `locale-gen`, sets `/etc/locale.conf` |
 | `timezone` | symlinks `/etc/localtime` (validated), syncs the RTC (best-effort) |
-| `keymap` | writes `/etc/vconsole.conf` |
+| `keyboard` | the layout as XKB names it (`us`, `gb`, `de`). Written to `/etc/X11/xorg.conf.d/00-keyboard.conf` (systemd-localed, GNOME, Plasma, Xorg) and as `XKB_DEFAULT_LAYOUT` (wlroots compositors such as sway, when their config names no layout). Also sets the console keymap that systemd pairs with it, unless `keymap` is set. A compositor config that sets its own layout (Hyprland's `kb_layout`, niri's `xkb`) keeps it. |
+| `keymap` | the console's own keymap, written to `/etc/vconsole.conf`. Only needed when it differs from what `keyboard` picks. |
 | `kernel` | see below |
 
 Every field is optional and idempotent.
+
+**Questions every install asks.** Unless the manifest sets them, the survey
+also asks for `system.timezone`, `system.locale` and `system.keyboard`, as
+`select` questions under "Language and region", their choices read from the
+machine (its zoneinfo, `/usr/share/i18n/SUPPORTED` and XKB's layout list).
+`manifest describe` lists them with the manifest's own questions. An answer
+(`{"system.timezone": "Europe/Dublin"}`) is written into `system`; without
+one nothing is, since the default is only a suggestion, so a `sync` never
+resets a machine's time zone. A survey can't use `system.` ids of its own.
 
 ## Kernels (always one, switchable)
 

@@ -102,8 +102,9 @@ pub fn collect(raw: &str, answers_path: Option<&Path>) -> Result<Answers> {
         variables: std::collections::BTreeMap<String, serde_json::Value>,
     }
     let blocks = serde_json::from_str::<Blocks>(raw).context("reading variables/survey blocks")?;
-    let survey = blocks.survey;
+    let mut survey = blocks.survey;
     check_survey(&survey)?;
+    survey.extend(standard_questions(raw));
 
     let provided: HashMap<String, serde_json::Value> = match answers_path {
         Some(p) => {
@@ -129,6 +130,19 @@ pub fn collect(raw: &str, answers_path: Option<&Path>) -> Result<Answers> {
     for q in &survey {
         if q.qtype == "secret" {
             secrets.push(q.id.clone());
+        }
+        // A question every install asks is answered only when an answer is
+        // given: its default is what a front-end suggests, and a sync with no
+        // answer leaves the machine's own setting alone.
+        if is_standard(&q.id) {
+            if let Some(v) = provided.get(&q.id) {
+                let a = value_to_string(v);
+                validate(q, &a).with_context(|| format!("answer for `{}` (from --answers)", q.id))?;
+                if !a.is_empty() {
+                    values.insert(q.id.clone(), a);
+                }
+            }
+            continue;
         }
         if !when_holds(q, &survey, &so_far) {
             // Not asked: its default (or nothing), never required.
@@ -182,9 +196,128 @@ pub fn questions(raw: &str) -> Result<Vec<Question>> {
         #[serde(default)]
         survey: Vec<Question>,
     }
-    let survey = serde_json::from_str::<SurveyOnly>(raw).context("reading the survey block")?.survey;
+    let mut survey = serde_json::from_str::<SurveyOnly>(raw).context("reading the survey block")?.survey;
     check_survey(&survey)?;
+    survey.extend(standard_questions(raw));
     Ok(survey)
+}
+
+// ---------------------------------------------------------------------------
+// Questions every install asks
+// ---------------------------------------------------------------------------
+
+/// The heading the questions every install asks are shown under.
+pub const STANDARD_SECTION: &str = "Language and region";
+
+/// Whether `id` is one of the questions every install asks (`system.…`).
+pub fn is_standard(id: &str) -> bool {
+    id.starts_with("system.")
+}
+
+/// The questions every install asks, after the manifest's own: the time
+/// zone, the language and the keyboard layout, each as `system.<field>`,
+/// unless the manifest sets that field itself. Their choices come from this
+/// machine (its time zone, locale and keyboard lists), so a front-end on the
+/// live system offers what the installed one will have; where a list is
+/// missing, the question takes any text.
+///
+/// An answer is written into the manifest's `system` block
+/// ([`fill_standard`]). Without one, nothing is: the `default` is only what a
+/// front-end suggests, so a `manifest sync` never resets a machine's time zone.
+pub fn standard_questions(raw: &str) -> Vec<Question> {
+    let doc: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
+    let set = |field: &str| doc.get("system").and_then(|s| s.get(field)).is_some_and(|v| !v.is_null());
+    let mut out = Vec::new();
+    /// A field, its label, description and suggested answer, and its choices.
+    type Standard = (&'static str, &'static str, &'static str, &'static str, fn() -> Vec<String>);
+    let fields: [Standard; 3] = [
+        ("timezone", "Time zone", "Sets the clock.", "UTC", timezones),
+        ("locale", "Language and formats", "The language of menus, and how dates and numbers are written.", "en_US.UTF-8", locales),
+        ("keyboard", "Keyboard layout", "For the desktop and the console.", "us", keyboard_layouts),
+    ];
+    for (field, label, description, default, list) in fields {
+        if set(field) {
+            continue;
+        }
+        let options = list();
+        out.push(Question {
+            id: format!("system.{field}"),
+            qtype: if options.is_empty() { "text" } else { "select" }.to_string(),
+            label: label.to_string(),
+            description: Some(description.to_string()),
+            required: false,
+            default: Some(serde_json::Value::String(default.to_string())),
+            options,
+            pattern: None,
+            min: None,
+            max: None,
+            section: Some(STANDARD_SECTION.to_string()),
+            when: None,
+        });
+    }
+    out
+}
+
+/// Write the answers to the questions every install asks into the raw
+/// manifest's `system` block, where the manifest doesn't set the field
+/// itself. A field nobody answered is left out.
+pub fn fill_standard(raw: &str, answers: &Answers) -> Result<String> {
+    let mut doc: serde_json::Value = serde_json::from_str(raw).context("reading the manifest")?;
+    let Some(root) = doc.as_object_mut() else { return Ok(raw.to_string()) };
+    let mut changed = false;
+    for field in ["timezone", "locale", "keyboard"] {
+        let Some(answer) = answers.values.get(&format!("system.{field}")).filter(|a| !a.is_empty()) else { continue };
+        let system = root.entry("system").or_insert_with(|| serde_json::json!({}));
+        if let Some(system) = system.as_object_mut() {
+            if system.get(field).is_none_or(|v| v.is_null()) {
+                system.insert(field.to_string(), serde_json::Value::String(answer.clone()));
+                changed = true;
+            }
+        }
+    }
+    if !changed {
+        return Ok(raw.to_string());
+    }
+    Ok(serde_json::to_string_pretty(&doc)? + "\n")
+}
+
+/// Every time zone this machine knows, `UTC` included.
+fn timezones() -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string("/usr/share/zoneinfo/tzdata.zi") else { return Vec::new() };
+    let mut zones: Vec<String> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("Z "))
+        .filter_map(|l| l.split_whitespace().next())
+        .map(str::to_string)
+        .collect();
+    zones.push("UTC".to_string());
+    zones.sort();
+    zones.dedup();
+    zones
+}
+
+/// Every UTF-8 locale this machine can generate.
+fn locales() -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string("/usr/share/i18n/SUPPORTED") else { return Vec::new() };
+    text.lines()
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            let (name, charset) = (words.next()?, words.next()?);
+            (charset == "UTF-8").then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// Every XKB keyboard layout this machine has, by code (`us`, `gb`, `de`).
+fn keyboard_layouts() -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string("/usr/share/X11/xkb/rules/base.lst") else { return Vec::new() };
+    text.lines()
+        .skip_while(|l| l.trim() != "! layout")
+        .skip(1)
+        .take_while(|l| !l.starts_with('!'))
+        .filter_map(|l| l.split_whitespace().next())
+        .map(str::to_string)
+        .collect()
 }
 
 /// The rules a survey's structure must follow, beyond each question's own:
@@ -197,6 +330,9 @@ pub fn check_survey(questions: &[Question]) -> Result<()> {
     for (i, q) in questions.iter().enumerate() {
         if questions[..i].iter().any(|o| o.id == q.id) {
             bail!("the survey asks `{}` twice", q.id);
+        }
+        if is_standard(&q.id) {
+            bail!("`{}`: ids starting with `system.` are the questions every install asks; set `system` in the manifest instead", q.id);
         }
         let section = q.section.as_deref();
         if section != current {
@@ -674,5 +810,32 @@ mod tests {
         let q: Question = serde_json::from_str(r#"{"id":"n","type":"number","label":"N","max":10}"#).unwrap();
         assert_eq!(check_answer(&q, &serde_json::json!(5)), None);
         assert_eq!(check_answer(&q, &serde_json::json!(50)).as_deref(), Some("must be at most 10"));
+    }
+
+    #[test]
+    fn every_install_asks_what_the_manifest_leaves_unset() {
+        let raw = r#"{"schema_version":"1.0.0","system":{"timezone":"Europe/Dublin"},
+            "survey":[{"id":"name","type":"text","label":"Name"}]}"#;
+        let ids: Vec<String> = questions(raw).unwrap().into_iter().map(|q| q.id).collect();
+        assert_eq!(ids, ["name", "system.locale", "system.keyboard"]);
+        let bad = r#"{"schema_version":"1.0.0","survey":[{"id":"system.locale","type":"text","label":"L"}]}"#;
+        assert!(questions(bad).is_err());
+    }
+
+    #[test]
+    fn standard_answers_go_into_system_and_no_answer_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("manifest-standard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = r#"{"schema_version":"1.0.0","system":{"locale":"de_DE.UTF-8"}}"#;
+        // No answers: nothing is filled in, defaults or not.
+        let none = collect(raw, None).unwrap();
+        assert_eq!(fill_standard(raw, &none).unwrap(), raw);
+
+        let file = dir.join("a.json");
+        std::fs::write(&file, r#"{"system.timezone":"UTC","system.keyboard":"us"}"#).unwrap();
+        let some = collect(raw, Some(&file)).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let filled: serde_json::Value = serde_json::from_str(&fill_standard(raw, &some).unwrap()).unwrap();
+        assert_eq!(filled["system"], serde_json::json!({"locale":"de_DE.UTF-8","timezone":"UTC","keyboard":"us"}));
     }
 }

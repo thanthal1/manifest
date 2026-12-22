@@ -966,6 +966,10 @@ pub struct System {
     pub timezone: Option<String>,
     /// Console keymap for the TTY, e.g. "us", "uk". Written to /etc/vconsole.conf.
     pub keymap: Option<String>,
+    /// The keyboard layout, as XKB names it ("us", "gb", "de"), for the
+    /// desktop and, unless `keymap` is set, the console too. See
+    /// [`crate::system`] for where it's written.
+    pub keyboard: Option<String>,
     /// One of: "linux", "linux-lts", "linux-zen", "linux-hardened", "cachy".
     pub kernel: Option<String>,
 }
@@ -977,6 +981,7 @@ impl System {
             && self.locale.is_none()
             && self.timezone.is_none()
             && self.keymap.is_none()
+            && self.keyboard.is_none()
     }
 }
 

@@ -729,6 +729,7 @@ fn load_manifest(
         manifest::conditions::Facts::detect(&std::collections::BTreeMap::new()).pairs(),
     );
     let substituted = survey::substitute(&raw, &answered);
+    let substituted = survey::fill_standard(&substituted, &answered)?;
     // Expand any plugin blocks (`docker`, `tailscale`, …) into core primitives
     // before parsing, so nothing downstream — including the recorded/rollback
     // JSON — needs to know a plugin was ever involved.

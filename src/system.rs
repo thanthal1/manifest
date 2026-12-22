@@ -1,4 +1,5 @@
-//! Base system configuration: hostname, timezone, locale and console keymap.
+//! Base system configuration: hostname, timezone, locale, the keyboard layout
+//! and the console keymap.
 //!
 //! These are applied with **file operations**, not `hostnamectl` /
 //! `timedatectl` / `localectl`. The systemd tools need a running system bus and
@@ -21,8 +22,17 @@ pub fn apply(system: &System, ctx: &Ctx) -> Result<()> {
     if let Some(locale) = &system.locale {
         set_locale(locale, ctx)?;
     }
-    if let Some(keymap) = &system.keymap {
-        set_keymap(keymap, ctx)?;
+    if let Some(layout) = &system.keyboard {
+        set_keyboard(layout, ctx)?;
+    }
+    // An explicit console keymap wins over the one the layout suggests.
+    match (&system.keymap, &system.keyboard) {
+        (Some(keymap), _) => set_keymap(keymap, ctx)?,
+        (None, Some(layout)) => match console_keymap_for(layout, &read_kbd_model_map()) {
+            Some(keymap) => set_keymap(&keymap, ctx)?,
+            None => println!("  · no console keymap matches the `{layout}` layout: the console keeps its own"),
+        },
+        (None, None) => {}
     }
     if let Some(hostname) = &system.hostname {
         set_hostname(hostname, ctx)?;
@@ -61,6 +71,49 @@ fn set_locale(locale: &str, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
+/// Set the desktop's keyboard layout, the way desktops read it:
+///
+/// * `/etc/X11/xorg.conf.d/00-keyboard.conf`, which systemd-localed reads and
+///   reports, and from which GNOME, Plasma and Xorg sessions take a new user's
+///   layout;
+/// * `XKB_DEFAULT_LAYOUT`, which wlroots compositors (sway and others) read
+///   when their own config names no layout: in `/etc/environment.d` for
+///   sessions systemd starts, and `/etc/profile.d` for ones started from a
+///   login shell.
+///
+/// A compositor whose config sets its own layout (Hyprland's `kb_layout`,
+/// niri's `xkb`) keeps that.
+fn set_keyboard(layout: &str, ctx: &Ctx) -> Result<()> {
+    if layout.is_empty() || !layout.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ',')) {
+        bail!("`{layout}` isn't a keyboard layout name (like `us`, `gb` or `de`)");
+    }
+    println!("  · keyboard layout: {layout}");
+    ctx.write_root(
+        "/etc/X11/xorg.conf.d/00-keyboard.conf",
+        &format!(
+            "# Written by manifest from system.keyboard.\nSection \"InputClass\"\n    Identifier \"system-keyboard\"\n    MatchIsKeyboard \"on\"\n    Option \"XkbLayout\" \"{layout}\"\nEndSection\n"
+        ),
+    )?;
+    ctx.write_root("/etc/environment.d/20-manifest-keyboard.conf", &format!("XKB_DEFAULT_LAYOUT={layout}\n"))?;
+    ctx.write_root("/etc/profile.d/manifest-keyboard.sh", &format!("export XKB_DEFAULT_LAYOUT={layout}\n"))
+}
+
+fn read_kbd_model_map() -> String {
+    std::fs::read_to_string("/usr/share/systemd/kbd-model-map").unwrap_or_default()
+}
+
+/// The console keymap systemd's `kbd-model-map` pairs with an XKB layout:
+/// `gb` → `uk`, `de` → `de`. Prefers the line with no variant.
+fn console_keymap_for(layout: &str, map: &str) -> Option<String> {
+    let rows: Vec<Vec<&str>> = map
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .filter(|cols| cols.len() >= 4 && cols[1] == layout)
+        .collect();
+    rows.iter().find(|c| c[3] == "-").or(rows.first()).map(|c| c[0].to_string())
+}
+
 /// Set the console (TTY) keymap.
 fn set_keymap(keymap: &str, ctx: &Ctx) -> Result<()> {
     println!("  · keymap: {keymap}");
@@ -77,4 +130,17 @@ fn set_hostname(hostname: &str, ctx: &Ctx) -> Result<()> {
          127.0.1.1\t{hostname}.localdomain {hostname}\n"
     );
     ctx.write_root("/etc/hosts", &hosts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_layout_finds_its_console_keymap() {
+        let map = "# comment\nus\t\tus\tpc105\t\t-\tterminate:ctrl_alt_bksp\nuk\t\tgb\tpc105\t\t-\tx\nde-latin1-nodeadkeys\tde\tpc105\tnodeadkeys\tx\nde\t\tde\tpc105\t\t-\tx\n";
+        assert_eq!(console_keymap_for("gb", map).as_deref(), Some("uk"));
+        assert_eq!(console_keymap_for("de", map).as_deref(), Some("de"));
+        assert_eq!(console_keymap_for("xx", map), None);
+    }
 }
