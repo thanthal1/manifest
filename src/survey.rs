@@ -17,7 +17,7 @@
 //! both, [`sections`] groups it for display, and [`asked`] says which
 //! questions are asked given the answers so far.
 
-use crate::conditions::{eval_expr, value_matches, Facts};
+use crate::conditions::Facts;
 use crate::manifest::{Condition, ConditionalPackages, Question};
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
@@ -29,6 +29,8 @@ use std::path::Path;
 pub struct Answers {
     values: HashMap<String, String>,
     secrets: Vec<String>,
+    /// The multiselect questions' ids: their answers are lists.
+    lists: Vec<String>,
 }
 
 impl Answers {
@@ -41,6 +43,21 @@ impl Answers {
     /// against.
     pub fn pairs(&self) -> impl Iterator<Item = (String, String)> + '_ {
         self.values.iter().map(|(k, v)| (k.clone(), v.clone()))
+    }
+
+    /// The answers as the facts a condition holds against, with the
+    /// multiselect answers marked as lists of picked items.
+    pub fn facts(&self) -> Facts {
+        let mut facts = Facts::default();
+        facts.overlay(self.pairs());
+        facts.mark_lists(self.lists.iter().cloned());
+        facts
+    }
+
+    /// The ids whose answers are lists of picked items (multiselect), for
+    /// [`Facts::mark_lists`].
+    pub fn lists(&self) -> impl Iterator<Item = String> + '_ {
+        self.lists.iter().cloned()
     }
 
     /// Seed lower-priority facts (auto-detected hardware: `gpu`, `scale`, …) so
@@ -136,7 +153,8 @@ pub fn collect(raw: &str, answers_path: Option<&Path>) -> Result<Answers> {
         so_far.insert(q.id.clone(), answer.clone());
         values.insert(q.id.clone(), answer);
     }
-    Ok(Answers { values, secrets })
+    let lists = survey.iter().filter(|q| q.qtype == "multiselect").map(|q| q.id.clone()).collect();
+    Ok(Answers { values, secrets, lists })
 }
 
 /// A manifest's survey questions, in order, without resolving or asking
@@ -243,25 +261,14 @@ pub fn asked(questions: &[Question], answers: &serde_json::Map<String, serde_jso
         .collect()
 }
 
-/// Whether `q`'s `when` holds, given the earlier answers in `so_far`.
+/// Whether `q`'s `when` holds, given the earlier answers in `so_far`: the
+/// same test as every other `when` (`Condition::holds`).
 fn when_holds(q: &Question, questions: &[Question], so_far: &HashMap<String, String>) -> bool {
-    match &q.when {
-        None => true,
-        Some(Condition::Match(map)) => map.iter().all(|(key, want)| {
-            let got = so_far.get(key).map(String::as_str).unwrap_or("");
-            let multiselect = questions.iter().any(|o| &o.id == key && o.qtype == "multiselect");
-            if multiselect {
-                got.split_whitespace().any(|item| value_matches(want, item))
-            } else {
-                value_matches(want, got)
-            }
-        }),
-        Some(Condition::Expr(expr)) => {
-            let mut facts = Facts::default();
-            facts.overlay(so_far.iter().map(|(k, v)| (k.clone(), v.clone())));
-            eval_expr(expr, &facts)
-        }
-    }
+    let Some(when) = &q.when else { return true };
+    let mut facts = Facts::default();
+    facts.overlay(so_far.iter().map(|(k, v)| (k.clone(), v.clone())));
+    facts.mark_lists(questions.iter().filter(|o| o.qtype == "multiselect").map(|o| o.id.clone()));
+    when.holds(&facts)
 }
 
 /// Check one answer by its question's rules, as a front-end does while the
@@ -324,27 +331,14 @@ pub fn substitute(raw: &str, answers: &Answers) -> String {
 
 /// Packages contributed by conditions that hold given the answers.
 pub fn conditional_packages(conds: &[ConditionalPackages], answers: &Answers) -> Vec<String> {
+    let facts = answers.facts();
     let mut out = Vec::new();
     for c in conds {
-        if eval(&c.condition, answers) {
+        if Condition::Expr(c.condition.clone()).holds(&facts) {
             out.extend(c.packages.iter().cloned());
         }
     }
     out
-}
-
-/// Evaluate a simple `id == value` / `id != value` condition.
-fn eval(cond: &str, answers: &Answers) -> bool {
-    let (id, want, negate) = if let Some((l, r)) = cond.split_once("==") {
-        (l.trim(), r.trim(), false)
-    } else if let Some((l, r)) = cond.split_once("!=") {
-        (l.trim(), r.trim(), true)
-    } else {
-        return false;
-    };
-    let got = answers.values.get(id).map(String::as_str).unwrap_or("");
-    let want = want.trim_matches(|c| c == '"' || c == '\'');
-    (got == want) != negate
 }
 
 fn prompt(q: &Question) -> Result<String> {

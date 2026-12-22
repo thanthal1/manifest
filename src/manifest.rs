@@ -246,8 +246,8 @@ pub struct Question {
     pub section: Option<String>,
     /// Ask this question only when earlier answers match. It means what
     /// `when` means everywhere else (several keys must all match; an array
-    /// value matches any of its items), and for a `multiselect` answer, a
-    /// value matches when it's among those selected. It may only name
+    /// value matches any of its items; a `multiselect` answer matches when
+    /// the value is among those picked). It may only name
     /// earlier questions. A question that isn't asked takes its default (or
     /// nothing), isn't required, and ignores an answer given for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

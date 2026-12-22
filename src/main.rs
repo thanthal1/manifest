@@ -750,6 +750,7 @@ fn load_manifest(
     // recorded JSON keeps the raw conditionals so a rollback re-evaluates them.
     let mut facts = manifest::conditions::Facts::detect(&manifest.detect);
     facts.overlay(answered.pairs());
+    facts.mark_lists(answered.lists());
     manifest::conditions::resolve(&mut manifest, &facts);
 
     // Touchpad gestures on a desktop without native support pull in the

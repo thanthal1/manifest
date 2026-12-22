@@ -22,6 +22,9 @@ use std::process::Command;
 #[derive(Debug, Default, Clone)]
 pub struct Facts {
     map: BTreeMap<String, String>,
+    /// Facts whose value is a list of picked items, space-separated: a
+    /// multiselect answer. A condition on one matches when any item does.
+    lists: std::collections::BTreeSet<String>,
 }
 
 impl Facts {
@@ -45,7 +48,7 @@ impl Facts {
                 map.insert(k.clone(), v.to_ascii_lowercase());
             }
         }
-        Facts { map }
+        Facts { map, lists: Default::default() }
     }
 
     /// A fact's value, lowercased.
@@ -67,6 +70,24 @@ impl Facts {
         }
     }
 
+    /// Mark facts as lists of picked items (multiselect answers), so that
+    /// `{ "apps": "obs" }` or `apps == obs` holds when `obs` is among them,
+    /// and `apps != obs` when it isn't.
+    pub fn mark_lists(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.lists.extend(ids);
+    }
+
+    /// Whether the fact `key` matches `want` (a scalar, or an array of
+    /// alternatives). `None` when there's no such fact.
+    fn matches(&self, key: &str, want: &serde_json::Value) -> Option<bool> {
+        let got = self.get(key)?;
+        Some(if self.lists.contains(key) {
+            got.split_whitespace().any(|item| value_matches(want, item))
+        } else {
+            value_matches(want, got)
+        })
+    }
+
     #[cfg(test)]
     fn from_pairs(pairs: &[(&str, &str)]) -> Facts {
         let mut f = Facts::default();
@@ -82,9 +103,7 @@ impl Condition {
     /// exist makes the condition false (rather than erroring).
     pub fn holds(&self, facts: &Facts) -> bool {
         match self {
-            Condition::Match(map) => map.iter().all(|(key, want)| {
-                facts.get(key).map(|got| value_matches(want, got)).unwrap_or(false)
-            }),
+            Condition::Match(map) => map.iter().all(|(key, want)| facts.matches(key, want).unwrap_or(false)),
             Condition::Expr(expr) => eval_expr(expr, facts),
         }
     }
@@ -138,7 +157,7 @@ pub fn resolve(manifest: &mut Manifest, facts: &Facts) {
 
 /// Whether the condition value (a scalar, or an array = "any of") matches the
 /// fact string. Case-insensitive; JSON scalars are stringified (`true`, `8`).
-pub(crate) fn value_matches(want: &serde_json::Value, got: &str) -> bool {
+fn value_matches(want: &serde_json::Value, got: &str) -> bool {
     match want {
         serde_json::Value::Array(items) => items.iter().any(|it| value_matches(it, got)),
         other => scalar_to_string(other).eq_ignore_ascii_case(got),
@@ -156,7 +175,7 @@ fn scalar_to_string(v: &serde_json::Value) -> String {
 }
 
 /// Evaluate a legacy `id == value` / `id != value` expression against facts.
-pub(crate) fn eval_expr(expr: &str, facts: &Facts) -> bool {
+fn eval_expr(expr: &str, facts: &Facts) -> bool {
     let (id, want, negate) = if let Some((l, r)) = expr.split_once("==") {
         (l.trim(), r.trim(), false)
     } else if let Some((l, r)) = expr.split_once("!=") {
@@ -164,9 +183,10 @@ pub(crate) fn eval_expr(expr: &str, facts: &Facts) -> bool {
     } else {
         return false;
     };
-    let got = facts.get(id).unwrap_or("");
-    let want = want.trim_matches(|c| c == '"' || c == '\'');
-    got.eq_ignore_ascii_case(want) != negate
+    let want = serde_json::Value::String(want.trim_matches(|c| c == '"' || c == '\'').to_string());
+    // A fact that doesn't exist counts as empty, so `x != y` holds.
+    let hit = facts.matches(id, &want).unwrap_or_else(|| value_matches(&want, ""));
+    hit != negate
 }
 
 // ---------------------------------------------------------------------------
@@ -436,5 +456,20 @@ mod tests {
         let facts = Facts::detect(&ov);
         assert_eq!(facts.get("gpu"), Some("nvidia")); // pinned
         assert!(facts.get("firmware").is_some()); // still auto-detected
+    }
+
+    #[test]
+    fn a_multiselect_answer_matches_by_its_picked_items() {
+        let mut facts = Facts::from_pairs(&[("apps", "firefox obs"), ("name", "firefox obs")]);
+        facts.mark_lists(["apps".to_string()]);
+        let when = |json: &str| serde_json::from_str::<Condition>(json).unwrap().holds(&facts);
+        assert!(when(r#"{"apps":"obs"}"#));
+        assert!(when(r#"{"apps":["discord","firefox"]}"#));
+        assert!(!when(r#"{"apps":"discord"}"#));
+        assert!(when(r#""apps == obs""#));
+        assert!(when(r#""apps != discord""#));
+        assert!(!when(r#""apps != obs""#));
+        // A text answer is still compared whole.
+        assert!(!when(r#"{"name":"obs"}"#));
     }
 }

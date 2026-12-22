@@ -306,8 +306,8 @@ being a fixed snapshot:
   - A `section` puts a question under a heading. A section's questions are
     consecutive.
   - A `when` asks a question only if earlier answers match, written like any
-    other `when` (below): `{ "install_gaming": true }`. For a `multiselect`,
-    a value matches when it's selected. A question that isn't asked takes its
+    other `when` (below): `{ "install_gaming": true }`. A question that
+    isn't asked takes its
     default and is never required. The survey is checked before anything
     runs: a `when` naming a later question, or a value the question can't
     take, is an error.
@@ -317,6 +317,8 @@ being a fixed snapshot:
   those facts.
   - `{ "gpu": "nvidia", "is_vm": false }` needs every key to match (AND).
   - `{ "gpu": ["nvidia", "amd"] }` matches any listed value (OR).
+  - A `multiselect` answer matches when the value is among those picked:
+    `{ "apps": "obs" }`, or `"apps != obs"` when it isn't.
   - The older string form `"gpu != nvidia"` still works.
 - **`conditional`** — a slice of manifest applied only when its `when`
   holds. It can carry `packages`, `files`, `services`, `snippets`,
