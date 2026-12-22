@@ -109,6 +109,88 @@ impl Condition {
     }
 }
 
+/// Settle, in a manifest's JSON, every part of a `when` that names one of
+/// `ids` (survey answers and variables), by `facts`, and leave the rest.
+///
+/// This is for the manifest an install records. A rollback re-applies it on
+/// whatever machine it's on, re-detecting the hardware, but it has no survey
+/// answers to go on, so whatever an answer decided has to be decided in the
+/// record itself. A `conditional` whose answer part fails is dropped; one
+/// whose answer part holds keeps only its hardware part (`{}` if none is
+/// left, which always holds). Files' `when`s, overlays' files' included, are
+/// settled the same way. `{ "gpu": "nvidia", "gaming": true }` with gaming
+/// on becomes `{ "gpu": "nvidia" }`, still checked against the GPU.
+pub fn settle(manifest: &mut serde_json::Value, facts: &Facts, ids: &std::collections::BTreeSet<String>) {
+    fn files(list: Option<&mut serde_json::Value>, facts: &Facts, ids: &std::collections::BTreeSet<String>) {
+        let Some(serde_json::Value::Array(files)) = list else { return };
+        files.retain_mut(|file| {
+            let Some(when) = file.get("when") else { return true };
+            match settle_when(when, facts, ids) {
+                None => false,
+                Some(rest) => {
+                    let obj = file.as_object_mut().expect("has a `when`, so it's an object");
+                    match rest {
+                        Some(rest) => obj.insert("when".into(), rest),
+                        None => obj.remove("when"),
+                    };
+                    true
+                }
+            }
+        });
+    }
+    let Some(root) = manifest.as_object_mut() else { return };
+    if let Some(serde_json::Value::Array(overlays)) = root.get_mut("conditional") {
+        overlays.retain_mut(|ov| {
+            let Some(when) = ov.get("when") else { return true };
+            match settle_when(when, facts, ids) {
+                None => false,
+                Some(rest) => {
+                    let obj = ov.as_object_mut().expect("has a `when`, so it's an object");
+                    obj.insert("when".into(), rest.unwrap_or_else(|| serde_json::json!({})));
+                    files(obj.get_mut("files"), facts, ids);
+                    true
+                }
+            }
+        });
+    }
+    files(root.get_mut("files"), facts, ids);
+}
+
+/// One `when`, with its parts naming `ids` decided: `None` if one of them
+/// fails, otherwise what's left to check (`Some(None)` for nothing).
+fn settle_when(
+    when: &serde_json::Value,
+    facts: &Facts,
+    ids: &std::collections::BTreeSet<String>,
+) -> Option<Option<serde_json::Value>> {
+    match when {
+        serde_json::Value::Object(map) => {
+            let mut rest = serde_json::Map::new();
+            for (key, want) in map {
+                if ids.contains(key) {
+                    if !facts.matches(key, want).unwrap_or(false) {
+                        return None;
+                    }
+                } else {
+                    rest.insert(key.clone(), want.clone());
+                }
+            }
+            Some((!rest.is_empty()).then_some(serde_json::Value::Object(rest)))
+        }
+        serde_json::Value::String(expr) => {
+            let key = expr.split(['=', '!']).next().unwrap_or("").trim();
+            if !ids.contains(key) {
+                Some(Some(when.clone()))
+            } else if eval_expr(expr, facts) {
+                Some(None)
+            } else {
+                None
+            }
+        }
+        other => Some(Some(other.clone())),
+    }
+}
+
 /// Fold every matching conditional overlay into the manifest and drop every
 /// `when`-gated file whose condition doesn't hold, leaving a plain manifest.
 /// Idempotent-safe: downstream install steps already de-dup packages and
@@ -471,5 +553,35 @@ mod tests {
         assert!(!when(r#""apps != obs""#));
         // A text answer is still compared whole.
         assert!(!when(r#"{"name":"obs"}"#));
+    }
+
+    #[test]
+    fn answers_are_settled_in_the_record_and_hardware_is_left() {
+        let mut facts = Facts::from_pairs(&[("gpu", "amd"), ("gaming", "true"), ("apps", "firefox obs"), ("theme", "dark")]);
+        facts.mark_lists(["apps".to_string()]);
+        let ids = ["gaming", "apps", "theme"].map(String::from).into_iter().collect();
+        let mut m = serde_json::json!({
+            "conditional": [
+                { "when": { "gpu": "nvidia", "gaming": true }, "packages": ["a"] },
+                { "when": { "gaming": false }, "packages": ["b"] },
+                { "when": { "apps": "obs" }, "packages": ["c"],
+                  "files": [ { "path": "x", "when": "theme == light" }, { "path": "y", "when": { "theme": "dark" } } ] },
+                { "when": "gpu == amd", "packages": ["d"] }
+            ],
+            "files": [ { "path": "z", "when": "apps != obs" }, { "path": "w" } ]
+        });
+        settle(&mut m, &facts, &ids);
+        assert_eq!(m, serde_json::json!({
+            "conditional": [
+                { "when": { "gpu": "nvidia" }, "packages": ["a"] },
+                { "when": {}, "packages": ["c"], "files": [ { "path": "y" } ] },
+                { "when": "gpu == amd", "packages": ["d"] }
+            ],
+            "files": [ { "path": "w" } ]
+        }));
+        // What's left still means the same on this machine: `{}` holds.
+        let m: crate::manifest::Conditional =
+            serde_json::from_value(m["conditional"][1].clone()).unwrap();
+        assert!(m.when.holds(&Facts::default()));
     }
 }

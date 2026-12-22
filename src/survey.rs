@@ -31,6 +31,9 @@ pub struct Answers {
     secrets: Vec<String>,
     /// The multiselect questions' ids: their answers are lists.
     lists: Vec<String>,
+    /// The survey's and `variables`' ids: what the manifest's author or the
+    /// person decided, as opposed to the detected facts added later.
+    own: std::collections::BTreeSet<String>,
 }
 
 impl Answers {
@@ -52,6 +55,19 @@ impl Answers {
         facts.overlay(self.pairs());
         facts.mark_lists(self.lists.iter().cloned());
         facts
+    }
+
+    /// The survey answers and variables only, without the detected facts
+    /// [`Answers::add_base_facts`] adds: what conditions are given on top of
+    /// detection, so a survey answer can shadow a detected fact but a
+    /// detected fact never undoes a manifest's `detect` override.
+    pub fn own_pairs(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        self.own.iter().filter_map(|k| self.values.get(k).map(|v| (k.clone(), v.clone())))
+    }
+
+    /// The survey's and `variables`' ids.
+    pub fn own_ids(&self) -> &std::collections::BTreeSet<String> {
+        &self.own
     }
 
     /// The ids whose answers are lists of picked items (multiselect), for
@@ -154,7 +170,8 @@ pub fn collect(raw: &str, answers_path: Option<&Path>) -> Result<Answers> {
         values.insert(q.id.clone(), answer);
     }
     let lists = survey.iter().filter(|q| q.qtype == "multiselect").map(|q| q.id.clone()).collect();
-    Ok(Answers { values, secrets, lists })
+    let own = values.keys().cloned().collect();
+    Ok(Answers { values, secrets, lists, own })
 }
 
 /// A manifest's survey questions, in order, without resolving or asking

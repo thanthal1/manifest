@@ -747,11 +747,20 @@ fn load_manifest(
     // Resolve `when` conditions: fold matching `conditional` overlays in and
     // drop `when`-gated files that don't apply, evaluated against survey/
     // variable answers plus auto-detected hardware (gpu/cpu/virt/firmware). The
-    // recorded JSON keeps the raw conditionals so a rollback re-evaluates them.
+    // recorded JSON keeps the hardware conditions so a rollback re-evaluates
+    // them on the machine it runs on.
     let mut facts = manifest::conditions::Facts::detect(&manifest.detect);
-    facts.overlay(answered.pairs());
+    facts.overlay(answered.own_pairs());
     facts.mark_lists(answered.lists());
     manifest::conditions::resolve(&mut manifest, &facts);
+    // A rollback re-detects the hardware but has no answers: settle what the
+    // answers decided in the record now.
+    if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&recorded) {
+        manifest::conditions::settle(&mut v, &facts, answered.own_ids());
+        if let Ok(text) = serde_json::to_string_pretty(&v) {
+            recorded = text + "\n";
+        }
+    }
 
     // Touchpad gestures on a desktop without native support pull in the
     // libinput-gestures daemon — fold those packages into the manifest AND the
@@ -806,4 +815,50 @@ fn merge_conditional_packages(json: &str, extra: &[String]) -> Result<String> {
         }
     }
     Ok(serde_json::to_string_pretty(&v)? + "\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the answers decided is settled in the recorded manifest, since a
+    /// rollback has no answers; the hardware part is left for the machine.
+    #[test]
+    fn the_record_keeps_what_answers_decided() {
+        let dir = std::env::temp_dir().join(format!("manifest-record-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("m.json");
+        std::fs::write(
+            &file,
+            r#"{"schema_version":"1.0.0",
+              "detect": { "gpu": "nvidia" },
+              "survey": [ { "id": "apps", "type": "multiselect", "label": "Apps", "options": ["obs", "gimp"] } ],
+              "conditional": [
+                { "when": { "apps": "obs" }, "packages": ["obs-studio"] },
+                { "when": { "apps": "gimp" }, "packages": ["gimp"] },
+                { "when": { "gpu": "nvidia", "apps": "obs" }, "packages": ["nvidia-utils"] }
+              ]}"#,
+        )
+        .unwrap();
+        let answers = dir.join("a.json");
+        std::fs::write(&answers, r#"{"apps":["obs"]}"#).unwrap();
+        let (manifest, recorded) = load_manifest(&file, Some(&answers)).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+
+        // `detect` pins the GPU, and no detected fact undoes that.
+        assert_eq!(manifest.packages, ["obs-studio", "nvidia-utils"]);
+        let v: serde_json::Value = serde_json::from_str(&recorded).unwrap();
+        assert_eq!(
+            v["conditional"],
+            serde_json::json!([
+                { "when": {}, "packages": ["obs-studio"] },
+                { "when": { "gpu": "nvidia" }, "packages": ["nvidia-utils"] }
+            ])
+        );
+        // And a rollback, re-reading the record, gets the same packages.
+        let mut again = Manifest::from_str(&recorded).unwrap();
+        let facts = manifest::conditions::Facts::detect(&again.detect);
+        manifest::conditions::resolve(&mut again, &facts);
+        assert_eq!(again.packages, manifest.packages);
+    }
 }

@@ -652,6 +652,10 @@ from undone:
   root-only git repo (`/var/lib/manifest-os/history`), with user passwords
   scrubbed. `manifest diff` previews a change, `manifest history` lists past
   ones, and `manifest rollback [N | ref]` re-applies an earlier manifest.
+  The recorded manifest has the survey's answers settled in it: a
+  `conditional` or file that an answer ruled out is dropped, and one an
+  answer let in keeps only its hardware conditions, which a rollback checks
+  again on the machine it runs on.
 - **Package versions.** After every pacman transaction, a hook records the
   exact version of every package, AUR included, in
   `/var/lib/manifest-os/versions`.
