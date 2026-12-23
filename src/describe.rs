@@ -36,6 +36,8 @@ pub struct Summary {
     pub android: bool,
     pub windows: bool,
     pub flatpak: bool,
+    /// What to tell the person before they install it. See [`crate::advice`].
+    pub warnings: Vec<String>,
     /// The survey questions an install will ask, in order: the manifest's
     /// own, then the ones every install asks that it leaves unset
     /// (`system.timezone`, `system.locale`, `system.keyboard`).
@@ -94,6 +96,7 @@ fn summarise(m: &Manifest) -> Summary {
         android: m.android.is_some(),
         windows: m.windows.is_some(),
         flatpak: m.flatpak.is_some(),
+        warnings: crate::advice::warnings(m),
         survey: m.survey.clone(),
     }
 }

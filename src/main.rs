@@ -608,6 +608,9 @@ fn run() -> Result<()> {
                 default_note,
                 plugin_note,
             );
+            for w in manifest::advice::warnings(&manifest) {
+                println!("  · warning: {w}");
+            }
             Ok(())
         }
         Command::Desktops => {

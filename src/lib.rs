@@ -6,6 +6,7 @@
 //! builds on this crate: its installer bootstraps a base system and then runs
 //! `manifest install` inside it.
 
+pub mod advice;
 pub mod android;
 pub mod bedrock;
 pub mod boot;

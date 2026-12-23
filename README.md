@@ -869,8 +869,9 @@ manifest windows-vm [--link] [--debloat] [--file m.json]   # set up the Windows 
 `--dry-run` prints every command without executing — safe to inspect on any OS.
 
 `manifest describe` is for front-ends such as Manifest OS's installer: it prints
-a manifest's name, description, desktop, kernel, strata, package count and
-survey questions as JSON, and with `--answers` checks those answers by the same
+a manifest's name, description, desktop, kernel, strata, package count, survey
+questions and anything to warn about (like a system with no networking, which
+`verify` and an install point out too) as JSON, and with `--answers` checks those answers by the same
 rules an install uses, exiting 1 if any would be rejected. Rust front-ends can
 call the same functions directly: `describe::summary`, `survey::questions` and
 `survey::check_answers`, plus `survey::sections` (the headings),

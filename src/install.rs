@@ -10,6 +10,7 @@
 //! bootstrap; 10 is the final report.) Network, disk and partitioning are NOT
 //! here — those belong to the ISO's TUI layer, never the manifest.
 
+use crate::advice;
 use crate::android;
 use crate::windows as winapps;
 use crate::bedrock;
@@ -143,6 +144,12 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         if m.name.is_empty() { "(unnamed manifest)" } else { &m.name },
         if ctx.dry_run { "  [dry-run: nothing will be executed]" } else { "" }
     );
+
+    if mode == Mode::Install {
+        for w in advice::warnings_here(manifest) {
+            println!("  · warning: {w}\n");
+        }
+    }
 
     // Resolve kernel + desktop up front so bad names fail before we touch the
     // system. The kernel defaults to stock Arch `linux` when unset.
