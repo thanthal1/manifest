@@ -89,6 +89,11 @@ fn fastfetch_config() -> String {
     format!("{config:#}\n")
 }
 
+/// Whether an os-release file can hold this, without writing one.
+pub fn check(b: &Branding) -> Result<()> {
+    os_release(b).map(|_| ())
+}
+
 /// The os-release file for `b`.
 fn os_release(b: &Branding) -> Result<String> {
     let id = b.id();

@@ -8,8 +8,12 @@
 //! user accounts, and user-enabled services.
 //!
 //! With `--install-hook` it also drops a pacman hook so the exported manifest
-//! is regenerated after every package install/remove/upgrade — the system's
-//! declared state then tracks reality automatically.
+//! is regenerated after every package install/remove/upgrade.
+//!
+//! A capture is a *view*: what the machine has, as far as it can be seen from
+//! outside. It isn't the system's manifest, which is the one last applied
+//! ([`crate::history`]) and also says what a capture can't see: files, themes,
+//! keybindings, settings. Nothing in the engine reads the exported file back.
 //!
 //! Everything read here is world-readable (`/etc/*`, the pacman database), so
 //! capture runs as a normal user; only `--install-hook` (writing under `/etc`)
@@ -22,7 +26,7 @@ use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::process::Command;
 
-/// Where `--install-hook` writes the always-current system manifest.
+/// Where `--install-hook` keeps a capture of the system: a view, see above.
 const SYSTEM_MANIFEST: &str = "/etc/manifest-os/system.json";
 const HOOK_PATH: &str = "/etc/pacman.d/hooks/95-manifest-export.hook";
 
@@ -73,8 +77,7 @@ pub fn capture_manifest() -> crate::manifest::Manifest {
         .expect("captured manifest is always schema-valid")
 }
 
-/// The current system captured as a mutable manifest [`Value`], the base for
-/// `manifest strata add` (which adds a stratum and re-records the result).
+/// The current system captured as a mutable manifest [`Value`].
 pub fn capture_value() -> Value {
     capture()
 }
@@ -120,6 +123,23 @@ pub fn add_stratum(root: &mut Value, name: &str, distro: &str, suite: Option<&st
         s.insert("expose".into(), json!(expose));
     }
     arr.push(Value::Object(s));
+}
+
+/// Add to `root` the strata `other` has and it doesn't, by name. Pure.
+pub fn add_missing_strata(root: &mut Value, other: &Value) {
+    let named = |v: &Value| v.get("name").and_then(Value::as_str).map(String::from);
+    let have: Vec<Value> = root.get("strata").and_then(Value::as_array).cloned().unwrap_or_default();
+    let missing: Vec<Value> = other
+        .get("strata")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|s| !have.iter().any(|h| named(h) == named(s)))
+        .cloned()
+        .collect();
+    if let (false, Some(obj)) = (missing.is_empty(), root.as_object_mut()) {
+        obj.insert("strata".into(), Value::Array([have, missing].concat()));
+    }
 }
 
 /// Drop the stratum `name` from a manifest [`Value`], the reverse of
@@ -727,6 +747,18 @@ mod tests {
             Some("https://deb.debian.org/debian")
         );
         assert_eq!(parse_first_deb_mirror("# only comments\n"), None);
+    }
+
+    #[test]
+    fn missing_strata_join_a_manifest_and_the_rest_of_it_stays() {
+        let mut declared = json!({"files": [{"path": "~/x"}], "strata": [{"name": "debian", "distro": "debian", "suite": "trixie"}]});
+        let captured = json!({"strata": [{"name": "debian", "distro": "debian"}, {"name": "fedora", "distro": "fedora"}]});
+        add_missing_strata(&mut declared, &captured);
+        assert_eq!(declared["strata"], json!([{"name": "debian", "distro": "debian", "suite": "trixie"}, {"name": "fedora", "distro": "fedora"}]));
+        assert_eq!(declared["files"][0]["path"], "~/x");
+        let mut none = json!({"files": []});
+        add_missing_strata(&mut none, &json!({}));
+        assert_eq!(none, json!({"files": []}));
     }
 
     #[test]

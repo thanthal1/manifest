@@ -17,6 +17,11 @@ use serde_json::Value;
 
 const CONF: &str = "/bedrock/etc/bedrock.conf";
 
+/// Whether bedrock.conf can hold these settings, without touching it.
+pub fn check(settings: &BedrockSettings) -> Result<()> {
+    set("", settings).map(|_| ())
+}
+
 pub fn apply(settings: &BedrockSettings, ctx: &Ctx) -> Result<()> {
     if ctx.dry_run {
         for (section, keys) in settings {
@@ -28,7 +33,7 @@ pub fn apply(settings: &BedrockSettings, ctx: &Ctx) -> Result<()> {
     }
     let Ok(old) = std::fs::read_to_string(CONF) else {
         // Still catch a value Bedrock couldn't take, while there's someone to tell.
-        set("", settings)?;
+        check(settings)?;
         println!("  · not a Bedrock Linux system (yet): run `manifest bedrock` once it's converted");
         return Ok(());
     };

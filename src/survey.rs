@@ -21,7 +21,7 @@ use crate::conditions::Facts;
 use crate::manifest::{Condition, ConditionalPackages, Question};
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::path::Path;
 
 /// Collected answers, plus which ids were `secret` (so values can be kept out
@@ -93,16 +93,14 @@ impl Answers {
 /// username — that fill the same `{{id}}` slots as survey answers but need no
 /// prompting. They seed the substitution map first; a survey answer with the
 /// same id overrides its variable (interactive input beats a static default).
-pub fn collect(raw: &str, answers_path: Option<&Path>) -> Result<Answers> {
-    let provided: HashMap<String, serde_json::Value> = match answers_path {
-        Some(p) => {
-            let txt = std::fs::read_to_string(p)
-                .with_context(|| format!("reading answers file {}", p.display()))?;
-            serde_json::from_str(&txt).context("answers file must be a JSON object")?
-        }
-        None => HashMap::new(),
-    };
-    resolve(raw, provided, std::io::stdin().is_terminal())
+pub fn answer(raw: &str, answers: &serde_json::Map<String, serde_json::Value>, interactive: bool) -> Result<Answers> {
+    resolve(raw, answers.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), interactive)
+}
+
+/// Read an `--answers` file.
+pub fn read_answers(path: &Path) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let txt = std::fs::read_to_string(path).with_context(|| format!("reading answers file {}", path.display()))?;
+    serde_json::from_str(&txt).context("answers file must be a JSON object")
 }
 
 /// The manifest as an install with these answers would apply it: every
@@ -111,8 +109,7 @@ pub fn collect(raw: &str, answers_path: Option<&Path>) -> Result<Answers> {
 /// without a default is an error. For a front-end's review page, so the
 /// person sees the manifest the system will keep, not the one they picked.
 pub fn render(raw: &str, answers: &serde_json::Map<String, serde_json::Value>) -> Result<String> {
-    let provided = answers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    let resolved = resolve(raw, provided, false)?;
+    let resolved = answer(raw, answers, false)?;
     fill_standard(&substitute(raw, &resolved), &resolved)
 }
 
@@ -681,7 +678,7 @@ mod tests {
             "variables":{"accent":"#ff5d5d","username":"matt"},
             "meta":{"name":"{{username}}'s rice"},
             "files":[{"path":"~/.config/x","content":"color={{accent}}"}]}"##;
-        let ans = collect(raw, None).unwrap();
+        let ans = answer(raw, &Default::default(), false).unwrap();
         let out = substitute(raw, &ans);
         assert!(out.contains("matt's rice"), "{out}");
         assert!(out.contains("color=#ff5d5d"), "{out}");
@@ -697,7 +694,7 @@ mod tests {
         let raw = r#"{"schema_version":"1.0.0",
             "variables":{"user":"matt"},
             "survey":[{"id":"user","type":"text","label":"User","default":"alice"}]}"#;
-        let ans = collect(raw, None).unwrap();
+        let ans = answer(raw, &Default::default(), false).unwrap();
         assert_eq!(substitute("{{user}}", &ans), "alice");
     }
 
@@ -705,7 +702,7 @@ mod tests {
     fn variables_drive_conditional_packages() {
         // A variable can gate conditional packages just like a survey answer.
         let raw = r#"{"schema_version":"1.0.0","variables":{"gpu":"nvidia"}}"#;
-        let ans = collect(raw, None).unwrap();
+        let ans = answer(raw, &Default::default(), false).unwrap();
         let conds = vec![ConditionalPackages {
             condition: "gpu == nvidia".into(),
             packages: vec!["nvidia-dkms".into()],
@@ -716,14 +713,14 @@ mod tests {
     #[test]
     fn number_and_bool_variables_inject_as_bare_literals() {
         let raw = r#"{"schema_version":"1.0.0","variables":{"gaps":8,"blur":true}}"#;
-        let ans = collect(raw, None).unwrap();
+        let ans = answer(raw, &Default::default(), false).unwrap();
         // Bare (unquoted) in a JSON numeric/boolean slot.
         assert_eq!(substitute(r#"{"n":{{gaps}},"b":{{blur}}}"#, &ans), r#"{"n":8,"b":true}"#);
     }
 
     #[test]
     fn no_variables_block_is_fine() {
-        let ans = collect(r#"{"schema_version":"1.0.0"}"#, None).unwrap();
+        let ans = answer(r#"{"schema_version":"1.0.0"}"#, &Default::default(), false).unwrap();
         assert_eq!(substitute("nothing to do", &ans), "nothing to do");
     }
 
@@ -770,7 +767,7 @@ mod tests {
         // A default that violates its own validation fails fast at load time.
         let raw = r#"{"schema_version":"1.0.0","survey":[
             {"id":"port","type":"number","label":"Port","default":99999,"max":65535}]}"#;
-        assert!(collect(raw, None).is_err());
+        assert!(answer(raw, &Default::default(), false).is_err());
     }
 
     fn survey(json: &str) -> Vec<Question> {
@@ -848,7 +845,7 @@ mod tests {
             {"id":"launcher","type":"select","label":"L","options":["steam","lutris"],"default":"steam",
              "required":true,"when":{"gaming":true}},
             {"id":"fps","type":"number","label":"FPS","required":true,"when":"gaming == true"}]}"#;
-        let a = collect(raw, None).unwrap();
+        let a = answer(raw, &Default::default(), false).unwrap();
         let got: HashMap<_, _> = a.pairs().collect();
         assert_eq!(got["launcher"], "steam");
         assert_eq!(got["fps"], "");
@@ -877,12 +874,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let raw = r#"{"schema_version":"1.0.0","system":{"locale":"de_DE.UTF-8"}}"#;
         // No answers: nothing is filled in, defaults or not.
-        let none = collect(raw, None).unwrap();
+        let none = answer(raw, &Default::default(), false).unwrap();
         assert_eq!(fill_standard(raw, &none).unwrap(), raw);
 
         let file = dir.join("a.json");
         std::fs::write(&file, r#"{"system.timezone":"UTC","system.keyboard":"us"}"#).unwrap();
-        let some = collect(raw, Some(&file)).unwrap();
+        let some = answer(raw, &read_answers(&file).unwrap(), false).unwrap();
         std::fs::remove_dir_all(&dir).ok();
         let filled: serde_json::Value = serde_json::from_str(&fill_standard(raw, &some).unwrap()).unwrap();
         assert_eq!(filled["system"], serde_json::json!({"locale":"de_DE.UTF-8","timezone":"UTC","keyboard":"us"}));

@@ -26,6 +26,7 @@ pub mod history;
 pub mod install;
 pub mod keybindings;
 pub mod kernel;
+pub mod load;
 pub mod manifest;
 pub mod pacman;
 pub mod pkglock;

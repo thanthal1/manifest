@@ -61,6 +61,28 @@ fn set_zram(on: bool, ctx: &Ctx) -> Result<()> {
     )
 }
 
+/// What's wrong with these settings, as far as can be told without changing
+/// anything. The time zone is looked up on this machine, if it has a list.
+pub fn check(system: &System) -> Result<()> {
+    if let Some(layout) = &system.keyboard {
+        check_keyboard(layout)?;
+    }
+    if let Some(tz) = &system.timezone {
+        let zones = std::path::Path::new("/usr/share/zoneinfo");
+        if zones.is_dir() && !zones.join(tz).is_file() {
+            bail!("unknown timezone `{tz}`");
+        }
+    }
+    Ok(())
+}
+
+fn check_keyboard(layout: &str) -> Result<()> {
+    if layout.is_empty() || !layout.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ',')) {
+        bail!("`{layout}` isn't a keyboard layout name (like `us`, `gb` or `de`)");
+    }
+    Ok(())
+}
+
 /// Symlink /etc/localtime to the zoneinfo entry, then sync the hardware clock.
 fn set_timezone(tz: &str, ctx: &Ctx) -> Result<()> {
     println!("  · timezone: {tz}");
@@ -105,9 +127,7 @@ fn set_locale(locale: &str, ctx: &Ctx) -> Result<()> {
 /// A compositor whose config sets its own layout (Hyprland's `kb_layout`,
 /// niri's `xkb`) keeps that.
 fn set_keyboard(layout: &str, ctx: &Ctx) -> Result<()> {
-    if layout.is_empty() || !layout.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ',')) {
-        bail!("`{layout}` isn't a keyboard layout name (like `us`, `gb` or `de`)");
-    }
+    check_keyboard(layout)?;
     println!("  · keyboard layout: {layout}");
     ctx.write_root(
         "/etc/X11/xorg.conf.d/00-keyboard.conf",

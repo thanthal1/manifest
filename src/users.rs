@@ -9,7 +9,8 @@ use crate::manifest::UserSpec;
 use anyhow::{bail, Result};
 use serde_json::Value;
 
-pub fn apply(users: &[UserSpec], ctx: &Ctx) -> Result<()> {
+/// What's wrong with these users, without touching anything.
+pub fn check(users: &[UserSpec]) -> Result<()> {
     for u in users {
         if u.locked && u.password.is_some() {
             bail!("user {} is `locked` and has a `password`: choose one", u.name);
@@ -17,6 +18,13 @@ pub fn apply(users: &[UserSpec], ctx: &Ctx) -> Result<()> {
         if u.name == "root" && u.locked && !users.iter().any(|o| o.name != "root" && o.sudo) {
             bail!("locking root needs a user with `sudo`, or nobody could administer the system");
         }
+    }
+    Ok(())
+}
+
+pub fn apply(users: &[UserSpec], ctx: &Ctx) -> Result<()> {
+    check(users)?;
+    for u in users {
         let existed = ctx.check("id", &["--", &u.name]);
         if existed {
             println!("  · user {} already exists", u.name);

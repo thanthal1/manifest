@@ -740,6 +740,9 @@ from undone:
   `conditional` or file that an answer ruled out is dropped, and one an
   answer let in keeps only its hardware conditions, which a rollback checks
   again on the machine it runs on.
+  - `manifest current` prints the newest one: *the* manifest of this system.
+    It's the only copy the engine keeps, and what `diff`, `rollback` and
+    `strata add` start from.
 - **Package versions.** After every pacman transaction, a hook records the
   exact version of every package, AUR included, in
   `/var/lib/manifest-os/versions`.
@@ -748,10 +751,12 @@ from undone:
     else the Arch Linux Archive.
   - Newest-by-default is the secure default. `manifest pin-versions on` holds
     everything at its current version until `off`.
-- **The system's own manifest.** `manifest export` writes a manifest that
-  would reproduce the running system. With `--install-hook`, it's regenerated
-  into `/etc/manifest-os/system.json` after every package change, so the
-  declared state tracks reality.
+- **A view of the running system.** `manifest export` captures what the machine
+  has now (packages, users, services, settings) as a manifest. With
+  `--install-hook`, a capture is kept in `/etc/manifest-os/system.json` and
+  refreshed after every package change. It's for looking at and comparing: it
+  can't see files, themes or keybindings, so it's never what the system is
+  rebuilt from.
 
 ## Try it (safely, anywhere)
 
@@ -772,10 +777,12 @@ install is destructive and meant to be rolled back during development.
 manifest install <file.json> [--dry-run] [--answers a.json]   # apply a manifest
 manifest verify  <file.json>               # validate structure + schema version
 manifest describe <file.json> [--answers a.json]   # what it builds + its survey, as JSON; checks answers
+manifest packages <file.json> [--answers a.json]   # the packages an install would ask for, as JSON
 manifest export  [-o out.json] [--install-hook]   # capture the running system into a manifest
 manifest diff    <file.json>               # preview what applying would change
 manifest sync    <file.json>               # re-apply an edited manifest (full)
 manifest reconfigure <file.json>           # targeted re-apply for settings/config-only edits
+manifest current                           # print this system's manifest: the last one applied
 manifest history [--versions]              # applied manifests, or package-version snapshots
 manifest rollback [<ref> | N] [--dry-run]  # re-apply an earlier manifest
 manifest restore-versions [<ref>]          # put back the package versions from a snapshot

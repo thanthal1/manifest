@@ -16,12 +16,28 @@ const PACMAN_CONF: &str = "/etc/pacman.conf";
 // installed libalpm, so it is always ABI-correct on a freshly upgraded system.
 const PARU_AUR: &str = "https://aur.archlinux.org/paru.git";
 
+/// The repositories a manifest adds to Arch's own, by pacman.conf section.
+pub fn extra_repos(manifest: &Manifest, kernel: &Kernel) -> Vec<&'static str> {
+    let mut repos = Vec::new();
+    if manifest.repos.multilib {
+        repos.push("multilib");
+    }
+    if needs_cachyos(manifest, kernel) {
+        repos.push("cachyos");
+    }
+    repos
+}
+
+fn needs_cachyos(manifest: &Manifest, kernel: &Kernel) -> bool {
+    manifest.repos.cachyos || kernel.needs_cachyos_repo
+}
+
 /// Step 3 — enable multilib / CachyOS repos as declared, then refresh the
 /// package databases so later steps can see them. CachyOS is also implied by
 /// `kernel: "cachy"`, since linux-cachyos lives in that repo.
 pub fn enable_repos(manifest: &Manifest, kernel: &Kernel, ctx: &Ctx) -> Result<()> {
     let repos = &manifest.repos;
-    let needs_cachy = repos.cachyos || kernel.needs_cachyos_repo;
+    let needs_cachy = needs_cachyos(manifest, kernel);
 
     if repos.multilib {
         if ctx.check("grep", &["-q", r"^\[multilib\]", PACMAN_CONF]) {
@@ -376,7 +392,7 @@ pub fn install_packages(
 ///
 /// git is the engine's own need: the applied-manifest history and the package
 /// snapshots are git repositories, so without it there is no rollback.
-fn wanted_packages(manifest: &Manifest, kernel: &Kernel, extra: &[String]) -> Vec<String> {
+pub fn wanted_packages(manifest: &Manifest, kernel: &Kernel, extra: &[String]) -> Vec<String> {
     let mut pkgs: Vec<String> = vec![kernel.package.to_string()];
     let mut needed = vec!["git".to_string()];
     if manifest.system.zram == Some(true) {

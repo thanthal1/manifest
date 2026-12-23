@@ -7,6 +7,11 @@
 //! reverts the system: [`rollback`] loads a previous manifest and re-applies it
 //! with [`install::sync`], so undoing a bad edit is one command.
 //!
+//! The newest entry is *the* manifest of this system, and the only copy the
+//! engine keeps or reads: `diff`, `rollback`, `manifest bedrock` and `manifest
+//! strata` all start from it, and `manifest current` prints it. What
+//! [`crate::export`] writes is a view of the machine, not a second one.
+//!
 //! Secrets are scrubbed before committing (user passwords blanked — rollback
 //! doesn't reset existing accounts anyway), and the repo lives in a root-only
 //! `0700` directory. Manifests can still carry sensitive values elsewhere (a
@@ -42,8 +47,12 @@ pub fn record(manifest_json: &str, name: &str, ctx: &Ctx) {
 /// Used by `diff` to show what a re-apply would change. Returns `None` when
 /// there's no history yet (fresh system) or it can't be read/parsed.
 pub fn current() -> Option<Manifest> {
-    let json = capture_git(&["show", &format!("HEAD:{FILE}")]).ok()?;
-    Manifest::from_str(&json).ok()
+    Manifest::from_str(&current_json()?).ok()
+}
+
+/// [`current`] as the JSON that was recorded.
+pub fn current_json() -> Option<String> {
+    capture_git(&["show", &format!("HEAD:{FILE}")]).ok()
 }
 
 /// Print the applied-manifest history, newest first.

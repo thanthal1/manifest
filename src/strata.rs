@@ -80,6 +80,17 @@ fn backend_for(distro: &str) -> Option<Backend> {
     }
 }
 
+fn backend_or_err(s: &Stratum) -> Result<Backend> {
+    match backend_for(&s.distro) {
+        Some(b) => Ok(b),
+        None => bail!(
+            "stratum '{}': unknown distro '{}' (expected debian/ubuntu/fedora/alpine)",
+            s.name,
+            s.distro
+        ),
+    }
+}
+
 /// The Arch package + installed keyring path that lets debootstrap *verify* a
 /// distro's package signatures. Both are in Arch's official repos. Returns
 /// `(package, keyring_path)`.
@@ -136,15 +147,16 @@ pub fn apply(strata: &[Stratum], ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
+/// Whether every stratum is of a distro there's a way to set up.
+pub fn check(strata: &[Stratum]) -> Result<()> {
+    for s in strata {
+        backend_or_err(s)?;
+    }
+    Ok(())
+}
+
 fn apply_one(s: &Stratum, bare_winners: &std::collections::HashSet<(String, String)>, ctx: &Ctx) -> Result<()> {
-    let backend = match backend_for(&s.distro) {
-        Some(b) => b,
-        None => bail!(
-            "stratum '{}': unknown distro '{}' (expected debian/ubuntu/fedora/alpine)",
-            s.name,
-            s.distro
-        ),
-    };
+    let backend = backend_or_err(s)?;
 
     let root = stratum_root(&s.name);
     println!("  · stratum '{}' ({}) → {root}", s.name, s.distro);

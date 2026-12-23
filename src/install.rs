@@ -85,7 +85,44 @@ pub fn reconfigure(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     apply(manifest, ctx, Mode::Reconfigure)
 }
 
+/// Everything about a manifest that can be found wrong without changing the
+/// system: an unknown desktop, kernel or distro, or a value its config file
+/// can't hold. Every apply starts with this, and an installer calls it before
+/// it erases a disk.
+pub fn check(manifest: &Manifest) -> Result<()> {
+    kernel::resolve(manifest.system.kernel.as_deref())?;
+    desktop::resolve(manifest)?;
+    system::check(&manifest.system)?;
+    users::check(&manifest.users)?;
+    strata::check(&manifest.strata)?;
+    bedrock::check(&manifest.bedrock)?;
+    if let Some(b) = &manifest.branding {
+        branding::check(b)?;
+    }
+    Ok(())
+}
+
+/// What an install asks pacman and the AUR for, dependencies not included, and
+/// the repositories it adds to Arch's. For something that wants to fetch or
+/// check them ahead of time.
+pub fn packages(manifest: &Manifest) -> Result<(Vec<String>, Vec<&'static str>)> {
+    let kernel = kernel::resolve(manifest.system.kernel.as_deref())?;
+    let desktop = desktop::resolve(manifest)?;
+    let wanted = pacman::wanted_packages(manifest, kernel, &desktop_packages(desktop.as_ref()));
+    Ok((wanted, pacman::extra_repos(manifest, kernel)))
+}
+
+/// The desktop recipe's own packages, plus any AUR ones it declares (e.g.
+/// Wayfire's wf-shell): `install_packages` routes each to pacman or paru by
+/// repo membership, so the AUR ones land correctly.
+fn desktop_packages(desktop: Option<&desktop::Resolved>) -> Vec<String> {
+    desktop
+        .map(|d| d.packages.iter().cloned().chain(d.aur.iter().map(|s| s.to_string())).collect())
+        .unwrap_or_default()
+}
+
 fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
+    check(manifest)?;
     let m = &manifest.meta;
     let full = mode.full();
     let verb = match mode {
@@ -124,17 +161,7 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         if kernel.key != crate::kernel::DEFAULT_KEY {
             println!("  · note: non-default kernel — ensure the bootloader has an entry for it");
         }
-        // The desktop recipe's own packages, plus any AUR ones it declares (e.g.
-        // Wayfire's wf-shell) — install_packages routes each to pacman or paru by
-        // repo membership, so the AUR ones land correctly.
-        let desktop_pkgs = desktop
-            .as_ref()
-            .map(|d| {
-                let mut v = d.packages.clone();
-                v.extend(d.aur.iter().map(|s| s.to_string()));
-                v
-            })
-            .unwrap_or_default();
+        let desktop_pkgs = desktop_packages(desktop.as_ref());
         if let Some(d) = &desktop {
             println!("  · desktop: {} (+{} packages)", d.display_name, d.packages.len());
         }
@@ -369,4 +396,27 @@ fn run_hooks(phase: &str, hooks: &[String], ctx: &Ctx) -> Result<()> {
 
 fn step(title: &str) {
     println!("\n[{title}]");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_manifest_that_cant_be_applied_is_refused_before_anything_changes() {
+        let bad = [
+            (r#""desktop":"swya""#, "unknown desktop"),
+            (r#""system":{"keyboard":"us; rm"}"#, "keyboard layout"),
+            (r#""users":[{"name":"root","locked":true}]"#, "nobody could administer"),
+            (r#""strata":[{"name":"x","distro":"gentoo"}]"#, "unknown distro"),
+            (r##""bedrock":{"init":{"timeout":"1 # 2"}}"##, "bedrock.conf can't hold"),
+            (r#""branding":{"name":"X","id":"Not An Id"}"#, "os-release ID"),
+        ];
+        for (block, why) in bad {
+            let m = Manifest::from_str(&format!(r#"{{"schema_version":"1.0.0",{block}}}"#)).unwrap();
+            let e = check(&m).unwrap_err().to_string();
+            assert!(e.contains(why), "{block}: {e}");
+        }
+        check(&Manifest::from_str(r#"{"schema_version":"1.0.0"}"#).unwrap()).unwrap();
+    }
 }
