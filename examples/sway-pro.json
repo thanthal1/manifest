@@ -78,6 +78,15 @@
   "display_manager": "greetd",
   "packages": [
     "firefox",
+    "thunar",
+    "thunar-archive-plugin",
+    "tumbler",
+    "file-roller",
+    "loupe",
+    "papers",
+    "mpv",
+    "gnome-text-editor",
+    "gnome-calculator",
     "fuzzel",
     "zsh",
     "starship",
@@ -89,14 +98,15 @@
     "fastfetch",
     "grim",
     "slurp",
-    "wl-clipboard",
     "brightnessctl",
+    "playerctl",
     "pavucontrol",
+    "adw-gtk-theme",
     "ttf-jetbrains-mono-nerd",
     "papirus-icon-theme"
   ],
   "theme": {
-    "gtk": "Adwaita-dark",
+    "gtk": "adw-gtk3-dark",
     "icons": "Papirus-Dark",
     "cursor": "Adwaita",
     "cursor_size": 24,
@@ -114,15 +124,15 @@
   "files": [
     {
       "path": "~/.config/sway/config",
-      "content": "# Managed by Manifest OS — Sway\nset $mod Mod4\nset $term foot\nset $menu fuzzel\n\noutput * bg #1e1e2e solid_color\noutput * scale {{scale}}\n\n# Autostart (waybar is launched by the bar block below - do not exec it too)\nexec mako\nexec manifest-wallpaper\nexec nm-applet --indicator\nexec swayidle -w timeout 300 'swaylock -f' timeout 600 'swaymsg \"output * dpms off\"' resume 'swaymsg \"output * dpms on\"'\n\ninput \"type:touchpad\" {\n    tap enabled\n    natural_scroll enabled\n}\n\n# Look & feel\ngaps inner 8\ngaps outer 4\ndefault_border pixel 2\nclient.focused {{accent}} {{accent}} #1e1e2e #89b4fa {{accent}}\nfont pango:JetBrainsMono Nerd Font 10\n\n# Apps\nbindsym $mod+Return exec $term\nbindsym $mod+d exec $menu\nbindsym $mod+b exec firefox\nbindsym $mod+q kill\nbindsym $mod+Shift+e exit\nbindsym $mod+f fullscreen\nbindsym $mod+space floating toggle\nbindsym $mod+l exec swaylock -f\n\n# Focus\nbindsym $mod+Left focus left\nbindsym $mod+Right focus right\nbindsym $mod+Up focus up\nbindsym $mod+Down focus down\n\n# Move\nbindsym $mod+Shift+Left move left\nbindsym $mod+Shift+Right move right\nbindsym $mod+Shift+Up move up\nbindsym $mod+Shift+Down move down\n\n# Workspaces\nbindsym $mod+1 workspace number 1\nbindsym $mod+2 workspace number 2\nbindsym $mod+3 workspace number 3\nbindsym $mod+4 workspace number 4\nbindsym $mod+Shift+1 move container to workspace number 1\nbindsym $mod+Shift+2 move container to workspace number 2\nbindsym $mod+Shift+3 move container to workspace number 3\nbindsym $mod+Shift+4 move container to workspace number 4\n\n# Screenshots + media keys\nbindsym Print exec grim -g \"$(slurp)\" ~/Pictures/screenshot-$(date +%s).png\nbindsym XF86AudioRaiseVolume exec wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+\nbindsym XF86AudioLowerVolume exec wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-\nbindsym XF86AudioMute exec wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle\nbindsym XF86MonBrightnessUp exec brightnessctl set +5%\nbindsym XF86MonBrightnessDown exec brightnessctl set 5%-\n\nbar {\n    swaybar_command waybar\n}\n"
+      "content": "# Managed by Manifest OS — Sway\nset $mod Mod4\nset $term foot\nset $menu fuzzel\n\noutput * bg #1e1e2e solid_color\noutput * scale {{scale}}\n\n# Autostart (waybar is launched by the bar block below - do not exec it too)\n# manifest-session: portals, clipboard, password prompts, USB sticks, the theme\nexec manifest-session\nexec mako\nexec nm-applet --indicator\nexec swayidle -w timeout 300 'swaylock -f' timeout 600 'swaymsg \"output * power off\"' resume 'swaymsg \"output * power on\"' before-sleep 'swaylock -f' lock 'swaylock -f'\n\ninput type:keyboard xkb_layout {{keyboard}}\n\ninput \"type:touchpad\" {\n    tap enabled\n    natural_scroll enabled\n}\n\n# Look & feel\ngaps inner 8\ngaps outer 4\ndefault_border pixel 2\nclient.focused {{accent}} {{accent}} #1e1e2e #89b4fa {{accent}}\nfont pango:JetBrainsMono Nerd Font 10\n\n# Apps\nbindsym $mod+Return exec $term\nbindsym $mod+d exec $menu\nbindsym $mod+b exec firefox\nbindsym $mod+e exec thunar\nbindsym $mod+q kill\nbindsym $mod+Shift+c reload\nbindsym $mod+Shift+e exec ~/.local/bin/powermenu\nbindsym $mod+v exec ~/.local/bin/clipboard-history\nbindsym $mod+f fullscreen\nbindsym $mod+space floating toggle\nbindsym $mod+w layout toggle tabbed split\n# Drag windows with the left mouse button, resize with the right\nfloating_modifier $mod normal\nbindsym $mod+l exec swaylock -f\n\n# Focus\nbindsym $mod+Left focus left\nbindsym $mod+Right focus right\nbindsym $mod+Up focus up\nbindsym $mod+Down focus down\n\n# Move\nbindsym $mod+Shift+Left move left\nbindsym $mod+Shift+Right move right\nbindsym $mod+Shift+Up move up\nbindsym $mod+Shift+Down move down\n\n# Resize\nbindsym $mod+Ctrl+Left resize shrink width 40px\nbindsym $mod+Ctrl+Right resize grow width 40px\nbindsym $mod+Ctrl+Up resize shrink height 40px\nbindsym $mod+Ctrl+Down resize grow height 40px\n\n# Workspaces\nbindsym $mod+1 workspace number 1\nbindsym $mod+2 workspace number 2\nbindsym $mod+3 workspace number 3\nbindsym $mod+4 workspace number 4\nbindsym $mod+5 workspace number 5\nbindsym $mod+6 workspace number 6\nbindsym $mod+7 workspace number 7\nbindsym $mod+8 workspace number 8\nbindsym $mod+9 workspace number 9\nbindsym $mod+0 workspace number 10\nbindsym $mod+Shift+1 move container to workspace number 1\nbindsym $mod+Shift+2 move container to workspace number 2\nbindsym $mod+Shift+3 move container to workspace number 3\nbindsym $mod+Shift+4 move container to workspace number 4\nbindsym $mod+Shift+5 move container to workspace number 5\nbindsym $mod+Shift+6 move container to workspace number 6\nbindsym $mod+Shift+7 move container to workspace number 7\nbindsym $mod+Shift+8 move container to workspace number 8\nbindsym $mod+Shift+9 move container to workspace number 9\nbindsym $mod+Shift+0 move container to workspace number 10\n\n# Screenshots: saved, and copied ready to paste\nbindsym Print exec ~/.local/bin/screenshot region\nbindsym $mod+Shift+s exec ~/.local/bin/screenshot region\nbindsym Shift+Print exec ~/.local/bin/screenshot screen\n\n# Media keys, which also work while locked\nbindsym --locked XF86AudioRaiseVolume exec wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+\nbindsym --locked XF86AudioLowerVolume exec wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-\nbindsym --locked XF86AudioMute exec wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle\nbindsym --locked XF86AudioMicMute exec wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle\nbindsym --locked XF86AudioPlay exec playerctl play-pause\nbindsym --locked XF86AudioNext exec playerctl next\nbindsym --locked XF86AudioPrev exec playerctl previous\nbindsym --locked XF86MonBrightnessUp exec brightnessctl set +5%\nbindsym --locked XF86MonBrightnessDown exec brightnessctl set 5%-\n\nbar {\n    swaybar_command waybar\n}\n"
     },
     {
       "path": "~/.config/waybar/config.jsonc",
-      "content": "// Managed by Manifest OS — waybar\n{\n  \"layer\": \"top\",\n  \"position\": \"top\",\n  \"height\": 34,\n  \"spacing\": 6,\n  \"modules-left\": [\"sway/workspaces\", \"sway/mode\"],\n  \"modules-center\": [\"clock\"],\n  \"modules-right\": [\"pulseaudio\", \"network\", \"cpu\", \"memory\", \"battery\", \"tray\"],\n\n  \"sway/workspaces\": {\n    \"format\": \"{name}\",\n    \"disable-scroll\": false\n  },\n  \"sway/mode\": { \"format\": \"<span style=\\\"italic\\\">{}</span>\" },\n  \"clock\": {\n    \"format\": \"{:%a %d %b  %H:%M}\",\n    \"tooltip-format\": \"<tt>{calendar}</tt>\"\n  },\n  \"cpu\": { \"format\": \" {usage}%\", \"interval\": 2 },\n  \"memory\": { \"format\": \" {}%\" },\n  \"battery\": {\n    \"format\": \"{icon} {capacity}%\",\n    \"format-charging\": \" {capacity}%\",\n    \"format-icons\": [\"\", \"\", \"\", \"\", \"\"],\n    \"states\": { \"warning\": 30, \"critical\": 15 }\n  },\n  \"network\": {\n    \"format-wifi\": \" {essid}\",\n    \"format-ethernet\": \" wired\",\n    \"format-disconnected\": \"⚠ offline\",\n    \"tooltip-format\": \"{ifname}: {ipaddr}\"\n  },\n  \"pulseaudio\": {\n    \"format\": \"{icon} {volume}%\",\n    \"format-muted\": \" muted\",\n    \"format-icons\": { \"default\": [\"\", \"\", \"\"] },\n    \"on-click\": \"pavucontrol\"\n  },\n  \"tray\": { \"spacing\": 8 }\n}\n"
+      "content": "// Managed by Manifest OS — waybar\n{\n  \"layer\": \"top\",\n  \"position\": \"top\",\n  \"height\": 34,\n  \"spacing\": 6,\n  \"modules-left\": [\"sway/workspaces\", \"sway/mode\"],\n  \"modules-center\": [\"clock\"],\n  \"modules-right\": [\"pulseaudio\", \"network\", \"cpu\", \"memory\", \"battery\", \"tray\", \"custom/power\"],\n\n  \"sway/workspaces\": {\n    \"format\": \"{name}\",\n    \"disable-scroll\": false\n  },\n  \"sway/mode\": { \"format\": \"<span style=\\\"italic\\\">{}</span>\" },\n  \"clock\": {\n    \"format\": \"{:%a %d %b  %H:%M}\",\n    \"tooltip-format\": \"<tt>{calendar}</tt>\"\n  },\n  \"cpu\": { \"format\": \" {usage}%\", \"interval\": 2 },\n  \"memory\": { \"format\": \" {}%\" },\n  \"battery\": {\n    \"format\": \"{icon} {capacity}%\",\n    \"format-charging\": \" {capacity}%\",\n    \"format-icons\": [\"\", \"\", \"\", \"\", \"\"],\n    \"states\": { \"warning\": 30, \"critical\": 15 }\n  },\n  \"network\": {\n    \"format-wifi\": \" {essid}\",\n    \"format-ethernet\": \" wired\",\n    \"format-disconnected\": \"⚠ offline\",\n    \"tooltip-format\": \"{ifname}: {ipaddr}\"\n  },\n  \"pulseaudio\": {\n    \"format\": \"{icon} {volume}%\",\n    \"format-muted\": \" muted\",\n    \"format-icons\": { \"default\": [\"\", \"\", \"\"] },\n    \"on-click\": \"pavucontrol\"\n  },\n  \"tray\": { \"spacing\": 8 },\n  \"custom/power\": { \"format\": \"󰐥\", \"on-click\": \"~/.local/bin/powermenu\", \"tooltip\": false }\n}\n"
     },
     {
       "path": "~/.config/waybar/style.css",
-      "content": "/* Managed by Manifest OS — waybar (Catppuccin Mocha) */\n* {\n  font-family: \"JetBrainsMono Nerd Font\", monospace;\n  font-size: 13px;\n  border: none;\n  border-radius: 0;\n  min-height: 0;\n}\nwindow#waybar {\n  background: rgba(30, 30, 46, 0.92);\n  color: #cdd6f4;\n}\n#workspaces button {\n  padding: 0 8px;\n  color: #6c7086;\n  background: transparent;\n}\n#workspaces button.active {\n  color: {{accent}};\n}\n#workspaces button:hover {\n  color: #cdd6f4;\n  background: rgba(203, 166, 247, 0.15);\n}\n#clock, #cpu, #memory, #battery, #network, #pulseaudio, #tray, #window {\n  padding: 0 10px;\n}\n#clock { color: #89b4fa; font-weight: bold; }\n#battery.warning { color: #f9e2af; }\n#battery.critical { color: #f38ba8; }\n#network.disconnected { color: #f38ba8; }\n"
+      "content": "/* Managed by Manifest OS — waybar (Catppuccin Mocha) */\n* {\n  font-family: \"JetBrainsMono Nerd Font\", monospace;\n  font-size: 13px;\n  border: none;\n  border-radius: 0;\n  min-height: 0;\n}\nwindow#waybar {\n  background: rgba(30, 30, 46, 0.92);\n  color: #cdd6f4;\n}\n#workspaces button {\n  padding: 0 8px;\n  color: #6c7086;\n  background: transparent;\n}\n#workspaces button.focused {\n  color: {{accent}};\n}\n#workspaces button:hover {\n  color: #cdd6f4;\n  background: rgba(203, 166, 247, 0.15);\n}\n#clock, #cpu, #memory, #battery, #network, #pulseaudio, #tray, #custom-power {\n  padding: 0 10px;\n}\n#clock { color: #89b4fa; font-weight: bold; }\n#battery.warning { color: #f9e2af; }\n#battery.critical { color: #f38ba8; }\n#network.disconnected { color: #f38ba8; }\n"
     },
     {
       "path": "~/.config/mako/config",
@@ -142,7 +152,22 @@
     },
     {
       "path": "~/.config/swaylock/config",
-      "content": "# Managed by Manifest OS — swaylock\ncolor=1e1e2e\nfont=JetBrainsMono Nerd Font\nindicator-radius=120\nindicator-thickness=10\nring-color=45475a\nring-clear-color=a6e3a1\nring-ver-color=89b4fa\nring-wrong-color=f38ba8\nkey-hl-color=cba6f7\nbs-hl-color=f38ba8\ninside-color=1e1e2ecc\ninside-clear-color=a6e3a1\ninside-ver-color=89b4fa\ninside-wrong-color=f38ba8\ntext-color=cdd6f4\ntext-clear-color=1e1e2e\ntext-ver-color=1e1e2e\ntext-wrong-color=1e1e2e\nline-uses-inside\nshow-failed-attempts\nignore-empty-password\nimage=/usr/share/backgrounds/manifest/current\nscaling=fill\n"
+      "content": "# Managed by Manifest OS — swaylock\ncolor=1e1e2e\nfont=JetBrainsMono Nerd Font\nindicator-radius=120\nindicator-thickness=10\nindicator-idle-visible\nring-color=45475a\nring-clear-color=a6e3a1\nring-ver-color=89b4fa\nring-wrong-color=f38ba8\nkey-hl-color=cba6f7\nbs-hl-color=f38ba8\ninside-color=1e1e2ecc\ninside-clear-color=a6e3a1\ninside-ver-color=89b4fa\ninside-wrong-color=f38ba8\ntext-color=cdd6f4\ntext-clear-color=1e1e2e\ntext-ver-color=1e1e2e\ntext-wrong-color=1e1e2e\nline-uses-inside\nshow-failed-attempts\nignore-empty-password\nimage=/usr/share/backgrounds/manifest/current\nscaling=fill\n"
+    },
+    {
+      "path": "~/.local/bin/screenshot",
+      "content": "#!/bin/sh\n# Save a screenshot in Pictures/Screenshots and copy it, ready to paste.\n#   screenshot region   pick an area      screenshot screen   everything\ndir=\"$(xdg-user-dir PICTURES)/Screenshots\"\nmkdir -p \"$dir\"\nfile=\"$dir/$(date +%Y-%m-%d_%H-%M-%S).png\"\nif [ \"$1\" = region ]; then\n    area=$(slurp) || exit 0\n    grim -g \"$area\" \"$file\"\nelse\n    grim \"$file\"\nfi || exit 1\nwl-copy --type image/png < \"$file\"\nnotify-send -i \"$file\" \"Screenshot copied\" \"Saved in Pictures/Screenshots\"\n",
+      "mode": "755"
+    },
+    {
+      "path": "~/.local/bin/clipboard-history",
+      "content": "#!/bin/sh\n# Pick something copied earlier and copy it again.\nitem=$(cliphist list | fuzzel --dmenu --prompt 'Copy: ') || exit 0\nprintf '%s' \"$item\" | cliphist decode | wl-copy\n",
+      "mode": "755"
+    },
+    {
+      "path": "~/.local/bin/powermenu",
+      "content": "#!/bin/sh\ncase \"$(printf '%s\\n' Lock 'Log out' Suspend Restart 'Shut down' | fuzzel --dmenu --lines 5 --prompt 'Power: ')\" in\n  Lock)        swaylock -f ;;\n  'Log out')   swaymsg exit ;;\n  Suspend)     systemctl suspend ;;\n  Restart)     systemctl reboot ;;\n  'Shut down') systemctl poweroff ;;\nesac\n",
+      "mode": "755"
     }
   ],
   "conditional": [
@@ -151,7 +176,7 @@
         "gpu": "nvidia"
       },
       "packages": [
-        "nvidia-dkms",
+        "nvidia-open-dkms",
         "nvidia-utils",
         "egl-wayland"
       ],
@@ -168,5 +193,15 @@
       "fingers": 3,
       "action": "workspace"
     }
-  ]
+  ],
+  "defaults": {
+    "browser": "firefox.desktop",
+    "files": "thunar.desktop",
+    "images": "org.gnome.Loupe.desktop",
+    "video": "mpv.desktop",
+    "audio": "mpv.desktop",
+    "pdf": "org.gnome.Papers.desktop",
+    "text": "org.gnome.TextEditor.desktop",
+    "archives": "org.gnome.FileRoller.desktop"
+  }
 }

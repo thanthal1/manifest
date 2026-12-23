@@ -199,6 +199,8 @@ fn resolve(raw: &str, provided: HashMap<String, serde_json::Value>, interactive:
     if let Some(user) = main_user(raw, &answers) {
         answers.add_base_facts([(USER.to_string(), user)]);
     }
+    let layout = keyboard(raw, &answers).or_else(crate::export::xkb_layout).unwrap_or_else(|| "us".into());
+    answers.add_base_facts([(KEYBOARD.to_string(), layout)]);
     Ok(answers)
 }
 
@@ -206,15 +208,33 @@ fn resolve(raw: &str, provided: HashMap<String, serde_json::Value>, interactive:
 /// that the person installing it will change.
 pub const USER: &str = "user";
 
+/// The token for the desktop's keyboard layout, `system.keyboard`, for a window
+/// manager whose config must name one (Hyprland, niri).
+pub const KEYBOARD: &str = "keyboard";
+
+/// The layout the manifest sets, which may itself be an answer, or else the
+/// answer to the question every install asks. With neither, the token is the
+/// layout this machine already has.
+fn keyboard(raw: &str, answers: &Answers) -> Option<String> {
+    let doc: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let set = doc.get("system").and_then(|s| s.get("keyboard")).and_then(|k| k.as_str());
+    let layout = match set {
+        Some(layout) => fill(layout, answers),
+        None => answers.values.get("system.keyboard")?.clone(),
+    };
+    Some(layout).filter(|k| !k.is_empty() && !k.contains("{{"))
+}
+
+/// `text` with every answer so far in place of its `{{id}}`.
+fn fill(text: &str, answers: &Answers) -> String {
+    answers.values.iter().fold(text.to_string(), |t, (id, val)| t.replace(&format!("{{{{{id}}}}}"), val))
+}
+
 /// The first of the manifest's `users`, whose name may itself be an answer.
 fn main_user(raw: &str, answers: &Answers) -> Option<String> {
     let doc: serde_json::Value = serde_json::from_str(raw).ok()?;
     let name = doc.get("users")?.get(0)?.get("name")?.as_str()?;
-    let mut name = name.to_string();
-    for (id, val) in &answers.values {
-        name = name.replace(&format!("{{{{{id}}}}}"), val);
-    }
-    Some(name).filter(|n| !n.is_empty() && !n.contains("{{"))
+    Some(fill(name, answers)).filter(|n| !n.is_empty() && !n.contains("{{"))
 }
 
 /// A manifest's survey questions, in order, without resolving or asking
@@ -894,5 +914,21 @@ mod tests {
         assert_eq!(out["system"]["hostname"], "box");
         assert_eq!(out["system"]["timezone"], "UTC");
         assert!(render(raw, &serde_json::Map::new()).unwrap_err().to_string().contains("required"));
+    }
+
+    #[test]
+    fn the_keyboard_token_is_the_systems_layout() {
+        let token = |raw: &str, answers: serde_json::Value| {
+            substitute("{{keyboard}}", &answer(raw, answers.as_object().unwrap(), false).unwrap())
+        };
+        let picked = serde_json::json!({"system.keyboard": "gb"});
+        assert_eq!(token(r#"{"system":{"keyboard":"de"}}"#, serde_json::json!({})), "de");
+        // Picked in the installer, where the manifest leaves it open...
+        assert_eq!(token("{}", picked.clone()), "gb");
+        // ...and not where it doesn't.
+        assert_eq!(token(r#"{"system":{"keyboard":"de"}}"#, picked), "de");
+        assert_eq!(token(r#"{"system":{"keyboard":"{{kb}}"},"variables":{"kb":"fr"}}"#, serde_json::json!({})), "fr");
+        // Nobody said: whatever this machine has, never an empty layout.
+        assert!(!token("{}", serde_json::json!({})).is_empty());
     }
 }

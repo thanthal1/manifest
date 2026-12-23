@@ -903,7 +903,7 @@ fn kiosk_launch_fn() -> String {
          # against window creation: the session is a single client, and there
          # is nothing to float.
          if [ -n "${{HYPRLAND_INSTANCE_SIGNATURE:-}}" ] && command -v hyprctl >/dev/null 2>&1; then
-             hyprctl dispatch focuswindow 'class:^([Xx]?[Ff]ree[Rr][Dd][Pp].*)$' >/dev/null 2>&1
+             hyprctl dispatch 'hl.dsp.focus({{ window = "class:^([Xx]?[Ff]ree[Rr][Dd][Pp].*)$" }})' >/dev/null 2>&1
          elif [ -n "${{SWAYSOCK:-}}" ] && command -v swaymsg >/dev/null 2>&1; then
              swaymsg '[class="(?i)^x?freerdp.*$"] focus' >/dev/null 2>&1
          elif [ -n "${{NIRI_SOCKET:-}}" ] && command -v niri >/dev/null 2>&1; then

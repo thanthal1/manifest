@@ -193,7 +193,8 @@ otherwise be `post_install` commands have first-class blocks the CLI executes:
   "apps": ["com.visualstudio.code"]
 },
 "defaults": {
-  "browser": "firefox.desktop"
+  "browser": "firefox.desktop",
+  "images": "org.gnome.Loupe.desktop"
 }
 ```
 
@@ -214,8 +215,10 @@ otherwise be `post_install` commands have first-class blocks the CLI executes:
 - **`flatpak`** — installs Flatpak if needed, adds `remotes` such as Flathub,
   and installs or updates the declared `apps`.
 - **`defaults`** — writes the primary user's `mimeapps.list` without needing a
-  desktop session: `browser` covers every web MIME type, and `mime` maps any
-  other type to a desktop file (`"application/pdf": "org.gnome.Papers.desktop"`).
+  desktop session. `browser`, `files` (folders), `images`, `video`, `audio`,
+  `pdf`, `text` and `archives` each cover their usual MIME types, and `mime`
+  maps any other type to a desktop file
+  (`"application/epub+zip": "org.gnome.Papers.desktop"`).
 
 ### The main user
 
@@ -229,6 +232,12 @@ usually pick their own. Use `~/…` for their home in `files` and `snippets`, an
 ```
 
 With no `users`, both mean whoever runs the manifest.
+
+`{{keyboard}}` is likewise the layout in `system.keyboard`, or the one picked at
+install, or else the one the machine already has. Hyprland and
+niri take theirs only from their own config, so put it there
+(`kb_layout = "{{keyboard}}"`), or a keyboard chosen at install time won't reach
+the desktop.
 
 ### Snippets: a piece of a file
 
@@ -288,7 +297,8 @@ afterwards.
   `fill` (default), `fit`, `stretch`, `center` or `tile`.
   - The image is saved under `/usr/share/backgrounds/manifest`, and a small
     `manifest-wallpaper` script applies it at first login on any desktop.
-  - Window managers get the daemon they need (swaybg or feh).
+  - Window managers get the daemon they need (swaybg or feh), started by
+    [`manifest-session`](#window-managers-manifest-session).
 - **`keybindings`** are `+`-joined modifiers (SUPER/CTRL/ALT/SHIFT; WIN and
   META mean SUPER) and a key (a letter, `Enter`, `F5`, `XF86AudioRaiseVolume`…).
   - Give each one either a `command`, used as-is everywhere, or an `action`:
@@ -311,7 +321,7 @@ being a fixed snapshot:
 "survey":  [ { "id": "laptop", "type": "bool", "label": "Is this a laptop?" } ],
 "detect":  { "gpu": "auto", "is_vm": "auto" },
 "conditional": [
-  { "when": { "gpu": "nvidia" }, "packages": ["nvidia-dkms"] },
+  { "when": { "gpu": "nvidia" }, "packages": ["nvidia-open-dkms"] },
   { "when": { "laptop": true },  "packages": ["tlp", "brightnessctl"] }
 ],
 "files": [
@@ -678,7 +688,7 @@ shows that, rather than the file the person picked.
 Every install gets a kernel — without one the system won't boot. Omit
 `system.kernel` and you get stock Arch **`linux`** (the bootstrap default);
 set it to switch. The matching `*-headers` come along whenever the system
-builds modules with DKMS (`nvidia-dkms`, or any package that pulls in `dkms`),
+builds modules with DKMS (`nvidia-open-dkms`, or any package that pulls in `dkms`),
 so those drivers build cleanly. Otherwise they're left out: they're 70 MiB to
 download and over 300 MiB on disk. To build modules by hand, list the headers
 in `packages`.
@@ -713,6 +723,34 @@ services, and any greeter/session config that has to be written:
 - **Wayland WMs:** Hyprland, Sway, Niri, River, labwc, Wayfire
 - **X11 WMs:** i3, bspwm, awesome, Qtile, Openbox, xmonad, herbstluftwm,
   Fluxbox, IceWM
+
+### Window managers: `manifest-session`
+
+A full desktop starts many small services that a bare window manager doesn't.
+Every window manager recipe installs them, and one command starts them. Run it
+once from the window manager's config:
+
+```
+exec manifest-session                                                # Sway, i3
+spawn-at-startup "manifest-session"                                  # niri
+hl.on("hyprland.start", function() hl.exec_cmd("manifest-session") end)  -- Hyprland
+```
+
+- What you copy survives closing the window it came from, with a history in
+  `cliphist`.
+- Portals learn about the session, so file pickers, screen sharing and dark mode
+  work in browsers and sandboxed apps.
+- Administrator password prompts appear, USB sticks mount, Bluetooth devices
+  pair, and Documents, Downloads and the other folders exist.
+- The manifest's `theme` reaches GTK 4 apps, and its `wallpaper` is drawn.
+
+Nothing runs it unasked, so a setup with its own shell can go its own way. A
+shell that does only some of this says which parts to leave to it:
+`--no-passwords`, `--no-clipboard`, `--no-history`, `--no-usb`,
+`--no-bluetooth`. See [`aqua.json`](examples/aqua.json), which starts it from
+`~/.config/autostart`.
+
+Hyprland reads only `hyprland.lua` since 0.57. It ignores a `hyprland.conf`.
 
 Each recipe picks a sensible display manager (GDM/SDDM/LightDM/greetd/ly/
 cosmic-greeter) and writes its config automatically. Override it per manifest

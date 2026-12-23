@@ -27,6 +27,12 @@ use anyhow::Result;
 const DIR: &str = "/usr/share/backgrounds/manifest";
 const SCRIPT_PATH: &str = "/usr/local/bin/manifest-wallpaper";
 const AUTOSTART_PATH: &str = "/etc/xdg/autostart/manifest-wallpaper.desktop";
+/// Plasma's lock screen has a wallpaper of its own. This is the system's
+/// default for it, so what someone picks in System Settings still wins.
+const PLASMA_LOCK_PATH: &str = "/etc/xdg/kscreenlockerrc";
+const PLASMA_LOCK: &str = "# Managed by Manifest OS: the lock screen shows the desktop's wallpaper\n\
+[Greeter][Wallpaper][org.kde.image][General]\n\
+Image=file:///usr/share/backgrounds/manifest/current\n";
 
 pub fn apply(w: &Wallpaper, desktop: Option<&str>, ctx: &Ctx) -> Result<()> {
     let src = w.source();
@@ -53,6 +59,9 @@ pub fn apply(w: &Wallpaper, desktop: Option<&str>, ctx: &Ctx) -> Result<()> {
     ctx.write_root(SCRIPT_PATH, &SCRIPT.replace("__MODE__", mode))?;
     ctx.sudo("chmod", &["755", SCRIPT_PATH])?;
     ctx.write_root(AUTOSTART_PATH, AUTOSTART)?;
+    if matches!(desktop, Some("plasma") | Some("kde")) {
+        ctx.write_root(PLASMA_LOCK_PATH, PLASMA_LOCK)?;
+    }
 
     // 4) Window managers don't run XDG autostart; make sure the daemon their
     //    config will call (`manifest-wallpaper` → swaybg/feh) is present.
@@ -167,6 +176,11 @@ OnlyShowIn=GNOME;KDE;XFCE;Cinnamon;X-Cinnamon;MATE;Budgie;LXQt;LXDE;Unity;Deepin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plasmas_lock_screen_shows_the_same_picture() {
+        assert!(PLASMA_LOCK.contains(&format!("Image=file://{DIR}/current\n")));
+    }
 
     #[test]
     fn plasma_uses_the_real_cli_setter() {

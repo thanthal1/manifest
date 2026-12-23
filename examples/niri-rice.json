@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "meta": {
     "name": "Niri Scrollable Rice",
-    "description": "A self-contained niri desktop with the Noctalia shell — bar, launcher, notifications and a settings GUI, all declared here.",
+    "description": "A self-contained niri desktop with the Noctalia shell: bar, launcher, notifications, clipboard history and a settings app, all declared here.",
     "tags": [
       "niri",
       "wayland",
@@ -10,12 +10,13 @@
       "scrollable",
       "noctalia"
     ],
-    "version": "1.1.0",
+    "version": "1.2.0",
     "license": "free"
   },
   "variables": {
     "accent": "#cba6f7",
-    "opacity": "0.94"
+    "opacity": "0.94",
+    "wallpaper": "https://raw.githubusercontent.com/thanthal1/ManifestOSImages/refs/heads/main/image.jpg"
   },
   "settings": [
     {
@@ -31,6 +32,12 @@
       "description": "The focus-ring / highlight colour."
     },
     {
+      "id": "wallpaper",
+      "type": "path",
+      "label": "Wallpaper",
+      "description": "A local image path or a URL."
+    },
+    {
       "id": "opacity",
       "type": "number",
       "label": "Terminal opacity",
@@ -40,7 +47,7 @@
     }
   ],
   "system": {
-    "hostname": "niri-vm",
+    "hostname": "niri",
     "kernel": "cachy"
   },
   "boot": {
@@ -56,7 +63,8 @@
       "groups": [
         "wheel",
         "video",
-        "input"
+        "input",
+        "audio"
       ],
       "shell": "/bin/bash",
       "sudo": true
@@ -68,15 +76,24 @@
   },
   "display_manager": "greetd",
   "packages": [
-    "ttf-jetbrains-mono-nerd",
+    "noctalia",
     "firefox",
-    "noctalia-shell",
-    "brightnessctl"
+    "file-roller",
+    "loupe",
+    "papers",
+    "mpv",
+    "gnome-text-editor",
+    "gnome-calculator",
+    "brightnessctl",
+    "playerctl",
+    "adw-gtk-theme",
+    "papirus-icon-theme",
+    "ttf-jetbrains-mono-nerd"
   ],
   "files": [
     {
       "path": "~/.config/niri/config.kdl",
-      "content": "input {\n    keyboard {\n        xkb {\n            layout \"us\"\n        }\n    }\n    touchpad {\n        tap\n        natural-scroll\n    }\n}\n\n// Noctalia is the desktop shell (bar, launcher, notifications, settings UI).\n// The AUR noctalia-qs package provides the `qs` runtime.\nspawn-at-startup \"qs\" \"-c\" \"noctalia-shell\"\nspawn-at-startup \"swaybg\" \"-c\" \"#1e1e2e\"\n\nprefer-no-csd\n\nlayout {\n    gaps 16\n    center-focused-column \"never\"\n    default-column-width { proportion 0.5; }\n    focus-ring {\n        width 3\n        active-color \"{{accent}}\"\n        inactive-color \"#45475a\"\n    }\n}\n\nscreenshot-path \"~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png\"\n\nbinds {\n    // Apps\n    Mod+Return hotkey-overlay-title=\"Open a terminal\" { spawn \"foot\"; }\n    Mod+D hotkey-overlay-title=\"Run an application\" { spawn \"fuzzel\"; }\n    Mod+Q { close-window; }\n\n    // Focus (arrows or vim keys)\n    Mod+Left  { focus-column-left; }\n    Mod+Right { focus-column-right; }\n    Mod+Up    { focus-window-up; }\n    Mod+Down  { focus-window-down; }\n    Mod+H     { focus-column-left; }\n    Mod+L     { focus-column-right; }\n    Mod+J     { focus-window-down; }\n    Mod+K     { focus-window-up; }\n\n    // Move windows / columns\n    Mod+Shift+Left  { move-column-left; }\n    Mod+Shift+Right { move-column-right; }\n    Mod+Shift+Up    { move-window-up; }\n    Mod+Shift+Down  { move-window-down; }\n\n    // Workspaces\n    Mod+1 { focus-workspace 1; }\n    Mod+2 { focus-workspace 2; }\n    Mod+3 { focus-workspace 3; }\n    Mod+4 { focus-workspace 4; }\n    Mod+Shift+1 { move-column-to-workspace 1; }\n    Mod+Shift+2 { move-column-to-workspace 2; }\n    Mod+Shift+3 { move-column-to-workspace 3; }\n    Mod+Shift+4 { move-column-to-workspace 4; }\n\n    // Window sizing / layout\n    Mod+F { fullscreen-window; }\n    Mod+M { maximize-column; }\n    Mod+C { center-column; }\n    Mod+R { switch-preset-column-width; }\n    Mod+Minus { set-column-width \"-10%\"; }\n    Mod+Equal { set-column-width \"+10%\"; }\n    Mod+Comma { consume-window-into-column; }\n    Mod+Period { expel-window-from-column; }\n\n    // Screenshots\n    Print { screenshot; }\n    Mod+Print { screenshot-window; }\n\n    // Volume & brightness keys\n    XF86AudioRaiseVolume { spawn \"wpctl\" \"set-volume\" \"@DEFAULT_AUDIO_SINK@\" \"5%+\"; }\n    XF86AudioLowerVolume { spawn \"wpctl\" \"set-volume\" \"@DEFAULT_AUDIO_SINK@\" \"5%-\"; }\n    XF86AudioMute { spawn \"wpctl\" \"set-mute\" \"@DEFAULT_AUDIO_SINK@\" \"toggle\"; }\n    XF86MonBrightnessUp { spawn \"brightnessctl\" \"set\" \"+5%\"; }\n    XF86MonBrightnessDown { spawn \"brightnessctl\" \"set\" \"5%-\"; }\n\n    // Session\n    Mod+Shift+Slash { show-hotkey-overlay; }\n    Mod+Escape { spawn \"swaylock\" \"-f\"; }\n    Mod+Shift+E { quit; }\n}\n"
+      "content": "input {\n    keyboard {\n        xkb {\n            layout \"{{keyboard}}\"\n        }\n    }\n    touchpad {\n        tap\n        natural-scroll\n    }\n}\n\n// Portals, password prompts, USB sticks, the theme and wallpaper.\nspawn-at-startup \"manifest-session\" \"--no-clipboard\"\n// Noctalia is the desktop shell: bar, launcher, notifications, clipboard\n// history, idle lock and a settings app. Its settings: noctalia/config.toml.\nspawn-at-startup \"noctalia\"\n\nwindow-rule {\n    geometry-corner-radius 12\n    clip-to-geometry true\n}\nwindow-rule {\n    match app-id=\"dev.noctalia.Noctalia\"\n    open-floating true\n    default-column-width { fixed 1080; }\n    default-window-height { fixed 860; }\n}\ndebug {\n    // Clicking a notification may focus its window.\n    honor-xdg-activation-with-invalid-serial\n}\n\nprefer-no-csd\n\nlayout {\n    gaps 16\n    center-focused-column \"never\"\n    default-column-width { proportion 0.5; }\n    focus-ring {\n        width 3\n        active-color \"{{accent}}\"\n        inactive-color \"#45475a\"\n    }\n}\n\nscreenshot-path \"~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png\"\n\nbinds {\n    // Apps\n    Mod+Return hotkey-overlay-title=\"Open a terminal\" { spawn \"foot\"; }\n    Mod+D hotkey-overlay-title=\"Run an application\" { spawn \"noctalia\" \"msg\" \"panel-toggle\" \"launcher\"; }\n    Mod+B hotkey-overlay-title=\"Browse the web\" { spawn \"firefox\"; }\n    Mod+E hotkey-overlay-title=\"Browse files\" { spawn \"nautilus\"; }\n    Mod+V hotkey-overlay-title=\"Paste something copied earlier\" { spawn \"noctalia\" \"msg\" \"panel-toggle\" \"clipboard\"; }\n    Mod+S hotkey-overlay-title=\"Quick settings\" { spawn \"noctalia\" \"msg\" \"panel-toggle\" \"control-center\"; }\n    Mod+Q { close-window; }\n\n    // Focus (arrows or vim keys)\n    Mod+Left  { focus-column-left; }\n    Mod+Right { focus-column-right; }\n    Mod+Up    { focus-window-up; }\n    Mod+Down  { focus-window-down; }\n    Mod+H     { focus-column-left; }\n    Mod+L     { focus-column-right; }\n    Mod+J     { focus-window-down; }\n    Mod+K     { focus-window-up; }\n\n    // Move windows / columns\n    Mod+Shift+Left  { move-column-left; }\n    Mod+Shift+Right { move-column-right; }\n    Mod+Shift+Up    { move-window-up; }\n    Mod+Shift+Down  { move-window-down; }\n\n    // Workspaces\n    Mod+1 { focus-workspace 1; }\n    Mod+2 { focus-workspace 2; }\n    Mod+3 { focus-workspace 3; }\n    Mod+4 { focus-workspace 4; }\n    Mod+Shift+1 { move-column-to-workspace 1; }\n    Mod+Shift+2 { move-column-to-workspace 2; }\n    Mod+Shift+3 { move-column-to-workspace 3; }\n    Mod+Shift+4 { move-column-to-workspace 4; }\n    Mod+5 { focus-workspace 5; }\n    Mod+Shift+5 { move-column-to-workspace 5; }\n    Mod+6 { focus-workspace 6; }\n    Mod+Shift+6 { move-column-to-workspace 6; }\n    Mod+7 { focus-workspace 7; }\n    Mod+Shift+7 { move-column-to-workspace 7; }\n    Mod+8 { focus-workspace 8; }\n    Mod+Shift+8 { move-column-to-workspace 8; }\n    Mod+9 { focus-workspace 9; }\n    Mod+Shift+9 { move-column-to-workspace 9; }\n    Mod+WheelScrollDown cooldown-ms=150 { focus-workspace-down; }\n    Mod+WheelScrollUp cooldown-ms=150 { focus-workspace-up; }\n    Mod+O repeat=false { toggle-overview; }\n\n    // Window sizing / layout\n    Mod+F { fullscreen-window; }\n    Mod+Space { toggle-window-floating; }\n    Mod+M { maximize-column; }\n    Mod+C { center-column; }\n    Mod+R { switch-preset-column-width; }\n    Mod+Minus { set-column-width \"-10%\"; }\n    Mod+Equal { set-column-width \"+10%\"; }\n    Mod+Comma { consume-window-into-column; }\n    Mod+Period { expel-window-from-column; }\n\n    // Screenshots: saved, and copied ready to paste\n    Print { screenshot; }\n    Mod+Shift+S { screenshot; }\n    Shift+Print { screenshot-screen; }\n    Mod+Print { screenshot-window; }\n\n    // Media keys, which also work while locked\n    XF86AudioRaiseVolume allow-when-locked=true { spawn \"noctalia\" \"msg\" \"volume-up\"; }\n    XF86AudioLowerVolume allow-when-locked=true { spawn \"noctalia\" \"msg\" \"volume-down\"; }\n    XF86AudioMute allow-when-locked=true { spawn \"noctalia\" \"msg\" \"volume-mute\"; }\n    XF86AudioMicMute allow-when-locked=true { spawn \"noctalia\" \"msg\" \"mic-mute\"; }\n    XF86AudioPlay allow-when-locked=true { spawn \"playerctl\" \"play-pause\"; }\n    XF86AudioNext allow-when-locked=true { spawn \"playerctl\" \"next\"; }\n    XF86AudioPrev allow-when-locked=true { spawn \"playerctl\" \"previous\"; }\n    XF86MonBrightnessUp allow-when-locked=true { spawn \"noctalia\" \"msg\" \"brightness-up\"; }\n    XF86MonBrightnessDown allow-when-locked=true { spawn \"noctalia\" \"msg\" \"brightness-down\"; }\n\n    // Session\n    Mod+Shift+Slash { show-hotkey-overlay; }\n    Mod+Escape hotkey-overlay-title=\"Lock the screen\" { spawn \"noctalia\" \"msg\" \"session\" \"lock\"; }\n    Mod+Shift+E hotkey-overlay-title=\"Log out, restart or shut down\" { spawn \"noctalia\" \"msg\" \"panel-toggle\" \"session\"; }\n}\n"
     },
     {
       "path": "~/.config/foot/foot.ini",
@@ -84,7 +101,34 @@
     },
     {
       "path": "~/.config/swaylock/config",
-      "content": "# Managed by Manifest OS — swaylock\ncolor=1e1e2e\nfont=JetBrainsMono Nerd Font\nindicator-radius=120\nindicator-thickness=10\nring-color=45475a\nring-clear-color=a6e3a1\nring-ver-color=89b4fa\nring-wrong-color=f38ba8\nkey-hl-color=cba6f7\nbs-hl-color=f38ba8\ninside-color=1e1e2ecc\ninside-clear-color=a6e3a1\ninside-ver-color=89b4fa\ninside-wrong-color=f38ba8\ntext-color=cdd6f4\ntext-clear-color=1e1e2e\ntext-ver-color=1e1e2e\ntext-wrong-color=1e1e2e\nline-uses-inside\nshow-failed-attempts\nignore-empty-password\nimage=/usr/share/backgrounds/manifest/current\nscaling=fill\n"
+      "content": "# Managed by Manifest OS — swaylock\ncolor=1e1e2e\nfont=JetBrainsMono Nerd Font\nindicator-radius=120\nindicator-thickness=10\nindicator-idle-visible\nring-color=45475a\nring-clear-color=a6e3a1\nring-ver-color=89b4fa\nring-wrong-color=f38ba8\nkey-hl-color=cba6f7\nbs-hl-color=f38ba8\ninside-color=1e1e2ecc\ninside-clear-color=a6e3a1\ninside-ver-color=89b4fa\ninside-wrong-color=f38ba8\ntext-color=cdd6f4\ntext-clear-color=1e1e2e\ntext-ver-color=1e1e2e\ntext-wrong-color=1e1e2e\nline-uses-inside\nshow-failed-attempts\nignore-empty-password\nimage=/usr/share/backgrounds/manifest/current\nscaling=fill\n"
+    },
+    {
+      "path": "~/.config/noctalia/config.toml",
+      "content": "# Managed by Manifest OS. Changes made in Noctalia's settings are kept separately.\n[theme]\nmode = \"dark\"\nsource = \"builtin\"\nbuiltin = \"Catppuccin\"\n\n# The manifest's own `wallpaper` draws it.\n[wallpaper]\nenabled = false\n\n[idle.behavior.lock]\ntimeout = 300\naction = \"lock\"\nenabled = true\n\n[idle.behavior.screen-off]\ntimeout = 600\naction = \"screen_off\"\nenabled = true\n"
     }
-  ]
+  ],
+  "theme": {
+    "gtk": "adw-gtk3-dark",
+    "icons": "Papirus-Dark",
+    "cursor": "Adwaita",
+    "cursor_size": 24,
+    "font": "Noto Sans 11",
+    "monospace_font": "JetBrainsMono Nerd Font 11",
+    "dark": true
+  },
+  "wallpaper": {
+    "source": "{{wallpaper}}",
+    "mode": "fill"
+  },
+  "defaults": {
+    "browser": "firefox.desktop",
+    "files": "org.gnome.Nautilus.desktop",
+    "images": "org.gnome.Loupe.desktop",
+    "video": "mpv.desktop",
+    "audio": "mpv.desktop",
+    "pdf": "org.gnome.Papers.desktop",
+    "text": "org.gnome.TextEditor.desktop",
+    "archives": "org.gnome.FileRoller.desktop"
+  }
 }

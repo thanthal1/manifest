@@ -8,6 +8,56 @@ use crate::manifest::Defaults;
 use anyhow::Result;
 use std::collections::BTreeMap;
 
+impl Defaults {
+    /// Each kind of default, with the MIME types it stands for: the formats
+    /// people meet, since `mimeapps.list` has no wildcards.
+    pub fn kinds(&self) -> [(&Option<String>, &'static [&'static str]); 8] {
+        [
+            (
+                &self.browser,
+                &[
+                    "text/html",
+                    "x-scheme-handler/http",
+                    "x-scheme-handler/https",
+                    "x-scheme-handler/about",
+                    "x-scheme-handler/unknown",
+                ],
+            ),
+            (&self.files, &["inode/directory"]),
+            (
+                &self.images,
+                &[
+                    "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/heic", "image/jxl",
+                    "image/bmp", "image/tiff", "image/svg+xml",
+                ],
+            ),
+            (
+                &self.video,
+                &[
+                    "video/mp4", "video/x-matroska", "video/webm", "video/quicktime", "video/x-msvideo", "video/mpeg",
+                    "video/ogg",
+                ],
+            ),
+            (
+                &self.audio,
+                &["audio/mpeg", "audio/flac", "audio/ogg", "audio/x-wav", "audio/mp4", "audio/aac", "audio/x-opus+ogg"],
+            ),
+            (&self.pdf, &["application/pdf"]),
+            (
+                &self.text,
+                &["text/plain", "text/markdown", "text/x-log", "text/csv", "application/json", "application/x-shellscript"],
+            ),
+            (
+                &self.archives,
+                &[
+                    "application/zip", "application/x-7z-compressed", "application/vnd.rar", "application/x-tar",
+                    "application/x-compressed-tar", "application/x-xz-compressed-tar", "application/x-zstd-compressed-tar",
+                ],
+            ),
+        ]
+    }
+}
+
 pub fn apply(defaults: &Defaults, primary_user: Option<&str>, ctx: &Ctx) -> Result<()> {
     if defaults.is_empty() {
         return Ok(());
@@ -41,16 +91,9 @@ pub fn apply(defaults: &Defaults, primary_user: Option<&str>, ctx: &Ctx) -> Resu
 
 fn mimeapps_list(defaults: &Defaults) -> String {
     let mut entries = BTreeMap::new();
-    if let Some(browser) = defaults.browser.as_ref().filter(|b| !b.trim().is_empty()) {
-        for mime in [
-            "text/html",
-            "x-scheme-handler/http",
-            "x-scheme-handler/https",
-            "x-scheme-handler/about",
-            "x-scheme-handler/unknown",
-        ] {
-            entries.insert(mime.to_string(), browser.clone());
-        }
+    for (app, mimes) in defaults.kinds() {
+        let Some(app) = app.as_ref().filter(|a| !a.trim().is_empty()) else { continue };
+        entries.extend(mimes.iter().map(|m| (m.to_string(), app.clone())));
     }
     for (mime, app) in &defaults.mime {
         if !mime.trim().is_empty() && !app.trim().is_empty() {
@@ -76,10 +119,13 @@ mod tests {
     fn browser_expands_to_standard_handlers() {
         let d = Defaults {
             browser: Some("firefox.desktop".into()),
-            mime: BTreeMap::new(),
+            images: Some("org.gnome.Loupe.desktop".into()),
+            ..Default::default()
         };
         let out = mimeapps_list(&d);
         assert!(out.contains("text/html=firefox.desktop;\n"));
+        assert!(out.contains("image/webp=org.gnome.Loupe.desktop;\n"));
+        assert!(!out.contains("application/pdf"), "only what was chosen");
         assert!(out.contains("x-scheme-handler/http=firefox.desktop;\n"));
         assert!(out.contains("x-scheme-handler/https=firefox.desktop;\n"));
     }
@@ -91,6 +137,7 @@ mod tests {
         let d = Defaults {
             browser: Some("firefox.desktop".into()),
             mime,
+            ..Default::default()
         };
         let out = mimeapps_list(&d);
         assert!(out.contains("text/html=org.gnome.Epiphany.desktop;\n"));

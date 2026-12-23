@@ -76,6 +76,8 @@ const DESKTOP_BASE: &[&str] = &[
     "pipewire-alsa",
     "wireplumber",
     "networkmanager",
+    "bluez",
+    "bluez-utils",
     "noto-fonts",
     "noto-fonts-emoji",
     "ttf-dejavu",
@@ -116,7 +118,8 @@ pub fn vulkan_drivers_for(vendors: &[&str]) -> Vec<&'static str> {
 }
 
 /// System services every graphical system wants enabled.
-const DESKTOP_BASE_SERVICES: &[&str] = &["NetworkManager"];
+/// `bluetooth` starts nothing on a machine without an adapter.
+const DESKTOP_BASE_SERVICES: &[&str] = &["NetworkManager", "bluetooth"];
 
 /// The catalog keys that are **bare window managers** — a compositor/WM with
 /// no panel, launcher, notification daemon or keybindings of its own, so it
@@ -225,6 +228,7 @@ pub struct Resolved {
     pub session_exec: &'static str,
     pub services: Vec<String>,
     pub env: Vec<(&'static str, &'static str)>,
+    pub window_manager: bool,
     pub aur: Vec<&'static str>,
     /// The manifest's optional login-screen appearance settings.
     pub login: Option<crate::manifest::Login>,
@@ -292,6 +296,11 @@ pub fn resolve(manifest: &Manifest) -> Result<Option<Resolved>> {
     for &p in r.extras {
         push(p, &mut packages);
     }
+    if r.is_wm() {
+        for p in crate::session::packages(r.session) {
+            push(p, &mut packages);
+        }
+    }
     if let Some(dm) = &dm {
         push(dm.package, &mut packages);
         if dm.key == "lightdm" {
@@ -317,6 +326,7 @@ pub fn resolve(manifest: &Manifest) -> Result<Option<Resolved>> {
         session_exec: r.session_exec,
         services,
         env: r.env.to_vec(),
+        window_manager: r.is_wm(),
         aur: r.aur.to_vec(),
         login: manifest.login.clone(),
     }))
@@ -343,6 +353,9 @@ pub fn apply(d: &Resolved, ctx: &Ctx) -> Result<()> {
 
     if !d.env.is_empty() {
         write_env(&d.env, ctx)?;
+    }
+    if d.window_manager {
+        crate::session::apply(ctx)?;
     }
 
     // Software-rendering fallback for virtual / 3D-less GPUs. DESKTOP_BASE
@@ -509,6 +522,11 @@ pub fn check_greeter(d: &Resolved, ctx: &Ctx) -> Result<()> {
     ctx.write_root(GREETD_CONFIG, &greetd_config(&greetd_command(None, theme, d.session_exec)))
 }
 
+/// `-` skips a line whose module isn't installed.
+const GREETD_KEYRING: &str = "grep -q pam_gnome_keyring /etc/pam.d/greetd || printf '%s\\n' \
+    '-auth      optional     pam_gnome_keyring.so' \
+    '-session   optional     pam_gnome_keyring.so auto_start' >> /etc/pam.d/greetd";
+
 const GREETD_CONFIG: &str = "/etc/greetd/config.toml";
 
 fn greetd_config(command: &str) -> String {
@@ -547,7 +565,11 @@ fn configure_display_manager(
                 login.and_then(|l| l.tuigreet_theme.as_deref()),
                 session_exec,
             );
-            ctx.write_root(GREETD_CONFIG, &greetd_config(&command))
+            ctx.write_root(GREETD_CONFIG, &greetd_config(&command))?;
+            // Unlock saved passwords with the login password. Arch's gdm, sddm
+            // and lightdm do; its greetd doesn't, so every browser would ask
+            // for the password again.
+            ctx.shell(GREETD_KEYRING, true)
         }
         // gdm, sddm, ly: nothing to write.
         _ => Ok(()),
@@ -788,7 +810,7 @@ const CATALOG: &[Recipe] = &[
         default_dm: Some("gdm"),
         portals: &["xdg-desktop-portal-gnome", "xdg-desktop-portal-gtk"],
         polkit: Some("polkit-gnome"),
-        extras: &["foot", "fuzzel", "waybar", "mako", "swaylock", "swaybg", "network-manager-applet"],
+        extras: &["foot", "fuzzel", "waybar", "mako", "swaylock", "swayidle", "swaybg", "network-manager-applet", "nautilus"],
         services: &[],
         env: &[("XDG_CURRENT_DESKTOP", "niri")],
         session_exec: "niri-session",

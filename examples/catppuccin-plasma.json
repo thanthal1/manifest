@@ -73,14 +73,16 @@
   "display_manager": "sddm",
   "packages": [
     "firefox",
+    "gwenview",
+    "okular",
+    "haruna",
+    "kcalc",
     "kdeplasma-addons",
     "plasma-browser-integration",
     "power-profiles-daemon",
     "breeze-gtk",
     "papirus-icon-theme",
     "ttf-jetbrains-mono-nerd",
-    "noto-fonts",
-    "noto-fonts-emoji",
     "zsh",
     "starship",
     "fastfetch",
@@ -89,8 +91,7 @@
     "fzf",
     "ripgrep",
     "btop",
-    "git",
-    "wl-clipboard"
+    "git"
   ],
   "theme": {
     "gtk": "Breeze-Dark",
@@ -109,6 +110,14 @@
     "mode": "fill"
   },
   "files": [
+    {
+      "path": "~/.config/kded_device_automounterrc",
+      "content": "[General]\nAutomountEnabled=true\nAutomountOnPlugin=true\nAutomountUnknownDevices=true\n"
+    },
+    {
+      "path": "~/.config/spectaclerc",
+      "content": "[General]\nautoSaveImage=true\nclipboardGroup=PostScreenshotCopyImage\n"
+    },
     {
       "path": "~/.config/kdeglobals",
       "content": "[General]\nColorScheme=CatppuccinMocha\nName=Catppuccin Mocha\nshadeSortColumn=true\nAccentColor=203,166,247\naccentColorFromWallpaper=false\nfont=Noto Sans,10,-1,5,50,0,0,0,0,0\nfixed=JetBrainsMono Nerd Font,10,-1,5,50,0,0,0,0,0\nmenuFont=Noto Sans,10,-1,5,50,0,0,0,0,0\nsmallestReadableFont=Noto Sans,8,-1,5,50,0,0,0,0,0\ntoolBarFont=Noto Sans,10,-1,5,50,0,0,0,0,0\n\n[KDE]\nwidgetStyle=Breeze\nLookAndFeelPackage=org.kde.breezedark.desktop\ncontrast=4\nAnimationDurationFactor=0.5\nSingleClick=false\n\n[Icons]\nTheme=Papirus-Dark\n\n[WM]\nactiveBackground=30,30,46\nactiveForeground=205,214,244\ninactiveBackground=24,24,37\ninactiveForeground=166,173,200\nactiveBlend=203,166,247\ninactiveBlend=88,91,112\n\n[Colors:Window]\nBackgroundNormal=30,30,46\nBackgroundAlternate=24,24,37\nForegroundNormal=205,214,244\nForegroundInactive=166,173,200\nForegroundActive=203,166,247\nForegroundLink=137,180,250\nForegroundVisited=180,190,254\nForegroundNegative=243,139,168\nForegroundNeutral=249,226,175\nForegroundPositive=166,227,161\nDecorationFocus=203,166,247\nDecorationHover=203,166,247\n\n[Colors:View]\nBackgroundNormal=24,24,37\nBackgroundAlternate=30,30,46\nForegroundNormal=205,214,244\nForegroundInactive=166,173,200\nForegroundActive=203,166,247\nForegroundLink=137,180,250\nForegroundNegative=243,139,168\nForegroundNeutral=249,226,175\nForegroundPositive=166,227,161\nDecorationFocus=203,166,247\nDecorationHover=203,166,247\n\n[Colors:Button]\nBackgroundNormal=49,50,68\nBackgroundAlternate=69,71,90\nForegroundNormal=205,214,244\nForegroundInactive=166,173,200\nForegroundActive=203,166,247\nForegroundNegative=243,139,168\nForegroundNeutral=249,226,175\nForegroundPositive=166,227,161\nDecorationFocus=203,166,247\nDecorationHover=203,166,247\n\n[Colors:Selection]\nBackgroundNormal=203,166,247\nBackgroundAlternate=180,190,254\nForegroundNormal=30,30,46\nForegroundInactive=17,17,27\nForegroundActive=17,17,27\nForegroundLink=49,50,68\nForegroundNegative=118,58,73\nForegroundNeutral=133,111,64\nForegroundPositive=71,109,68\nDecorationFocus=203,166,247\nDecorationHover=203,166,247\n\n[Colors:Tooltip]\nBackgroundNormal=24,24,37\nBackgroundAlternate=30,30,46\nForegroundNormal=205,214,244\nForegroundActive=203,166,247\nDecorationFocus=203,166,247\nDecorationHover=203,166,247\n\n[Colors:Complementary]\nBackgroundNormal=24,24,37\nBackgroundAlternate=30,30,46\nForegroundNormal=205,214,244\nForegroundActive=203,166,247\nDecorationFocus=203,166,247\nDecorationHover=203,166,247\n\n[Colors:Header]\nBackgroundNormal=24,24,37\nBackgroundAlternate=30,30,46\nForegroundNormal=205,214,244\nForegroundActive=203,166,247\nDecorationFocus=203,166,247\nDecorationHover=203,166,247\n"
@@ -143,7 +152,7 @@
     },
     {
       "path": "~/.config/fastfetch/config.jsonc",
-      "content": "{\n  \"$schema\": \"https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json\",\n  \"logo\": { \"type\": \"file\", \"source\": \"/usr/share/manifest-os/logo.txt\", \"padding\": { \"top\": 1, \"right\": 3 } },\n  \"display\": { \"separator\": \"  \" },\n  \"modules\": [\n    { \"type\": \"title\", \"color\": { \"user\": \"magenta\", \"host\": \"blue\" } },\n    \"separator\",\n    { \"type\": \"os\", \"key\": \" OS\", \"keyColor\": \"magenta\" },\n    { \"type\": \"kernel\", \"key\": \" Kernel\", \"keyColor\": \"blue\" },\n    { \"type\": \"de\", \"key\": \" DE\", \"keyColor\": \"cyan\" },\n    { \"type\": \"wm\", \"key\": \" WM\", \"keyColor\": \"cyan\" },\n    { \"type\": \"terminal\", \"key\": \" Term\", \"keyColor\": \"green\" },\n    { \"type\": \"cpu\", \"key\": \" CPU\", \"keyColor\": \"yellow\" },\n    { \"type\": \"memory\", \"key\": \" RAM\", \"keyColor\": \"red\" },\n    \"break\",\n    { \"type\": \"colors\", \"paddingLeft\": 2, \"symbol\": \"circle\" }\n  ]\n}\n"
+      "content": "{\n  \"$schema\": \"https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json\",\n  \"logo\": { \"type\": \"file\", \"source\": \"/usr/share/manifest/logo.txt\", \"padding\": { \"top\": 1, \"right\": 3 } },\n  \"display\": { \"separator\": \"  \" },\n  \"modules\": [\n    { \"type\": \"title\", \"color\": { \"user\": \"magenta\", \"host\": \"blue\" } },\n    \"separator\",\n    { \"type\": \"os\", \"key\": \" OS\", \"keyColor\": \"magenta\" },\n    { \"type\": \"kernel\", \"key\": \" Kernel\", \"keyColor\": \"blue\" },\n    { \"type\": \"de\", \"key\": \" DE\", \"keyColor\": \"cyan\" },\n    { \"type\": \"wm\", \"key\": \" WM\", \"keyColor\": \"cyan\" },\n    { \"type\": \"terminal\", \"key\": \" Term\", \"keyColor\": \"green\" },\n    { \"type\": \"cpu\", \"key\": \" CPU\", \"keyColor\": \"yellow\" },\n    { \"type\": \"memory\", \"key\": \" RAM\", \"keyColor\": \"red\" },\n    \"break\",\n    { \"type\": \"colors\", \"paddingLeft\": 2, \"symbol\": \"circle\" }\n  ]\n}\n"
     }
   ],
   "login": {
@@ -151,5 +160,15 @@
     "panel": "#1e1e2e",
     "background": "/usr/share/backgrounds/manifest/current",
     "font": "Noto Sans"
+  },
+  "defaults": {
+    "browser": "firefox.desktop",
+    "files": "org.kde.dolphin.desktop",
+    "images": "org.kde.gwenview.desktop",
+    "video": "org.kde.haruna.desktop",
+    "audio": "org.kde.haruna.desktop",
+    "pdf": "okularApplication_pdf.desktop",
+    "text": "org.kde.kate.desktop",
+    "archives": "org.kde.ark.desktop"
   }
 }

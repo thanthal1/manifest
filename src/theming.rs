@@ -65,6 +65,8 @@ pub fn apply(theme: &Theme, desktop: Option<&str>, primary_user: Option<&str>, c
         install_source(src.url(), src.run(), ctx)?;
     }
 
+    warn_missing(theme, primary_user, ctx);
+
     // 1c) Pre-seed a KDE global theme's own defaults (window decorations,
     // colours, widget style, cursor, …) into the user's config NOW, so the
     // first Plasma session boots fully themed instead of needing the "Apply
@@ -86,6 +88,30 @@ pub fn apply(theme: &Theme, desktop: Option<&str>, primary_user: Option<&str>, c
     ctx.write_root(AUTOSTART_PATH, AUTOSTART)?;
     println!("  · theme set: GTK files now, desktop-native settings at first login");
     Ok(())
+}
+
+/// Name the parts of the theme that aren't on the system. Every toolkit falls
+/// back silently, so a theme whose package was forgotten looks like a theme
+/// that doesn't work.
+fn warn_missing(theme: &Theme, user: Option<&str>, ctx: &Ctx) {
+    // Built into the toolkits, with no folder of their own.
+    const BUILT_IN: &[&str] = &["Adwaita", "Adwaita-dark", "HighContrast", "default"];
+    if ctx.dry_run {
+        return;
+    }
+    let home = user.map_or_else(|| std::env::var("HOME").unwrap_or_default(), |u| format!("/home/{u}"));
+    let named = [("gtk", &theme.gtk, "themes"), ("icons", &theme.icons, "icons"), ("cursor", &theme.cursor, "icons")];
+    for (field, name, kind) in named {
+        let Some(name) = name.as_deref().filter(|n| !BUILT_IN.contains(n)) else { continue };
+        let places = [
+            format!("/usr/share/{kind}/{name}"),
+            format!("{home}/.local/share/{kind}/{name}"),
+            format!("{home}/.{kind}/{name}"),
+        ];
+        if !places.iter().any(|p| std::path::Path::new(p).exists()) {
+            println!("  · warning: theme.{field} is `{name}`, which isn't installed: add its package to `packages`");
+        }
+    }
 }
 
 /// Clone a `theme.sources` repo and run its installer, so a theme asset that
@@ -294,12 +320,7 @@ fn runtime_script(t: &Theme) -> String {
     // GNOME family — gsettings on org.gnome.desktop.interface.
     s.push_str("  *gnome*|*budgie*|*unity*|*ubuntu*)\n");
     push_gsettings(&mut s, t, "org.gnome.desktop.interface");
-    if let Some(dark) = t.dark {
-        let scheme = if dark { "prefer-dark" } else { "default" };
-        s.push_str(&format!(
-            "    gsettings set org.gnome.desktop.interface color-scheme '{scheme}' 2>/dev/null\n"
-        ));
-    }
+    push_color_scheme(&mut s, t);
     s.push_str("    ;;\n");
 
     // Cinnamon — its own schema, plus the desktop-shell theme name.
@@ -361,7 +382,9 @@ fn runtime_script(t: &Theme) -> String {
     }
     if t.global.is_none() {
         if let Some(true) = t.dark {
-            s.push_str("    plasma-apply-colorscheme BreezeDark 2>/dev/null\n");
+            // Not over a colour scheme the manifest's own `kdeglobals` names.
+            s.push_str("    grep -qs '^ColorScheme=' \"${XDG_CONFIG_HOME:-$HOME/.config}/kdeglobals\" ||\n");
+            s.push_str("        plasma-apply-colorscheme BreezeDark 2>/dev/null\n");
         }
     }
     // Cursor and fonts are additive — safe to set alongside a global theme
@@ -413,10 +436,22 @@ fn runtime_script(t: &Theme) -> String {
     }
     s.push_str("    ;;\n");
 
-    // Bare WMs / anything else: the GTK files + env vars already cover it.
-    // No marker either — if the user later logs into a full DE, still apply.
-    s.push_str("  *) exit 0 ;;\nesac\n\nmkdir -p \"$(dirname \"$marker\")\"\n: > \"$marker\"\n");
+    // Bare WMs / anything else: GTK 3 reads the files, but GTK 4 apps, Firefox
+    // and everything behind a portal ask gsettings, above all for dark mode.
+    // No marker: `manifest-session` runs this at each login, and if the user
+    // later logs into a full DE it still applies.
+    s.push_str("  *)\n");
+    push_gsettings(&mut s, t, "org.gnome.desktop.interface");
+    push_color_scheme(&mut s, t);
+    s.push_str("    exit 0 ;;\nesac\n\nmkdir -p \"$(dirname \"$marker\")\"\n: > \"$marker\"\n");
     s
+}
+
+fn push_color_scheme(s: &mut String, t: &Theme) {
+    if let Some(dark) = t.dark {
+        let scheme = if dark { "prefer-dark" } else { "default" };
+        s.push_str(&format!("    gsettings set org.gnome.desktop.interface color-scheme '{scheme}' 2>/dev/null\n"));
+    }
 }
 
 /// The gsettings lines shared by the GNOME and Cinnamon interface schemas
@@ -601,14 +636,17 @@ name=Example-dark
         let script = runtime_script(&t);
         assert!(script.contains("--file kdeglobals --group Icons --key Theme 'Papirus-Dark'"));
         assert!(script.contains("plasma-apply-colorscheme BreezeDark"));
+        assert!(script.contains("grep -qs '^ColorScheme='"), "a scheme in the manifest's kdeglobals wins");
         assert!(!script.contains("plasma-apply-lookandfeel"));
     }
 
     #[test]
     fn runtime_script_marks_only_after_a_de_matched() {
         let script = runtime_script(&full_theme());
-        // WMs exit before the marker is written, so a later DE login still applies.
-        assert!(script.contains("*) exit 0 ;;"));
+        // WMs exit before the marker is written, so a later DE login still
+        // applies, but not before GTK 4 apps and browsers are told it's dark.
+        let wm = script.split("  *)\n").nth(1).unwrap();
+        assert!(wm.find("color-scheme 'prefer-dark'").unwrap() < wm.find("exit 0 ;;").unwrap());
         assert!(script.trim_end().ends_with(": > \"$marker\""));
     }
 

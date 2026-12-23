@@ -693,7 +693,7 @@ fn install_the_hook(ctx: &Ctx) -> Result<()> {
 
 /// The desktop keyboard layout systemd-localed keeps, from the X11 keyboard
 /// config (`Option "XkbLayout" "gb"`).
-fn xkb_layout() -> Option<String> {
+pub(crate) fn xkb_layout() -> Option<String> {
     let text = std::fs::read_to_string("/etc/X11/xorg.conf.d/00-keyboard.conf").ok()?;
     text.lines().find_map(|l| {
         let rest = l.trim().strip_prefix("Option")?.trim().strip_prefix("\"XkbLayout\"")?;

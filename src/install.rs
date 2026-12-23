@@ -301,11 +301,6 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         keybindings::apply(&manifest.keybindings, manifest.desktop.as_deref(), primary_user, ctx)?;
     }
 
-    if !manifest.gestures.is_empty() {
-        step("Setting up touchpad gestures");
-        gestures::apply(&manifest.gestures, manifest.desktop.as_deref(), primary_user, ctx)?;
-    }
-
     if full && !manifest.dotfiles.is_empty() {
         step("Installing dotfiles");
         dotfiles::install(&manifest.dotfiles, ctx)?;
@@ -315,6 +310,11 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
     if !manifest.files.is_empty() {
         step("Writing files");
         files::apply(&files::in_home_of(primary_user, &manifest.files), ctx)?;
+    }
+
+    if !manifest.gestures.is_empty() {
+        step("Setting up touchpad gestures");
+        gestures::apply(&manifest.gestures, manifest.desktop.as_deref(), primary_user, ctx)?;
     }
 
     // Last of the file layers: snippets edit *inside* whatever dotfiles/files

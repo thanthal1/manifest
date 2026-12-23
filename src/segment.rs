@@ -20,7 +20,7 @@ use anyhow::{bail, Context, Result};
 /// compatibility matching.
 pub const KNOWN_TARGETS: &[(&str, &str, &str)] = &[
     ("Niri", ".config/niri/config.kdl", "niri"),
-    ("Hyprland", ".config/hypr/hyprland.conf", "hyprland"),
+    ("Hyprland", ".config/hypr/hyprland.lua", "hyprland"),
     ("Sway", ".config/sway/config", "sway"),
     ("i3", ".config/i3/config", "i3"),
     ("River", ".config/river/init", "river"),
@@ -145,7 +145,7 @@ mod tests {
     fn kind_and_title_from_path() {
         assert_eq!(kind_of_path("/home/x/.config/waybar/config.jsonc"), Some("waybar"));
         assert_eq!(kind_of_path("/home/x/.config/niri/config.kdl"), Some("niri"));
-        assert_eq!(kind_of_path("/home/x/.config/hypr/hyprland.conf"), Some("hyprland"));
+        assert_eq!(kind_of_path("/home/x/.config/hypr/hyprland.lua"), Some("hyprland"));
         assert_eq!(kind_of_path("/home/x/.config/unknown/thing"), None);
         assert_eq!(title_of_path("/home/x/.config/niri/config.kdl"), Some("Niri"));
     }

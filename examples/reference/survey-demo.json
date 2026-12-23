@@ -16,7 +16,7 @@
     { "if": "install_gaming == true", "packages": ["gamemode"] },
     { "if": "launcher == steam", "packages": ["steam"] },
     { "if": "launcher == lutris", "packages": ["lutris"] },
-    { "if": "gpu == nvidia", "packages": ["nvidia-dkms", "nvidia-utils"] },
+    { "if": "gpu == nvidia", "packages": ["nvidia-open-dkms", "nvidia-utils"] },
     { "if": "gpu == amd", "packages": ["mesa", "vulkan-radeon"] }
   ],
   "files": [

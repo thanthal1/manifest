@@ -87,12 +87,13 @@ fn read_existing(path: &str, ctx: &Ctx) -> String {
 // ---------------------------------------------------------------------------
 
 /// Comment open/close for a path's file type: `//` (KDL/JSON-family), `/* */`
-/// (CSS), `#` (default).
+/// (CSS), `--` (Lua), `#` (default).
 fn comment_style(path: &str) -> (&'static str, &'static str) {
     let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "kdl" | "json" | "jsonc" | "js" | "rasi" => ("//", ""),
         "css" | "scss" => ("/*", " */"),
+        "lua" => ("--", ""),
         _ => ("#", ""),
     }
 }
@@ -399,6 +400,7 @@ mod tests {
     fn comment_style_follows_file_type() {
         assert_eq!(markers("a.kdl", "i").0, "// >>> manifest:i >>>");
         assert_eq!(markers("style.css", "i").0, "/* >>> manifest:i >>> */");
+        assert_eq!(markers("hyprland.lua", "i").0, "-- >>> manifest:i >>>");
         assert_eq!(markers("hyprland.conf", "i").0, "# >>> manifest:i >>>");
     }
 

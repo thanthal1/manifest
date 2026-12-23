@@ -44,7 +44,9 @@
   ],
   "desktop": "niri",
   "display_manager": "greetd",
-  "login": { "greeter_command": "/usr/local/bin/aqua-greeter" },
+  "login": {
+    "greeter_command": "/usr/local/bin/aqua-greeter"
+  },
   "packages": [
     "niri",
     "noctalia-qs",
@@ -83,6 +85,8 @@
     "mpv",
     "firefox",
     "nautilus",
+    "loupe",
+    "gnome-text-editor",
     "dolphin",
     "strawberry",
     "papirus-icon-theme",
@@ -100,9 +104,25 @@
     ],
     "user": []
   },
+  "files": [
+    {
+      "path": "~/.config/autostart/manifest-session.desktop",
+      "content": "[Desktop Entry]\nType=Application\nName=Session services\nComment=What AQUA's shell doesn't do itself: USB sticks, and copies that outlive their window\nExec=manifest-session --no-passwords --no-history --no-bluetooth\nNoDisplay=true\n"
+    }
+  ],
+  "defaults": {
+    "browser": "firefox.desktop",
+    "files": "org.gnome.Nautilus.desktop",
+    "images": "org.gnome.Loupe.desktop",
+    "video": "mpv.desktop",
+    "audio": "mpv.desktop",
+    "pdf": "firefox.desktop",
+    "text": "org.gnome.TextEditor.desktop",
+    "archives": "org.gnome.Nautilus.desktop"
+  },
   "post_install": [
     "sudo -u {{user}} git clone --depth 1 https://github.com/thanthal1/aqua.git /home/{{user}}/.local/src/aqua || true",
-    "sudo -u {{user}} /home/{{user}}/.local/src/aqua/install.sh",
+    "sudo -u {{user}} dbus-run-session -- /home/{{user}}/.local/src/aqua/install.sh",
     "sudo /home/{{user}}/.local/src/aqua/quickshell/scripts/aqua-greeter-install.sh {{user}}"
   ],
   "repos": {

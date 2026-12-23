@@ -33,6 +33,7 @@ pub mod pkglock;
 pub mod plugins;
 pub mod scaling;
 pub mod segment;
+pub mod session;
 pub mod snippets;
 pub mod strata;
 pub mod survey;

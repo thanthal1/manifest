@@ -2,11 +2,11 @@
 //! shape as [`crate::keybindings`].
 //!
 //!   * **Workspace swipe** (swipe horizontally to change workspace) uses each
-//!     environment's NATIVE support where it exists — Hyprland's
-//!     `workspace_swipe` (a `gestures { }` block) and niri's built-in 3-finger
-//!     swipes (on by default; nothing to write). No extra packages.
+//!     environment's NATIVE support where it exists: Hyprland's `gesture`,
+//!     Sway's `bindgesture`, and niri's built-in 3-finger swipes (on by
+//!     default; nothing to write). No extra packages.
 //!   * **Everything else** — custom `command` gestures, or any gesture on an
-//!     environment without native support (Sway, i3, bspwm, …) — goes through
+//!     environment without native support (i3, bspwm, …) — goes through
 //!     the `libinput-gestures` daemon: a `~/.config/libinput-gestures.conf`, the
 //!     user added to the `input` group, and an autostart entry.
 //!
@@ -15,9 +15,9 @@
 //! `main`'s `load_manifest` — so a gesture-configured manifest reproduces its
 //! own dependencies, matching how survey/plugin packages are folded in.
 //!
-//! Config files are written through [`crate::files`]/[`crate::snippets`], so an
-//! explicit `files` entry at the same path (a hand-authored config) still wins
-//! — those run after this step.
+//! Config files are written through [`crate::files`]/[`crate::snippets`], so a
+//! config written by `files` gets the native lines added to it rather than
+//! losing them: this step runs after `files`.
 
 use crate::exec::Ctx;
 use crate::files;
@@ -27,7 +27,7 @@ use anyhow::Result;
 
 /// Whether `desktop` handles a horizontal workspace swipe natively.
 fn native_workspace(desktop: &str) -> bool {
-    matches!(desktop, "hyprland" | "niri")
+    matches!(desktop, "hyprland" | "niri" | "sway")
 }
 
 /// X11 window managers — libinput-gestures needs `xdotool` to drive a custom
@@ -43,6 +43,20 @@ fn is_x11(desktop: &str) -> bool {
 /// native-capable desktop) rather than needing the libinput-gestures daemon.
 fn is_native(g: &Gesture, desktop: &str) -> bool {
     g.command.is_none() && g.action == "workspace" && native_workspace(desktop)
+}
+
+/// The compositor's own workspace swipe, and the config it goes in.
+fn native_config(desktop: &str, fingers: u8) -> (&'static str, String) {
+    match desktop {
+        "sway" => (
+            "~/.config/sway/config",
+            format!("bindgesture swipe:{fingers}:left workspace next_on_output\nbindgesture swipe:{fingers}:right workspace prev_on_output"),
+        ),
+        _ => (
+            "~/.config/hypr/hyprland.lua",
+            format!("hl.gesture({{ fingers = {fingers}, direction = \"horizontal\", action = \"workspace\" }})"),
+        ),
+    }
 }
 
 /// Packages the gestures need beyond what's installed: the libinput-gestures
@@ -85,22 +99,11 @@ pub fn apply(
     // 1) Native workspace swipe.
     if gestures.iter().any(|g| is_native(g, desktop)) {
         match desktop {
-            "hyprland" => {
-                let fingers = gestures
-                    .iter()
-                    .find(|g| is_native(g, desktop))
-                    .map(|g| g.fingers)
-                    .unwrap_or(3);
-                let content = format!(
-                    "gestures {{\n    workspace_swipe = true\n    workspace_swipe_fingers = {fingers}\n}}"
-                );
+            "hyprland" | "sway" => {
+                let fingers = gestures.iter().find(|g| is_native(g, desktop)).map_or(3, |g| g.fingers);
+                let (path, content) = native_config(desktop, fingers);
                 snippets::apply(
-                    &[Snippet {
-                        id: "manifest-gestures".into(),
-                        path: "~/.config/hypr/hyprland.conf".into(),
-                        section: None,
-                        content,
-                    }],
+                    &[Snippet { id: "manifest-gestures".into(), path: path.into(), section: None, content }],
                     primary_user,
                     ctx,
                 )?;
@@ -180,7 +183,7 @@ fn workspace_cmds(desktop: &str) -> Option<(&'static str, &'static str)> {
     match desktop {
         "sway" => Some(("swaymsg workspace next_on_output", "swaymsg workspace prev_on_output")),
         "i3" => Some(("i3-msg workspace next", "i3-msg workspace prev")),
-        "hyprland" => Some(("hyprctl dispatch workspace e+1", "hyprctl dispatch workspace e-1")),
+        "hyprland" => Some(("hyprctl dispatch 'hl.dsp.focus({ workspace = \"e+1\" })'", "hyprctl dispatch 'hl.dsp.focus({ workspace = \"e-1\" })'")),
         "niri" => Some(("niri msg action focus-workspace-down", "niri msg action focus-workspace-up")),
         _ => None,
     }
@@ -193,3 +196,19 @@ Comment=Touchpad gestures (Manifest OS)\n\
 Exec=libinput-gestures\n\
 X-GNOME-Autostart-enabled=true\n\
 NoDisplay=true\n";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_swipes_use_each_compositors_own_syntax() {
+        assert_eq!(
+            native_config("hyprland", 3).1,
+            r#"hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" })"#
+        );
+        assert!(native_config("sway", 4).1.starts_with("bindgesture swipe:4:left workspace next"));
+        let g: Gesture = serde_json::from_str(r#"{"fingers":3,"action":"workspace"}"#).unwrap();
+        assert!(required_packages(&[g], Some("sway")).is_empty(), "no AUR daemon for sway");
+    }
+}

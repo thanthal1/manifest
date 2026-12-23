@@ -24,7 +24,7 @@
   "conditional": [
     {
       "when": { "gpu": "nvidia" },
-      "packages": ["nvidia-dkms", "nvidia-utils"],
+      "packages": ["nvidia-open-dkms", "nvidia-utils"],
       "post_install": ["nvidia-xconfig || true"]
     },
     {

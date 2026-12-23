@@ -696,16 +696,24 @@ impl Stratum {
 
 /// User-level default app choices. `browser` expands to the standard browser
 /// MIME handlers; `mime` maps arbitrary MIME types to desktop file ids.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Defaults {
     pub browser: Option<String>,
+    /// File manager: folders.
+    pub files: Option<String>,
+    pub images: Option<String>,
+    pub video: Option<String>,
+    pub audio: Option<String>,
+    pub pdf: Option<String>,
+    pub text: Option<String>,
+    pub archives: Option<String>,
     #[serde(default)]
     pub mime: std::collections::BTreeMap<String, String>,
 }
 
 impl Defaults {
     pub fn is_empty(&self) -> bool {
-        self.browser.is_none() && self.mime.is_empty()
+        self.kinds().iter().all(|(app, _)| app.is_none()) && self.mime.is_empty()
     }
 }
 

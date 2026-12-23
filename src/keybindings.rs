@@ -9,7 +9,7 @@
 //! that environment's own first-party mechanism:
 //!
 //!   * **niri** — a `binds { }` block in `~/.config/niri/config.kdl`.
-//!   * **Hyprland** — `bind = ...` lines in `~/.config/hypr/hyprland.conf`.
+//!   * **Hyprland** — `hl.bind(...)` lines in `~/.config/hypr/hyprland.lua`.
 //!   * **Sway / i3** — `bindsym ...` lines in their config file.
 //!   * **KDE Plasma** — a `~/.config/khotkeysrc` ("Custom Shortcuts").
 //!   * **LXQt** — `~/.config/lxqt/globalkeyshortcuts.conf` (its global
@@ -81,7 +81,7 @@ pub fn apply(bindings: &[Keybinding], desktop: Option<&str>, primary_user: Optio
 
     match desktop {
         "niri" => write_config(ctx, primary_user, ".config/niri/config.kdl", niri_config(&resolved)),
-        "hyprland" => write_config(ctx, primary_user, ".config/hypr/hyprland.conf", hyprland_config(&resolved)),
+        "hyprland" => write_config(ctx, primary_user, ".config/hypr/hyprland.lua", hyprland_config(&resolved)),
         "sway" => write_config(ctx, primary_user, ".config/sway/config", sway_i3_config(&resolved)),
         "i3" => write_config(ctx, primary_user, ".config/i3/config", sway_i3_config(&resolved)),
         "plasma" => write_config(ctx, primary_user, ".config/khotkeysrc", kde_khotkeysrc(&resolved)),
@@ -238,9 +238,9 @@ fn resolve(kb: &Keybinding, keys: &Keys, desktop: &str) -> Option<Resolved> {
     }
     if matches!(action, "close_window" | "fullscreen") {
         let native = match (action, desktop) {
-            ("close_window", "hyprland") => "killactive",
+            ("close_window", "hyprland") => "hl.dsp.window.close()",
             ("close_window", "sway" | "i3") => "kill",
-            ("fullscreen", "hyprland") => "fullscreen, 0",
+            ("fullscreen", "hyprland") => "hl.dsp.window.fullscreen()",
             ("fullscreen", "sway" | "i3") => "fullscreen toggle",
             _ => return None, // full DEs already bind this by default
         };
@@ -312,7 +312,8 @@ fn action_command(action: &str, desktop: &str) -> Option<String> {
             "plasma" => "spectacle",
             "xfce" => "xfce4-screenshooter",
             "mate" => "mate-screenshot",
-            "hyprland" | "sway" => "grim -g \"$(slurp)\" \"$HOME/Pictures/screenshot-$(date +%s).png\"",
+            // Saved, and copied ready to paste. Pictures may not exist yet.
+            "hyprland" | "sway" => "mkdir -p \"$HOME/Pictures\" && grim -g \"$(slurp)\" - | tee \"$HOME/Pictures/screenshot-$(date +%s).png\" | wl-copy --type image/png",
             "i3" => "scrot \"$HOME/Pictures/screenshot-%Y%m%d-%H%M%S.png\"",
             // niri uses its own native screenshot dispatcher — see `resolve`.
             _ => return None,
@@ -371,33 +372,25 @@ fn kdl_escape(s: &str) -> String {
 // Hyprland
 // ---------------------------------------------------------------------------
 
-fn hyprland_mods(k: &Keys) -> String {
-    let mut v = Vec::new();
-    if k.super_ {
-        v.push("SUPER");
-    }
-    if k.ctrl {
-        v.push("CTRL");
-    }
-    if k.alt {
-        v.push("ALT");
-    }
-    if k.shift {
-        v.push("SHIFT");
-    }
-    v.join(" ")
-}
-
+/// Hyprland reads only Lua since 0.57: a `hyprland.conf` is ignored.
 fn hyprland_config(bindings: &[Resolved]) -> String {
-    let mut out = String::from("# Managed by Manifest OS — keybindings\n");
+    let mut out = String::from("-- Managed by Manifest OS: keybindings\n");
     for r in bindings {
-        let mods = hyprland_mods(&r.keys);
-        match &r.effect {
-            Effect::Spawn(cmd) => out.push_str(&format!("bind = {mods}, {}, exec, {cmd}\n", r.keys.key)),
-            Effect::Native(action) => out.push_str(&format!("bind = {mods}, {}, {action}\n", r.keys.key)),
-        }
+        let k = &r.keys;
+        let mods = [(k.super_, "SUPER"), (k.ctrl, "CTRL"), (k.alt, "ALT"), (k.shift, "SHIFT")];
+        let mut keys: Vec<&str> = mods.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
+        keys.push(&k.key);
+        let action = match &r.effect {
+            Effect::Spawn(cmd) => format!("hl.dsp.exec_cmd({})", lua_quote(cmd)),
+            Effect::Native(action) => action.to_string(),
+        };
+        out.push_str(&format!("hl.bind({}, {action})\n", lua_quote(&keys.join(" + "))));
     }
     out
+}
+
+fn lua_quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
 }
 
 // ---------------------------------------------------------------------------
@@ -750,9 +743,11 @@ mod tests {
     #[test]
     fn hyprland_config_formats_multi_modifier_combos() {
         let bindings =
-            vec![Resolved { keys: parse_keys("SUPER+Shift+Q"), effect: Effect::Native("killactive") }];
+            vec![Resolved { keys: parse_keys("SUPER+Shift+Q"), effect: Effect::Native("hl.dsp.window.close()") }];
         let out = hyprland_config(&bindings);
-        assert!(out.contains("bind = SUPER SHIFT, Q, killactive"));
+        assert!(out.contains(r#"hl.bind("SUPER + SHIFT + Q", hl.dsp.window.close())"#));
+        let shot = Resolved { keys: parse_keys("Print"), effect: Effect::Spawn(r#"say "hi" \\"#.into()) };
+        assert!(hyprland_config(&[shot]).contains(r#"hl.bind("Print", hl.dsp.exec_cmd("say \"hi\" \\\\"))"#));
     }
 
     #[test]

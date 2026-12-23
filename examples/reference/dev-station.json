@@ -113,13 +113,13 @@
   "snippets": [
     {
       "id": "manifest-autostart",
-      "path": "/home/dev/.config/hypr/hyprland.conf",
-      "content": "# Added by Manifest OS on top of the dotfiles config\nexec-once = waybar\nexec-once = mako\nexec-once = manifest-wallpaper"
+      "path": "/home/dev/.config/hypr/hyprland.lua",
+      "content": "-- Added by Manifest OS on top of the dotfiles config\nhl.on(\"hyprland.start\", function()\n    hl.exec_cmd(\"manifest-session\")\n    hl.exec_cmd(\"waybar\")\n    hl.exec_cmd(\"mako\")\nend)"
     },
     {
       "id": "manifest-monitor",
-      "path": "/home/dev/.config/hypr/hyprland.conf",
-      "content": "monitor = , preferred, auto, 1"
+      "path": "/home/dev/.config/hypr/hyprland.lua",
+      "content": "hl.monitor({ output = \"\", mode = \"preferred\", position = \"auto\", scale = 1 })"
     }
   ],
   "wallpaper": {

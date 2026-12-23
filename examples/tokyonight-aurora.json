@@ -94,6 +94,12 @@
   "packages": [
     "firefox",
     "nautilus",
+    "file-roller",
+    "loupe",
+    "papers",
+    "mpv",
+    "gnome-text-editor",
+    "gnome-calculator",
     "zsh",
     "starship",
     "eza",
@@ -103,23 +109,20 @@
     "btop",
     "fastfetch",
     "cava",
-    "grim",
-    "slurp",
     "hyprpicker",
-    "wl-clipboard",
     "brightnessctl",
     "playerctl",
     "pavucontrol",
-    "polkit-gnome",
-    "qt5ct",
-    "ttf-jetbrains-mono-nerd",
-    "noto-fonts-emoji",
-    "papirus-icon-theme"
+    "adw-gtk-theme",
+    "inter-font",
+    "capitaine-cursors",
+    "tela-circle-icon-theme-red",
+    "ttf-jetbrains-mono-nerd"
   ],
   "theme": {
-    "gtk": "Colloid-Dark",
-    "icons": "Tela-red-dark",
-    "cursor": "Bibata-Modern-Ice",
+    "gtk": "adw-gtk3-dark",
+    "icons": "Tela-circle-red-dark",
+    "cursor": "capitaine-cursors",
     "cursor_size": 24,
     "font": "Inter 11",
     "monospace_font": "JetBrainsMono Nerd Font 11",
@@ -134,8 +137,8 @@
   },
   "files": [
     {
-      "path": "~/.config/hypr/hyprland.conf",
-      "content": "# Tokyo Night August Aurora — Manifest OS\nmonitor = , preferred, auto, {{scale}}\n\n# ------- Autostart -------\nexec-once = waybar\nexec-once = mako\nexec-once = manifest-wallpaper\nexec-once = nm-applet --indicator\nexec-once = hypridle\nexec-once = /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1\n\nenv = XCURSOR_SIZE,24\nenv = HYPRCURSOR_SIZE,24\nenv = QT_QPA_PLATFORMTHEME,qt5ct\n\ninput {\n    kb_layout = us\n    follow_mouse = 1\n    sensitivity = 0\n    touchpad {\n        natural_scroll = true\n        tap-to-click = true\n    }\n}\n\ngeneral {\n    gaps_in = 6\n    gaps_out = 16\n    border_size = 2\n    # animated late-August sunset border\n    col.active_border = rgba(ff5d5dee) rgba(ff9b54ee) rgba(ffc061ee) 45deg\n    col.inactive_border = rgba(3a2520aa)\n    layout = dwindle\n    resize_on_border = true\n    allow_tearing = false\n}\n\ndecoration {\n    rounding = 14\n    active_opacity = 0.96\n    inactive_opacity = 0.90\n    blur {\n        enabled = true\n        size = 8\n        passes = 3\n        new_optimizations = true\n        xray = true\n        ignore_opacity = true\n        noise = 0.015\n        contrast = 1.10\n        brightness = 0.98\n        vibrancy = 0.32\n        vibrancy_darkness = 0.18\n    }\n    shadow {\n        enabled = true\n        range = 24\n        render_power = 3\n        color = rgba(160b08ee)\n        color_inactive = rgba(160b0899)\n    }\n    dim_inactive = true\n    dim_strength = 0.08\n}\n\nanimations {\n    enabled = true\n    bezier = wind, 0.05, 0.9, 0.1, 1.05\n    bezier = overshot, 0.13, 0.99, 0.29, 1.10\n    bezier = smoothOut, 0.36, 0.0, 0.66, -0.56\n    bezier = liner, 1, 1, 1, 1\n    animation = windows, 1, 5, overshot, popin 60%\n    animation = windowsOut, 1, 4, smoothOut, popin 60%\n    animation = border, 1, 8, default\n    animation = borderangle, 1, 90, liner, loop\n    animation = fade, 1, 6, default\n    animation = workspaces, 1, 5, wind, slidefade 20%\n}\n\ndwindle {\n    preserve_split = true\n    smart_split = false\n    smart_resizing = true\n}\n\nmaster {\n    new_status = master\n}\n\nmisc {\n    disable_hyprland_logo = true\n    force_default_wallpaper = 0\n}\n\n\n# ------- Keybindings -------\n$mainMod = SUPER\n\nbind = $mainMod, Return, exec, kitty\nbind = $mainMod, D, exec, wofi --show drun\nbind = $mainMod, B, exec, firefox\nbind = $mainMod, E, exec, nautilus\nbind = $mainMod, Q, killactive,\nbind = $mainMod, F, fullscreen, 0\nbind = $mainMod, V, togglefloating,\nbind = $mainMod, P, pseudo,\nbind = $mainMod, L, exec, hyprlock\nbind = $mainMod, C, exec, hyprpicker -a\nbind = $mainMod SHIFT, E, exit,\n\n# focus\nbind = $mainMod, left, movefocus, l\nbind = $mainMod, right, movefocus, r\nbind = $mainMod, up, movefocus, u\nbind = $mainMod, down, movefocus, d\n\n# workspaces\nbind = $mainMod, 1, workspace, 1\nbind = $mainMod, 2, workspace, 2\nbind = $mainMod, 3, workspace, 3\nbind = $mainMod, 4, workspace, 4\nbind = $mainMod, 5, workspace, 5\nbind = $mainMod SHIFT, 1, movetoworkspace, 1\nbind = $mainMod SHIFT, 2, movetoworkspace, 2\nbind = $mainMod SHIFT, 3, movetoworkspace, 3\nbind = $mainMod SHIFT, 4, movetoworkspace, 4\nbind = $mainMod SHIFT, 5, movetoworkspace, 5\nbind = $mainMod, mouse_down, workspace, e+1\nbind = $mainMod, mouse_up, workspace, e-1\n\n# move/resize with mouse\nbindm = $mainMod, mouse:272, movewindow\nbindm = $mainMod, mouse:273, resizewindow\n\n# ------- Touchpad gestures -------\ngestures {\n    # 3-finger horizontal swipe switches workspaces (reliable\n    # workspace_swipe syntax; works across Hyprland versions).\n    workspace_swipe = true\n    workspace_swipe_fingers = 3\n    workspace_swipe_distance = 300\n    workspace_swipe_cancel_ratio = 0.35\n    workspace_swipe_create_new = true\n}\n\n# screenshots\nbind = , Print, exec, grim -g \"$(slurp)\" ~/Pictures/screenshot-$(date +%s).png\n\n# media & brightness\nbinde = , XF86AudioRaiseVolume, exec, wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+\nbinde = , XF86AudioLowerVolume, exec, wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-\nbind = , XF86AudioMute, exec, wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle\nbind = , XF86AudioPlay, exec, playerctl play-pause\nbind = , XF86AudioNext, exec, playerctl next\nbind = , XF86AudioPrev, exec, playerctl previous\nbinde = , XF86MonBrightnessUp, exec, brightnessctl set +5%\nbinde = , XF86MonBrightnessDown, exec, brightnessctl set 5%-\n"
+      "path": "~/.config/hypr/hyprland.lua",
+      "content": "-- Tokyo Night August Aurora: Manifest OS\nhl.monitor({ output = \"\", mode = \"preferred\", position = \"auto\", scale = {{scale}} })\n\n-- ------- Autostart -------\nhl.on(\"hyprland.start\", function()\n    -- portals, clipboard, password prompts, USB sticks, the theme and wallpaper\n    hl.exec_cmd(\"manifest-session\")\n    hl.exec_cmd(\"waybar\")\n    hl.exec_cmd(\"mako\")\n    hl.exec_cmd(\"nm-applet --indicator\")\n    hl.exec_cmd(\"hypridle\")\nend)\n\nhl.env(\"XCURSOR_SIZE\", \"24\")\nhl.env(\"HYPRCURSOR_SIZE\", \"24\")\nhl.env(\"QT_QPA_PLATFORMTHEME\", \"gtk3\")\n\nhl.config({\n    input = {\n        kb_layout = \"{{keyboard}}\",\n        follow_mouse = 1,\n        sensitivity = 0,\n        touchpad = { natural_scroll = true, tap_to_click = true },\n    },\n    general = {\n        gaps_in = 6,\n        gaps_out = 16,\n        border_size = 2,\n        col = {\n            -- animated late-August sunset border\n            active_border = { colors = { \"rgba(ff5d5dee)\", \"rgba(ff9b54ee)\", \"rgba(ffc061ee)\" }, angle = 45 },\n            inactive_border = \"rgba(3a2520aa)\",\n        },\n        layout = \"dwindle\",\n        resize_on_border = true,\n        allow_tearing = false,\n    },\n    decoration = {\n        rounding = 14,\n        active_opacity = 0.96,\n        inactive_opacity = 0.90,\n        blur = {\n            enabled = true,\n            size = 8,\n            passes = 3,\n            new_optimizations = true,\n            xray = true,\n            ignore_opacity = true,\n            noise = 0.015,\n            contrast = 1.10,\n            brightness = 0.98,\n            vibrancy = 0.32,\n            vibrancy_darkness = 0.18,\n        },\n        shadow = {\n            enabled = true,\n            range = 24,\n            render_power = 3,\n            color = \"rgba(160b08ee)\",\n            color_inactive = \"rgba(160b0899)\",\n        },\n        dim_inactive = true,\n        dim_strength = 0.08,\n    },\n    animations = { enabled = true },\n    dwindle = { preserve_split = true, smart_split = false, smart_resizing = true },\n    master = { new_status = \"master\" },\n    misc = { disable_hyprland_logo = true, force_default_wallpaper = 0 },\n})\n\nhl.curve(\"wind\", { type = \"bezier\", points = { { 0.05, 0.9 }, { 0.1, 1.05 } } })\nhl.curve(\"overshot\", { type = \"bezier\", points = { { 0.13, 0.99 }, { 0.29, 1.10 } } })\nhl.curve(\"smoothOut\", { type = \"bezier\", points = { { 0.36, 0.0 }, { 0.66, -0.56 } } })\nhl.curve(\"liner\", { type = \"bezier\", points = { { 1, 1 }, { 1, 1 } } })\nhl.animation({ leaf = \"windows\", enabled = true, speed = 5, bezier = \"overshot\", style = \"popin 60%\" })\nhl.animation({ leaf = \"windowsOut\", enabled = true, speed = 4, bezier = \"smoothOut\", style = \"popin 60%\" })\nhl.animation({ leaf = \"border\", enabled = true, speed = 8, bezier = \"default\" })\nhl.animation({ leaf = \"borderangle\", enabled = true, speed = 90, bezier = \"liner\", style = \"loop\" })\nhl.animation({ leaf = \"fade\", enabled = true, speed = 6, bezier = \"default\" })\nhl.animation({ leaf = \"workspaces\", enabled = true, speed = 5, bezier = \"wind\", style = \"slidefade 20%\" })\n\n-- ------- Keybindings -------\nlocal mod = \"SUPER\"\nlocal bin = os.getenv(\"HOME\") .. \"/.local/bin/\"\nlocal function run(keys, command, options)\n    hl.bind(keys, hl.dsp.exec_cmd(command), options)\nend\n\nrun(mod .. \" + Return\", \"kitty\")\nrun(mod .. \" + D\", \"wofi --show drun\")\nrun(mod .. \" + B\", \"firefox\")\nrun(mod .. \" + E\", \"nautilus\")\nrun(mod .. \" + L\", \"hyprlock\")\nrun(mod .. \" + C\", \"hyprpicker -a\")\nrun(mod .. \" + V\", bin .. \"clipboard-history\")\nrun(mod .. \" + SHIFT + E\", bin .. \"manifest-powermenu\")\nhl.bind(mod .. \" + Q\", hl.dsp.window.close())\nhl.bind(mod .. \" + F\", hl.dsp.window.fullscreen())\nhl.bind(mod .. \" + space\", hl.dsp.window.float({ action = \"toggle\" }))\nhl.bind(mod .. \" + P\", hl.dsp.window.pseudo())\n\n-- focus, move and resize with the arrow keys\nlocal step = { left = { -40, 0 }, right = { 40, 0 }, up = { 0, -40 }, down = { 0, 40 } }\nfor direction, by in pairs(step) do\n    hl.bind(mod .. \" + \" .. direction, hl.dsp.focus({ direction = direction }))\n    hl.bind(mod .. \" + SHIFT + \" .. direction, hl.dsp.window.move({ direction = direction }))\n    hl.bind(mod .. \" + CTRL + \" .. direction, hl.dsp.window.resize({ x = by[1], y = by[2], relative = true }), { repeating = true })\nend\n\n-- workspaces 1 to 10 (10 is the 0 key)\nfor i = 1, 10 do\n    local key = i % 10\n    hl.bind(mod .. \" + \" .. key, hl.dsp.focus({ workspace = i }))\n    hl.bind(mod .. \" + SHIFT + \" .. key, hl.dsp.window.move({ workspace = i }))\nend\nhl.bind(mod .. \" + mouse_down\", hl.dsp.focus({ workspace = \"e+1\" }))\nhl.bind(mod .. \" + mouse_up\", hl.dsp.focus({ workspace = \"e-1\" }))\n\n-- move and resize with the mouse; swipe three fingers to change workspace\nhl.bind(mod .. \" + mouse:272\", hl.dsp.window.drag(), { mouse = true })\nhl.bind(mod .. \" + mouse:273\", hl.dsp.window.resize(), { mouse = true })\nhl.gesture({ fingers = 3, direction = \"horizontal\", action = \"workspace\" })\n\n-- screenshots: saved, and copied ready to paste\nrun(\"Print\", bin .. \"screenshot region\")\nrun(mod .. \" + SHIFT + S\", bin .. \"screenshot region\")\nrun(\"SHIFT + Print\", bin .. \"screenshot screen\")\n\n-- media and brightness keys, which also work while locked\nlocal held = { locked = true, repeating = true }\nrun(\"XF86AudioRaiseVolume\", \"wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+\", held)\nrun(\"XF86AudioLowerVolume\", \"wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-\", held)\nrun(\"XF86MonBrightnessUp\", \"brightnessctl set +5%\", held)\nrun(\"XF86MonBrightnessDown\", \"brightnessctl set 5%-\", held)\nrun(\"XF86AudioMute\", \"wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle\", { locked = true })\nrun(\"XF86AudioMicMute\", \"wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle\", { locked = true })\nrun(\"XF86AudioPlay\", \"playerctl play-pause\", { locked = true })\nrun(\"XF86AudioNext\", \"playerctl next\", { locked = true })\nrun(\"XF86AudioPrev\", \"playerctl previous\", { locked = true })\n"
     },
     {
       "path": "~/.config/waybar/config.jsonc",
@@ -163,7 +166,7 @@
     },
     {
       "path": "~/.config/fastfetch/config.jsonc",
-      "content": "{\n  \"logo\": { \"type\": \"file\", \"source\": \"/usr/share/manifest-os/logo.txt\", \"padding\": { \"top\": 1, \"left\": 2 } },\n  \"display\": { \"separator\": \"  \" },\n  \"modules\": [\n    \"title\", \"separator\",\n    { \"type\": \"os\", \"key\": \"󰣇 os\" },\n    { \"type\": \"kernel\", \"key\": \" kernel\" },\n    { \"type\": \"wm\", \"key\": \" wm\" },\n    { \"type\": \"packages\", \"key\": \"󰏖 pkgs\" },\n    { \"type\": \"shell\", \"key\": \" shell\" },\n    { \"type\": \"terminal\", \"key\": \" term\" },\n    { \"type\": \"memory\", \"key\": \" mem\" },\n    \"break\", \"colors\"\n  ]\n}\n"
+      "content": "{\n  \"logo\": { \"type\": \"file\", \"source\": \"/usr/share/manifest/logo.txt\", \"padding\": { \"top\": 1, \"left\": 2 } },\n  \"display\": { \"separator\": \"  \" },\n  \"modules\": [\n    \"title\", \"separator\",\n    { \"type\": \"os\", \"key\": \"󰣇 os\" },\n    { \"type\": \"kernel\", \"key\": \" kernel\" },\n    { \"type\": \"wm\", \"key\": \" wm\" },\n    { \"type\": \"packages\", \"key\": \"󰏖 pkgs\" },\n    { \"type\": \"shell\", \"key\": \" shell\" },\n    { \"type\": \"terminal\", \"key\": \" term\" },\n    { \"type\": \"memory\", \"key\": \" mem\" },\n    \"break\", \"colors\"\n  ]\n}\n"
     },
     {
       "path": "~/.config/starship.toml",
@@ -179,7 +182,21 @@
     },
     {
       "path": "~/.local/bin/manifest-powermenu",
-      "content": "#!/bin/sh\n# Power menu — wofi ships with the desktop. Wired from waybar's power button.\nchoice=$(printf '%s\n' '  Lock' '󰅃  Logout' '  Suspend' '  Reboot' '  Shutdown' \\n  | wofi --dmenu --prompt Power --width 240 --height 300 --cache-file /dev/null)\ncase \"$choice\" in\n  *Lock)     hyprlock ;;\n  *Logout)   hyprctl dispatch exit ;;\n  *Suspend)  systemctl suspend ;;\n  *Reboot)   systemctl reboot ;;\n  *Shutdown) systemctl poweroff ;;\nesac\n",
+      "content": "#!/bin/sh\n# Power menu — wofi ships with the desktop. Wired from waybar's power button.\nchoice=$(printf '%s\n' '  Lock' '󰅃  Logout' '  Suspend' '  Reboot' '  Shutdown' | wofi --dmenu --prompt Power --width 240 --height 300 --cache-file /dev/null)\ncase \"$choice\" in\n  *Lock)     hyprlock ;;\n  *Logout)   hyprctl dispatch 'hl.dsp.exit()' ;;\n  *Suspend)  systemctl suspend ;;\n  *Reboot)   systemctl reboot ;;\n  *Shutdown) systemctl poweroff ;;\nesac\n",
+      "mode": "755"
+    },
+    {
+      "path": "~/.config/hypr/hypridle.conf",
+      "content": "# Lock after 5 minutes, screen off after 10, and always lock before sleeping\ngeneral {\n    lock_cmd = pidof hyprlock || hyprlock\n    before_sleep_cmd = loginctl lock-session\n    after_sleep_cmd = hyprctl dispatch 'hl.dsp.dpms({ action = \"on\" })'\n}\nlistener {\n    timeout = 300\n    on-timeout = loginctl lock-session\n}\nlistener {\n    timeout = 600\n    on-timeout = hyprctl dispatch 'hl.dsp.dpms({ action = \"off\" })'\n    on-resume = hyprctl dispatch 'hl.dsp.dpms({ action = \"on\" })'\n}\n"
+    },
+    {
+      "path": "~/.local/bin/screenshot",
+      "content": "#!/bin/sh\n# Save a screenshot in Pictures/Screenshots and copy it, ready to paste.\n#   screenshot region   pick an area      screenshot screen   everything\ndir=\"$(xdg-user-dir PICTURES)/Screenshots\"\nmkdir -p \"$dir\"\nfile=\"$dir/$(date +%Y-%m-%d_%H-%M-%S).png\"\nif [ \"$1\" = region ]; then\n    area=$(slurp) || exit 0\n    grim -g \"$area\" \"$file\"\nelse\n    grim \"$file\"\nfi || exit 1\nwl-copy --type image/png < \"$file\"\nnotify-send -i \"$file\" \"Screenshot copied\" \"Saved in Pictures/Screenshots\"\n",
+      "mode": "755"
+    },
+    {
+      "path": "~/.local/bin/clipboard-history",
+      "content": "#!/bin/sh\n# Pick something copied earlier and copy it again.\nitem=$(cliphist list | wofi --dmenu --prompt Copy --cache-file /dev/null) || exit 0\n[ -n \"$item\" ] && printf '%s' \"$item\" | cliphist decode | wl-copy\n",
       "mode": "755"
     }
   ],
@@ -189,7 +206,7 @@
         "gpu": "nvidia"
       },
       "packages": [
-        "nvidia-dkms",
+        "nvidia-open-dkms",
         "nvidia-utils",
         "egl-wayland"
       ],
@@ -206,5 +223,15 @@
     "panel": "#1b1412",
     "background": "/usr/share/backgrounds/manifest/current",
     "font": "Noto Sans"
+  },
+  "defaults": {
+    "browser": "firefox.desktop",
+    "files": "org.gnome.Nautilus.desktop",
+    "images": "org.gnome.Loupe.desktop",
+    "video": "mpv.desktop",
+    "audio": "mpv.desktop",
+    "pdf": "org.gnome.Papers.desktop",
+    "text": "org.gnome.TextEditor.desktop",
+    "archives": "org.gnome.FileRoller.desktop"
   }
 }
