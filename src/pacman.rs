@@ -116,25 +116,63 @@ pub fn sync_system(ctx: &Ctx) -> Result<()> {
     // (a busy mirror trickling bytes) — pacman's default kills it at <1 B/s.
     // Retried: a mirror blip mid-`-Syu` shouldn't sink the install.
     ctx.shell(
-        &with_retries("pacman -Syu --noconfirm --disable-download-timeout", 3),
+        &with_retries("pacman -Syu --noconfirm --disable-download-timeout", TRIES),
         true,
     )
 }
+
+/// How often a package command is tried: a poor connection drops more than once
+/// in an install of a thousand packages, and a try only fetches what's missing.
+pub const TRIES: u32 = 5;
 
 /// Wrap a package command in a bounded retry loop. A single flaky mirror — the
 /// CachyOS CDN especially, which pacman drops for a whole transaction after a
 /// few errors ("too many errors from …, skipping") — must not sink an install on
 /// a transient blip. pacman/paru resume cleanly (`--needed`), so re-running is
 /// safe. `cmd` runs under `sh -c`; keep it a single pipeline.
-fn with_retries(cmd: &str, tries: u32) -> String {
+///
+/// The commands turn pacman's own timeout off, because it gives up on a mirror
+/// after ten slow seconds. Alone, that leaves a connection that died silently
+/// waiting forever, so [`STALL_WATCH`] runs beside the command.
+pub fn with_retries(cmd: &str, tries: u32) -> String {
     format!(
-        "n=0; until {cmd}; do \
+        "{STALL_WATCH}\
+         n=0; while :; do \
+           watch_downloads & watcher=$!; \
+           {cmd}; rc=$?; \
+           kill \"$watcher\" 2>/dev/null; wait \"$watcher\" 2>/dev/null; \
+           [ \"$rc\" = 0 ] && break; \
            n=$((n+1)); \
            if [ \"$n\" -ge {tries} ]; then echo '  · still failing after {tries} attempts — giving up' >&2; exit 1; fi; \
            echo \"  · package step failed (mirror hiccup?) — retry $n/{tries} in 12s\"; sleep 12; \
          done"
     )
 }
+
+/// A shell function that interrupts pacman when a download it started hasn't
+/// grown for 90 seconds, so the retry loop starts it again. However slow a
+/// download is, it's left alone while it moves. Only unfinished files newer
+/// than this try count: installing takes as long as it takes, and an old try's
+/// leftovers aren't a stall.
+const STALL_WATCH: &str = r#"
+root=; [ "$(id -u)" = 0 ] || root='sudo -n'
+watch_downloads() {
+    mark=$(mktemp) last= still=0
+    trap 'rm -f "$mark"; exit 0' TERM
+    while kill -0 $$ 2>/dev/null; do
+        sleep 10 >/dev/null 2>&1 & wait $!
+        now=$($root find /var/cache/pacman/pkg /var/lib/pacman/sync -name '*.part' -newer "$mark" -printf '%p %s ' 2>/dev/null)
+        if [ -n "$now" ] && [ "$now" = "$last" ]; then still=$((still + 10)); else still=0; fi
+        last=$now
+        if [ "$still" -ge 90 ]; then
+            echo '  · the download has not moved for 90 seconds: starting it again'
+            $root pkill -INT -x pacman
+            still=0
+        fi
+    done
+    rm -f "$mark"
+}
+"#;
 
 /// Whether a named repo is configured in pacman.conf.
 fn repo_present(ctx: &Ctx, repo: &str) -> bool {
@@ -222,13 +260,9 @@ pub fn bootstrap_paru(ctx: &Ctx) -> Result<()> {
         "  · installing build prerequisites (base-devel, git{})",
         if rustup_present { "" } else { ", rust" }
     );
-    let mut prereqs = vec![
-        "-S", "--needed", "--noconfirm", "--disable-download-timeout", "base-devel", "git",
-    ];
-    if !rustup_present {
-        prereqs.push("rust");
-    }
-    ctx.sudo("pacman", &prereqs)?;
+    let rust = if rustup_present { "" } else { " rust" };
+    let prereqs = format!("pacman -S --needed --noconfirm --disable-download-timeout base-devel git{rust}");
+    ctx.shell(&with_retries(&prereqs, TRIES), true)?;
 
     println!("  · building paru from the AUR");
     // Parallelism sized to the machine, but CONSERVATIVELY: rustc can spike to
@@ -307,7 +341,7 @@ pub fn install_packages(
         println!("  · {} from official repos → pacman", official.len());
         let list = official.iter().map(|p| shell_quote(p)).collect::<Vec<_>>().join(" ");
         let cmd = format!("pacman -S --needed --noconfirm --disable-download-timeout {list}");
-        ctx.shell(&with_retries(&cmd, 3), true)?;
+        ctx.shell(&with_retries(&cmd, TRIES), true)?;
     }
 
     // AUR packages that are already installed are left alone: installing only
@@ -332,7 +366,7 @@ pub fn install_packages(
     let cmd = format!(
         "MAKEFLAGS=-j1 CARGO_BUILD_JOBS=1 paru -S --needed --noconfirm --disable-download-timeout {list}"
     );
-    ctx.shell(&with_retries(&cmd, 3), false)
+    ctx.shell(&with_retries(&cmd, TRIES), false)
 }
 
 /// Everything to install: the kernel, then desktop-recipe packages, then the
@@ -482,10 +516,11 @@ Include = /etc/pacman.d/mirrorlist
 
     #[test]
     fn with_retries_loops_and_bounds() {
-        let s = with_retries("pacman -S foo", 3);
-        assert!(s.contains("until pacman -S foo; do"));
-        assert!(s.contains("-ge 3"));
-        assert!(s.contains("exit 1"));
+        let run = |cmd: &str| std::process::Command::new("sh").args(["-c", &with_retries(cmd, 1)]).output().unwrap();
+        assert!(run("true").status.success());
+        let failed = run("false");
+        assert_eq!(failed.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&failed.stderr).contains("after 1 attempts"));
     }
 
     #[test]
