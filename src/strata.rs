@@ -450,7 +450,7 @@ fn bootstrap(s: &Stratum, backend: Backend, root: &str, keyring: Option<&str>, c
 /// A command line that downloads, tried again when it fails: a poor connection
 /// drops one of a few hundred packages easily, and these pick up where they
 /// were. Each try is a shell of its own, so `set -e` in it works.
-fn retried(cmd: &str) -> String {
+pub fn retried(cmd: &str) -> String {
     format!(
         "export PATH={PATH}; n=1; until sh -c {}; do [ $n -lt {TRIES} ] || exit 1; \
          echo \"  · that failed (a poor connection?): trying again, $n/{}\"; n=$((n+1)); sleep 10; done",

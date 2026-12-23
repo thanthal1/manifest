@@ -1,67 +1,103 @@
 //! `manifest update` — one command to update **everything** on the system, across
 //! every package source ManifestOS manages: the Arch host (official repos + AUR),
-//! each foreign-distro **stratum** via its own package manager, Flatpak apps, and
-//! the Waydroid Android image. A thin orchestrator, like the rest of the engine —
-//! it just drives each ecosystem's standard update tool.
+//! each foreign-distro **stratum** via its own package manager, Bedrock Linux
+//! itself, Flatpak apps, and the Waydroid Android image. A thin orchestrator,
+//! like the rest of the engine: it just drives each ecosystem's standard update
+//! tool.
 
 use crate::brl;
 use crate::exec::Ctx;
-use anyhow::Result;
+use crate::pacman::{with_retries, TRIES};
+use crate::strata;
+use anyhow::{bail, Result};
 use std::path::Path;
 
 const STRATA_ROOT: &str = "/strata";
 const LIBEXEC_DIR: &str = "/strata/.libexec";
+const BEDROCK_RELEASE: &str = "/bedrock/etc/bedrock-release";
 
+/// Update every source, each on its own: a mirror that's down for one distro
+/// doesn't keep the security fixes of the others away. The error at the end
+/// names those that failed.
 pub fn run(ctx: &Ctx) -> Result<()> {
-    update_host(ctx)?;
-    update_strata(ctx)?;
-    update_flatpak(ctx)?;
-    update_android(ctx)?;
-    println!("✓ update complete");
+    let mut failed = Vec::new();
+    let mut part = |name: &str, result: Result<()>| {
+        if result.is_err() {
+            println!("  · {name} couldn't be updated; what it said is above");
+            failed.push(name.to_string());
+        }
+    };
+    part("Arch", update_host(ctx));
+    for (name, distro) in installed() {
+        part(&name, update_stratum(&name, &distro, ctx));
+    }
+    let bedrock = std::fs::read_to_string(BEDROCK_RELEASE).ok();
+    if brl::running() {
+        println!("\n== Bedrock Linux ==");
+        // It checks the update's signature itself.
+        part("Bedrock Linux", ctx.sudo(brl::BRL, &["update"]));
+    }
+    part("Flatpak", update_flatpak(ctx));
+    part("Android", update_android(ctx));
+
+    if kernel_replaced() || std::fs::read_to_string(BEDROCK_RELEASE).ok() != bedrock {
+        println!("\n→ Restart the computer to finish the update.");
+    }
+    if !failed.is_empty() {
+        bail!("not everything could be updated: {}. The rest is; run `manifest update` again later for these.", failed.join(", "));
+    }
+    println!("\n✓ update complete");
     Ok(())
+}
+
+/// Whether the kernel that's running was updated or removed: its modules are
+/// gone then, so anything not loaded yet (a USB stick, a VPN) fails until the
+/// next start.
+fn kernel_replaced() -> bool {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .is_ok_and(|r| Path::new("/usr/lib/modules").is_dir() && !Path::new("/usr/lib/modules").join(r.trim()).exists())
 }
 
 /// The Arch host: `paru -Syu` when paru is present (covers official repos **and**
 /// the AUR in one pass), else plain `pacman -Syu`.
 fn update_host(ctx: &Ctx) -> Result<()> {
-    println!("== host (Arch) ==");
+    println!("== Arch ==");
+    // Arch's packagers' keys first. On a system that wasn't updated for months,
+    // new packages are signed by people it doesn't know yet, and all are refused.
+    ctx.shell(&with_retries("pacman -Sy --needed --noconfirm --disable-download-timeout archlinux-keyring", TRIES), true)?;
     if ctx.check("sh", &["-c", "command -v paru"]) {
         // paru runs as the user and escalates for the pacman half itself.
-        ctx.shell("paru -Syu --noconfirm", false)
+        ctx.shell(&with_retries("paru -Syu --noconfirm --disable-download-timeout", TRIES), false)
     } else {
-        ctx.shell("pacman -Syu --noconfirm", true)
+        ctx.shell(&with_retries("pacman -Syu --noconfirm --disable-download-timeout", TRIES), true)
     }
 }
 
-/// Each installed stratum, updated with **its own** package manager through the
-/// root enter-helper. Distro is read from the rootfs's `os-release`, so this needs
-/// no manifest and works for anything bootstrapped by hand too.
-fn update_strata(ctx: &Ctx) -> Result<()> {
-    let bedrock = brl::running();
-    let strata = if bedrock {
+/// Every stratum besides the host, with its distro. Read from the rootfs's
+/// `os-release`, so this needs no manifest and works for anything bootstrapped
+/// by hand too.
+fn installed() -> Vec<(String, String)> {
+    if brl::running() {
         brl::others().into_iter().map(|(name, root)| (name, read_distro_id(&root).unwrap_or_default())).collect()
     } else {
         installed_strata()
-    };
-    if strata.is_empty() {
+    }
+}
+
+/// A stratum, with **its own** package manager.
+fn update_stratum(name: &str, distro: &str, ctx: &Ctx) -> Result<()> {
+    let Some(cmd) = upgrade_cmd(distro) else {
+        println!("\n== {name} ({distro}): no known updater, skipping ==");
         return Ok(());
+    };
+    println!("\n== {name} ({distro}) ==");
+    if brl::running() {
+        return ctx.shell(&strata::retried(&brl::inside(name, cmd)), true);
     }
-    for (name, distro) in strata {
-        let Some(cmd) = upgrade_cmd(&distro) else {
-            println!("== stratum '{name}' ({distro}) — no known updater, skipping ==");
-            continue;
-        };
-        println!("== stratum '{name}' ({distro}) ==");
-        if bedrock {
-            ctx.shell(&brl::inside(&name, cmd), true)?;
-            continue;
-        }
-        // The root-mode enter-helper needs root to unshare+chroot; `root: true`
-        // prefixes sudo. The stratum's own pkg manager then runs inside it.
-        let helper = format!("{LIBEXEC_DIR}/enter-{name}");
-        ctx.shell(&format!("{helper} root sh -c {}", shq(cmd)), true)?;
-    }
-    Ok(())
+    // The root-mode enter-helper needs root to unshare+chroot; `root: true`
+    // prefixes sudo. The stratum's own pkg manager then runs inside it.
+    let helper = format!("{LIBEXEC_DIR}/enter-{name}");
+    ctx.shell(&strata::retried(&format!("{helper} root sh -c {}", shq(cmd))), true)
 }
 
 /// System Flatpak apps, if flatpak is installed.
@@ -69,7 +105,7 @@ fn update_flatpak(ctx: &Ctx) -> Result<()> {
     if !ctx.check("flatpak", &["--version"]) {
         return Ok(());
     }
-    println!("== flatpak ==");
+    println!("\n== Flatpak apps ==");
     ctx.sudo("flatpak", &["update", "--system", "-y", "--noninteractive"])
 }
 
@@ -80,7 +116,7 @@ fn update_android(ctx: &Ctx) -> Result<()> {
     if !ctx.check("sh", &["-c", "command -v waydroid && test -f /var/lib/waydroid/waydroid.cfg"]) {
         return Ok(());
     }
-    println!("== android (Waydroid image) ==");
+    println!("\n== Android (Waydroid image) ==");
     ctx.shell("waydroid upgrade 2>/dev/null || true", true)
 }
 

@@ -35,6 +35,7 @@ pub mod pacman;
 pub mod pkglock;
 pub mod placement;
 pub mod plugins;
+pub mod repos;
 pub mod scaling;
 pub mod segment;
 pub mod session;

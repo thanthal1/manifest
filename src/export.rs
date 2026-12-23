@@ -29,6 +29,7 @@ use std::process::Command;
 /// Where `--install-hook` keeps a capture of the system: a view, see above.
 const SYSTEM_MANIFEST: &str = "/etc/manifest-os/system.json";
 const HOOK_PATH: &str = "/etc/pacman.d/hooks/95-manifest-export.hook";
+const PACKAGED_HOOK: &str = "/usr/share/libalpm/hooks/95-manifest-export.hook";
 
 pub fn run(output: Option<&Path>, install_hook: bool, ctx: &Ctx) -> Result<()> {
     let manifest = capture();
@@ -203,6 +204,10 @@ fn capture() -> Value {
     }
     if pacman_conf_has("[cachyos]") {
         repos.insert("cachyos".into(), json!(true));
+    }
+    let custom = crate::repos::capture();
+    if !custom.is_empty() {
+        repos.insert("custom".into(), json!(custom));
     }
     if !repos.is_empty() {
         m.insert("repos".into(), Value::Object(repos));
@@ -675,7 +680,21 @@ pub fn enable_tracking(ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
+/// Drop the hook written here once the engine's package has it. See
+/// [`crate::pkglock::repair_hook`]. Never fails an upgrade.
+pub fn repair_hook(ctx: &Ctx) {
+    if Path::new(PACKAGED_HOOK).exists() && Path::new(HOOK_PATH).exists() {
+        let _ = ctx.sudo("rm", &["-f", HOOK_PATH]);
+    }
+}
+
 fn install_the_hook(ctx: &Ctx) -> Result<()> {
+    // The engine's package has this hook. One written here would go before it,
+    // and name a program that may move.
+    if Path::new(PACKAGED_HOOK).exists() {
+        repair_hook(ctx);
+        return Ok(());
+    }
     // Point the hook at *this* binary, wherever it lives, so it works even if
     // `manifest` isn't on the standard path.
     let exe = std::env::current_exe()

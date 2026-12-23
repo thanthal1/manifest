@@ -24,7 +24,7 @@ use std::path::Path;
 
 const STAGE: &str = "/var/lib/manifest-os/strata";
 const STRATA: &str = "/bedrock/strata";
-const BRL: &str = "/bedrock/bin/brl";
+pub const BRL: &str = "/bedrock/bin/brl";
 const STRAT: &str = "/bedrock/bin/strat";
 const UNIT: &str = "manifest-strata.service";
 

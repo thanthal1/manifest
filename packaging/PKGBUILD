@@ -1,0 +1,24 @@
+# Maintainer: thanthal
+#
+# The engine as a pacman package. Run through build.sh, which says what to
+# package: the commit's version, and the program if it's built already.
+
+pkgname=manifest
+pkgver="${MANIFEST_PKGVER:?run packaging/build.sh}"
+pkgrel=1
+pkgdesc="Declare a complete Linux system in one manifest.json and reproduce it with one command"
+arch=('x86_64')
+url="https://github.com/thanthal1/manifest"
+license=('MIT')
+depends=('gcc-libs' 'git' 'sudo' 'curl')
+optdepends=('flatpak: for the flatpak block')
+# The packages it was part of before it had one of its own.
+conflicts=('manifest-os<0.2' 'manifest-os-plugins<0.2')
+options=('!debug' '!strip')
+
+package() {
+    cd "${MANIFEST_SRC:?run packaging/build.sh}"
+    install -Dm755 "${MANIFEST_BIN:?run packaging/build.sh}" "$pkgdir/usr/bin/manifest"
+    install -Dm644 -t "$pkgdir/usr/share/libalpm/hooks" data/alpm-hooks/*.hook
+    install -Dm644 -t "$pkgdir/usr/share/manifest-os/plugins" plugins/*.json
+}

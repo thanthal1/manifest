@@ -41,7 +41,7 @@ The core install flow:
 
 | Step | What it does |
 |------|--------------|
-| Enable repos | multilib / CachyOS (CachyOS implied by `kernel: "cachy"`) |
+| Enable repos | multilib / CachyOS (CachyOS implied by `kernel: "cachy"`) / any signed one |
 | Bootstrap paru | the one hardcoded AUR helper |
 | `pre_install` hooks | author shell, run first |
 | Install packages | one `paru -S` for official + AUR + kernel |
@@ -95,6 +95,20 @@ else is optional and opt-in by presence.
 - **`repos`**: `multilib`, `cachyos` (implied by `kernel: "cachy"`), and
   `cachy_optimized_packages`. Without that last one, the CachyOS repo is only
   used for its kernel, and every other package still comes from Arch's mirrors.
+  `custom` adds any other signed repository:
+
+  ```json
+  "repos": { "custom": [{
+    "name": "mine", "server": "https://example.org/repo/$arch",
+    "key": "-----BEGIN PGP PUBLIC KEY BLOCK-----\n…"
+  }] }
+  ```
+
+  `key` is the public key its packages are signed with, as `gpg --armor
+  --export` prints it. It's required, because packages run as root. These
+  repositories come after Arch's, so they add packages and never replace
+  Arch's. Take one out of the manifest and the next sync removes it, and stops
+  trusting its key.
 - **`services`**: systemd units to enable, `system` and `user`.
 
 Every top-level field:
@@ -633,8 +647,16 @@ dongles and heavy CAD.
 **Update everything at once** — one command refreshes every source:
 
 ```bash
-manifest update    # host (repos + AUR) + each stratum + Flatpak + Waydroid
+manifest update    # Arch (repos + AUR), each stratum, Bedrock Linux, Flatpak, Waydroid
 ```
+
+One that fails, because its mirror is down for example, doesn't keep the others
+from their security fixes: the end says which to try again. It also says when a
+new kernel needs a restart.
+
+The engine updates with the rest if it was installed as a package:
+[`packaging/build.sh`](packaging/build.sh) makes one, and
+[`packaging/repo.sh`](packaging/repo.sh) a signed repository to serve it from.
 
 ## Missing commands and foreign files
 
@@ -856,7 +878,7 @@ manifest history [--versions]              # applied manifests, or package-versi
 manifest rollback [<ref> | N] [--dry-run]  # re-apply an earlier manifest
 manifest restore-versions [<ref>]          # put back the package versions from a snapshot
 manifest pin-versions [on | off]           # hold every package at its version, or resume
-manifest update [--dry-run]                # update host + strata + Flatpak + Waydroid
+manifest update [--dry-run]                # update Arch, strata, Bedrock Linux, Flatpak, Waydroid
 manifest bedrock [--dry-run]               # after converting to Bedrock Linux: apply what had to wait for it
 manifest desktops | kernels                # list supported desktops/WMs / kernels
 manifest strata add <distro> [--expose …]  # add a Debian/Ubuntu/Fedora/Alpine stratum

@@ -151,8 +151,9 @@ enum Command {
         app: String,
     },
     /// Update everything, everywhere: the Arch host (repos + AUR), every foreign
-    /// stratum via its own package manager (apt/dnf/apk), Flatpak apps, and the
-    /// Waydroid Android image — one command across all package sources.
+    /// stratum via its own package manager (apt/dnf/apk), Bedrock Linux, Flatpak
+    /// apps, and the Waydroid Android image. One that fails doesn't stop the
+    /// others.
     Update {
         /// Print every step without executing anything.
         #[arg(long)]
@@ -377,6 +378,7 @@ fn run() -> Result<()> {
             // so it must not sit behind another step's `?` — every later step
             // here is one bad `sudo` away from skipping it forever.
             pkglock::repair_hook(&ctx);
+            export::repair_hook(&ctx);
             strata::write_cnf_handler(&ctx)?;
             // write_cnf_handler already refreshes the Android file handlers too
             // (they're registered even without Waydroid — opening an .apk offers
@@ -590,6 +592,7 @@ fn run() -> Result<()> {
             let expanded = manifest::plugins::expand(&raw)?;
             let manifest = Manifest::from_str(&expanded)?;
             let kernel = kernel::resolve(manifest.system.kernel.as_deref())?;
+            manifest::repos::check(&manifest.repos.custom)?;
             let default_note = if manifest.system.kernel.is_none() {
                 " (default)"
             } else {

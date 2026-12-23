@@ -5,7 +5,7 @@
 //! itself, and for an installer both come after the disk was erased.
 
 use crate::exec::Ctx;
-use crate::manifest::{Manifest, Stratum};
+use crate::manifest::{CustomRepo, Manifest, Stratum};
 use crate::{install, placement, strata};
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
@@ -21,6 +21,7 @@ const AUR_BATCH: usize = 50;
 /// its mirrors work. Those of its strata are looked up in their own distro. An
 /// error names every package that can't be found.
 pub fn check(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
+    crate::repos::check(&manifest.repos.custom)?;
     let (wanted, repos) = install::packages(manifest)?;
     let strata = placement::strata(manifest)?;
     if ctx.dry_run {
@@ -29,7 +30,7 @@ pub fn check(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     }
     let dir = std::env::temp_dir().join(format!("manifest-lookup-{}", std::process::id()));
     std::fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let found = look_up(&wanted, &repos, &dir, ctx);
+    let found = look_up(&wanted, &repos, &manifest.repos.custom, &dir, ctx);
     // pacman's files in there are root's.
     let _ = ctx.output(true, "rm", &["-rf", "--", &dir.to_string_lossy()]);
     let mut problems = Vec::new();
@@ -108,10 +109,10 @@ fn names_provided(list: &str) -> HashSet<String> {
     out
 }
 
-fn look_up(wanted: &[String], repos: &[&str], dir: &std::path::Path, ctx: &Ctx) -> Result<Vec<String>> {
+fn look_up(wanted: &[String], repos: &[&str], custom: &[CustomRepo], dir: &std::path::Path, ctx: &Ctx) -> Result<Vec<String>> {
     let (conf, db) = (dir.join("pacman.conf"), dir.join("db"));
     let ours = std::fs::read_to_string("/etc/pacman.conf").context("reading /etc/pacman.conf")?;
-    std::fs::write(&conf, with_repos(&ours, repos))?;
+    std::fs::write(&conf, crate::repos::for_lookup(&with_repos(&ours, repos), custom))?;
     std::fs::create_dir(&db)?;
     let place = ["--config".into(), conf.to_string_lossy().into_owned(), "--dbpath".into(), db.to_string_lossy().into_owned()];
     let mut sync = vec!["-Sy", "--disable-download-timeout", "--logfile", "/dev/null"];

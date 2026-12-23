@@ -15,3 +15,7 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 .claude/
+
+# Built packages
+*.pkg.tar.zst
+*.pkg.tar.zst.sig

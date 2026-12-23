@@ -243,8 +243,11 @@ pub fn enable_hook(ctx: &Ctx) -> Result<()> {
         println!("  · would install a pacman hook snapshotting package versions for rollback");
         return Ok(());
     }
-    let hook = hook_text(&hook_exe());
-    write_hook(ctx, &hook)?;
+    if std::path::Path::new(PACKAGED_HOOK).exists() {
+        repair_hook(ctx);
+    } else {
+        write_hook(ctx, &hook_text(&hook_exe()))?;
+    }
     // Seed the baseline now so there's a snapshot to roll back *to* even before
     // the first upgrade.
     snapshot(ctx)?;
@@ -285,7 +288,7 @@ pub fn repair_hook(ctx: &Ctx) {
     // any runtime-written one is a baked absolute path waiting to rot.
     if std::path::Path::new(PACKAGED_HOOK).exists() {
         if std::path::Path::new(HOOK_PATH).exists() {
-            println!("  · the manifest-os package now owns the package-version hook — dropping the old override");
+            println!("  · the engine's package has the package-version hook now — dropping the old override");
             let _ = ctx.sudo("rm", &["-f", HOOK_PATH]);
         }
         return;

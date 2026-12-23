@@ -36,6 +36,8 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
     let mut out = Vec::new();
 
     list_changes(&mut out, "Apps", &old.packages, &new.packages);
+    let repos = |m: &Manifest| m.repos.custom.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+    list_changes(&mut out, "Repositories", &repos(old), &repos(new));
     value_change(&mut out, "Desktop", old.desktop.as_deref(), new.desktop.as_deref());
     value_change(&mut out, "System name", old.branding.as_ref().map(|b| b.name.as_str()), new.branding.as_ref().map(|b| b.name.as_str()));
     value_change(&mut out, "Login screen", old.display_manager.as_deref(), new.display_manager.as_deref());
@@ -91,6 +93,7 @@ pub fn requires_full_apply(new: &Manifest, current: Option<&Manifest>) -> bool {
     let users = |m: &Manifest| m.users.iter().map(|u| u.name.clone()).collect::<std::collections::BTreeSet<_>>();
 
     set(&old.packages) != set(&new.packages)
+        || old.repos.custom != new.repos.custom
         || old.desktop != new.desktop
         || old.display_manager != new.display_manager
         || old.system.kernel != new.system.kernel

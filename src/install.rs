@@ -30,6 +30,7 @@ use crate::kernel;
 use crate::manifest::Manifest;
 use crate::pacman;
 use crate::placement;
+use crate::repos;
 use crate::scaling;
 use crate::snippets;
 use crate::strata;
@@ -95,6 +96,7 @@ pub fn check(manifest: &Manifest) -> Result<()> {
     kernel::resolve(manifest.system.kernel.as_deref())?;
     desktop::resolve(manifest)?;
     system::check(&manifest.system)?;
+    repos::check(&manifest.repos.custom)?;
     users::check(&manifest.users)?;
     strata::check(&placement::strata(manifest)?)?;
     bedrock::check(&manifest.bedrock)?;

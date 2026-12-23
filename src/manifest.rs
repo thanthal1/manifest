@@ -1086,6 +1086,22 @@ pub struct Repos {
     pub cachyos: bool,
     #[serde(default)]
     pub cachy_optimized_packages: bool,
+    /// Any other signed repository. See [`crate::repos`].
+    #[serde(default)]
+    pub custom: Vec<CustomRepo>,
+}
+
+/// A pacman repository, and the key its packages are signed with.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct CustomRepo {
+    /// Its name in pacman.conf, which is also its database's file name.
+    pub name: String,
+    /// Where its files are. pacman fills in `$repo` and `$arch`.
+    pub server: String,
+    /// The public key, as `gpg --armor --export` prints it. Required: the
+    /// packages of a repository run as root.
+    #[serde(default)]
+    pub key: String,
 }
 
 #[derive(Debug, Default, Deserialize)]

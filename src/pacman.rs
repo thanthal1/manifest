@@ -75,7 +75,7 @@ pub fn enable_repos(manifest: &Manifest, kernel: &Kernel, ctx: &Ctx) -> Result<(
             }
         }
     }
-    Ok(())
+    crate::repos::apply(&repos.custom, ctx)
 }
 
 /// Comment out the CachyOS *optimized* repos (`[cachyos-v3]`, `[cachyos-v4]`,
