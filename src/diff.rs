@@ -46,6 +46,9 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
     value_change(&mut out, "Keyboard layout", old.system.keyboard.as_deref(), new.system.keyboard.as_deref());
     value_change(&mut out, "Console keymap", old.system.keymap.as_deref(), new.system.keymap.as_deref());
 
+    let zram = |m: &Manifest| m.system.zram.map(|on| if on { "on" } else { "off" });
+    value_change(&mut out, "Compressed swap", zram(old), zram(new));
+
     if old.bedrock != new.bedrock {
         out.push(changed("Bedrock Linux", "settings changed"));
     }
@@ -91,6 +94,7 @@ pub fn requires_full_apply(new: &Manifest, current: Option<&Manifest>) -> bool {
         || old.desktop != new.desktop
         || old.display_manager != new.display_manager
         || old.system.kernel != new.system.kernel
+        || old.system.zram != new.system.zram
         || old.boot.is_some() != new.boot.is_some()
         || set(&old.services.system) != set(&new.services.system)
         || set(&old.services.user) != set(&new.services.user)

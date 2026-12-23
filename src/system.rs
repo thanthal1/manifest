@@ -37,7 +37,28 @@ pub fn apply(system: &System, ctx: &Ctx) -> Result<()> {
     if let Some(hostname) = &system.hostname {
         set_hostname(hostname, ctx)?;
     }
+    if let Some(on) = system.zram {
+        set_zram(on, ctx)?;
+    }
     Ok(())
+}
+
+const ZRAM_CONF: &str = "/etc/systemd/zram-generator.conf";
+const ZRAM_MARK: &str = "# Managed by manifest (system.zram)";
+
+/// Compressed swap in memory, through zram-generator (which
+/// `pacman::wanted_packages` installs). Used before any swap on disk, since
+/// it's far faster. Takes effect at the next boot. Turning it off removes only
+/// a config written here.
+fn set_zram(on: bool, ctx: &Ctx) -> Result<()> {
+    println!("  · compressed swap (zram): {}", if on { "on" } else { "off" });
+    if !on {
+        return ctx.shell(&format!("if grep -qsxF '{ZRAM_MARK}' {ZRAM_CONF}; then rm -f {ZRAM_CONF}; fi"), true);
+    }
+    ctx.write_root(
+        ZRAM_CONF,
+        &format!("{ZRAM_MARK}\n[zram0]\nzram-size = min(ram, 8192)\ncompression-algorithm = zstd\nswap-priority = 100\n"),
+    )
 }
 
 /// Symlink /etc/localtime to the zoneinfo entry, then sync the hardware clock.
@@ -117,7 +138,27 @@ fn console_keymap_for(layout: &str, map: &str) -> Option<String> {
 /// Set the console (TTY) keymap.
 fn set_keymap(keymap: &str, ctx: &Ctx) -> Result<()> {
     println!("  · keymap: {keymap}");
-    ctx.write_root("/etc/vconsole.conf", &format!("KEYMAP={keymap}\n"))
+    let conf = format!("KEYMAP={keymap}\n");
+    let changed = !std::fs::read_to_string("/etc/vconsole.conf").is_ok_and(|old| old == conf);
+    ctx.write_root("/etc/vconsole.conf", &conf)?;
+    if changed {
+        rebuild_initramfs_for_keymap(ctx)?;
+    }
+    Ok(())
+}
+
+/// An encrypted disk's passphrase is typed in the initramfs, which carries its
+/// own copy of the keymap from when it was built. Left alone it would ask with
+/// the old layout, and refuse the right passphrase. Other systems type nothing
+/// there, so they skip the rebuild.
+fn rebuild_initramfs_for_keymap(ctx: &Ctx) -> Result<()> {
+    ctx.shell(
+        "command -v mkinitcpio >/dev/null || exit 0\n\
+         grep -qsE '^[^#]*encrypt' /etc/mkinitcpio.conf /etc/mkinitcpio.conf.d/*.conf || exit 0\n\
+         echo '  · rebuilding the initramfs: it asks for the disk passphrase with this keymap'\n\
+         mkinitcpio -P",
+        true,
+    )
 }
 
 /// Write /etc/hostname and the canonical /etc/hosts loopback block.

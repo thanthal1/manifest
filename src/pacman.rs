@@ -344,7 +344,11 @@ pub fn install_packages(
 /// snapshots are git repositories, so without it there is no rollback.
 fn wanted_packages(manifest: &Manifest, kernel: &Kernel, extra: &[String]) -> Vec<String> {
     let mut pkgs: Vec<String> = vec![kernel.package.to_string()];
-    for p in extra.iter().chain(manifest.packages.iter()).chain([&"git".to_string()]) {
+    let mut needed = vec!["git".to_string()];
+    if manifest.system.zram == Some(true) {
+        needed.push("zram-generator".to_string());
+    }
+    for p in extra.iter().chain(manifest.packages.iter()).chain(&needed) {
         if !pkgs.iter().any(|x| x == p) {
             pkgs.push(p.clone());
         }

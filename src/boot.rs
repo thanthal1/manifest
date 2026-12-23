@@ -73,7 +73,9 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, fw: Firmware, ctx: &Ctx) -> Result
         return grub(boot, fw, ctx);
     }
     println!("  · bootloader: systemd-boot");
-    ctx.sudo("bootctl", &["install"])?;
+    // Asked for outright: in a chroot, which is how an installer runs this,
+    // bootctl otherwise leaves the firmware without a boot entry.
+    ctx.sudo("bootctl", &["--variables=yes", "--graceful", "install"])?;
 
     let ucode = detect_ucode();
     if let Some(u) = ucode {
@@ -88,6 +90,10 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, fw: Firmware, ctx: &Ctx) -> Result
 
     let root = root_param(ctx)?;
     let mut options = format!("root={root} rw");
+    let mounted = ctx.output(false, "findmnt", &["-no", "OPTIONS", "/"])?;
+    if let Some(subvol) = btrfs_subvolume(&mounted) {
+        options.push_str(&format!(" rootflags=subvol={subvol}"));
+    }
     for c in &boot.cmdline {
         options.push(' ');
         options.push_str(c);
@@ -113,13 +119,26 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, fw: Firmware, ctx: &Ctx) -> Result
     Ok(())
 }
 
+/// The device `/` is on. `-v` leaves out the folder findmnt appends when `/` is
+/// a btrfs subvolume or a bind mount (`/dev/sda2[/bedrock/strata/arch]`), which
+/// it always is on Bedrock Linux.
+fn root_device(ctx: &Ctx) -> Result<String> {
+    ctx.output(false, "findmnt", &["-nvo", "SOURCE", "/"])
+}
+
+/// The btrfs subvolume in a mount's options, if it isn't the top one, which is
+/// what the kernel mounts by itself.
+fn btrfs_subvolume(options: &str) -> Option<&str> {
+    options.trim().split(',').find_map(|o| o.strip_prefix("subvol=/")).filter(|s| !s.is_empty())
+}
+
 /// The `root=` parameter for a kernel entry: prefer a stable PARTUUID over the
 /// kernel-assigned device name.
 fn root_param(ctx: &Ctx) -> Result<String> {
     if ctx.dry_run {
         return Ok("PARTUUID=<resolved-at-install>".to_string());
     }
-    let dev = ctx.output(false, "findmnt", &["-no", "SOURCE", "/"])?;
+    let dev = root_device(ctx)?;
     if dev.is_empty() {
         bail!("could not determine the root device (findmnt returned nothing)");
     }
@@ -240,15 +259,22 @@ fn root_disk(ctx: &Ctx) -> Result<String> {
     if ctx.dry_run {
         return Ok("/dev/<disk>".to_string());
     }
-    let dev = ctx.output(false, "findmnt", &["-no", "SOURCE", "/"])?;
-    let pkname = ctx
-        .output(true, "lsblk", &["-no", "PKNAME", &dev])
-        .unwrap_or_default();
-    let pkname = pkname.lines().next().unwrap_or("").trim();
-    if pkname.is_empty() {
-        bail!("could not determine the boot disk for BIOS grub-install");
+    let dev = root_device(ctx)?;
+    let below = ctx.output(true, "lsblk", &["-nslo", "NAME,TYPE", &dev]).unwrap_or_default();
+    match disk_below(&below) {
+        Some(disk) => Ok(format!("/dev/{disk}")),
+        None => bail!("could not determine the boot disk for BIOS grub-install"),
     }
-    Ok(format!("/dev/{pkname}"))
+}
+
+/// The disk in `lsblk -nslo NAME,TYPE`, which lists a device and everything
+/// under it: LVM and encryption put several layers between `/` and its disk.
+fn disk_below(lsblk: &str) -> Option<&str> {
+    lsblk.lines().find_map(|l| {
+        let mut words = l.split_whitespace();
+        let name = words.next()?;
+        (words.next() == Some("disk")).then_some(name)
+    })
 }
 
 /// Detect the CPU microcode package from `/proc/cpuinfo`. Safe to read in any
@@ -267,6 +293,20 @@ fn detect_ucode() -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_disk_is_found_under_every_layer() {
+        assert_eq!(disk_below("sda2 part\nsda  disk\n"), Some("sda"));
+        assert_eq!(disk_below("vg-root lvm\ncryptroot crypt\nnvme0n1p2 part\nnvme0n1 disk\n"), Some("nvme0n1"));
+        assert_eq!(disk_below(""), None);
+    }
+
+    #[test]
+    fn only_a_real_subvolume_needs_rootflags() {
+        assert_eq!(btrfs_subvolume("rw,relatime,subvolid=256,subvol=/@\n"), Some("@"));
+        assert_eq!(btrfs_subvolume("rw,relatime,subvolid=5,subvol=/"), None);
+        assert_eq!(btrfs_subvolume("rw,relatime"), None);
+    }
 
     #[test]
     fn the_fallback_loader_is_ours_or_left_alone() {

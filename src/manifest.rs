@@ -1030,6 +1030,9 @@ pub struct System {
     pub keyboard: Option<String>,
     /// One of: "linux", "linux-lts", "linux-zen", "linux-hardened", "cachy".
     pub kernel: Option<String>,
+    /// Swap into compressed memory (zram). `false` turns it off again; unset
+    /// leaves it as it is.
+    pub zram: Option<bool>,
 }
 
 impl System {
@@ -1040,6 +1043,7 @@ impl System {
             && self.timezone.is_none()
             && self.keymap.is_none()
             && self.keyboard.is_none()
+            && self.zram.is_none()
     }
 }
 

@@ -653,8 +653,9 @@ with file operations (so they also work inside `arch-chroot`):
 | `locale` | uncomments it in `/etc/locale.gen`, runs `locale-gen`, sets `/etc/locale.conf` |
 | `timezone` | symlinks `/etc/localtime` (validated), syncs the RTC (best-effort) |
 | `keyboard` | the layout as XKB names it (`us`, `gb`, `de`). Written to `/etc/X11/xorg.conf.d/00-keyboard.conf` (systemd-localed, GNOME, Plasma, Xorg) and as `XKB_DEFAULT_LAYOUT` (wlroots compositors such as sway, when their config names no layout). Also sets the console keymap that systemd pairs with it, unless `keymap` is set. A compositor config that sets its own layout (Hyprland's `kb_layout`, niri's `xkb`) keeps it. |
-| `keymap` | the console's own keymap, written to `/etc/vconsole.conf`. Only needed when it differs from what `keyboard` picks. |
+| `keymap` | the console's own keymap, written to `/etc/vconsole.conf`. Only needed when it differs from what `keyboard` picks. On a system whose initramfs asks for a disk passphrase, a new keymap rebuilds it, so it asks with that layout. |
 | `kernel` | see below |
+| `zram` | `true` swaps into compressed memory, up to 8 GB of it, before any swap on disk (installs `zram-generator`; from the next boot). `false` turns it off again. |
 
 Every field is optional and idempotent.
 
