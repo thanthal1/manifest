@@ -596,8 +596,10 @@ fn lines_of(s: &str) -> Vec<String> {
 /// enabled, minus base/system units and the display manager (those come from
 /// the base install or the `desktop` recipe, not a user choice).
 fn enabled_services() -> Vec<String> {
+    // This system's own files. In a chroot, where an installer runs this,
+    // systemctl otherwise asks the systemd outside, and tells of its services.
     let out = Command::new("systemctl")
-        .args(["list-unit-files", "--state=enabled", "--type=service", "--no-legend", "--plain"])
+        .args(["--root=/", "list-unit-files", "--state=enabled", "--type=service", "--no-legend", "--plain"])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
         .unwrap_or_default();

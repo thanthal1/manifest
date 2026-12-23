@@ -50,7 +50,7 @@ fn enables(services: &Services) -> bool {
 
 fn already_networked() -> bool {
     Command::new("systemctl")
-        .args(["is-enabled", "--quiet"])
+        .args(["--root=/", "is-enabled", "--quiet"]) // not of a system outside a chroot
         .args(NETWORKING)
         .output()
         .is_ok_and(|o| o.status.success()) // when at least one is
