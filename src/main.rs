@@ -737,6 +737,8 @@ fn load_manifest(
     answered.add_base_facts(
         manifest::conditions::Facts::detect(&std::collections::BTreeMap::new()).pairs(),
     );
+    // With no `users`, the main user is whoever is running this.
+    answered.add_base_facts(std::env::var("USER").ok().map(|u| (survey::USER.to_string(), u)));
     let substituted = survey::substitute(&raw, &answered);
     let substituted = survey::fill_standard(&substituted, &answered)?;
     // Expand any plugin blocks (`docker`, `tailscale`, …) into core primitives

@@ -303,8 +303,9 @@ pub struct UserSpec {
 /// picker of hosted styles.
 #[derive(Debug, Clone, Deserialize)]
 pub struct FileSpec {
-    /// Destination. `~/...` writes to the invoking user's home; an absolute
-    /// path (e.g. /etc/...) is written as root.
+    /// Destination. `~/...` is the first user's home (or, when the manifest
+    /// declares no users, that of whoever runs it), and the file is theirs; an
+    /// absolute path (e.g. /etc/...) is written as root.
     pub path: String,
     #[serde(default)]
     pub content: String,
@@ -931,8 +932,8 @@ pub struct Login {
     /// [`crate::desktop::TUIGREET_THEME`] for the syntax).
     pub tuigreet_theme: Option<String>,
     /// greetd only: the greeter to run instead of tuigreet, e.g.
-    /// `"/usr/local/bin/aqua-greeter"`. It must already be installed; tuigreet
-    /// stays the default whenever this is unset or empty.
+    /// `"/usr/local/bin/aqua-greeter"`. The manifest has to install it, from a
+    /// package or a hook; if it isn't there at the end, tuigreet is used.
     pub greeter_command: Option<String>,
 }
 

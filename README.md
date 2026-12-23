@@ -204,8 +204,8 @@ otherwise be `post_install` commands have first-class blocks the CLI executes:
   password instead (`usermod -L`). `{ "name": "root", "locked": true }`
   needs a `sudo` user beside it, and lets rescue and emergency mode open a
   root shell without the password nobody has.
-- **`files`** — writes a file verbatim: `~/...` as the user, absolute paths as
-  root, creating parent dirs and applying `mode`/`owner`. Replaces
+- **`files`** — writes a file verbatim: `~/...` in the main user's home and
+  owned by them, absolute paths as root, creating parent dirs and applying `mode`/`owner`. Replaces
   `mkdir`/`echo >`/`cat >` hooks. `source` fetches the content from a URL or
   a local path instead of inlining it, and `when` writes the file only on
   matching machines (see [Adaptive manifests](#adaptive-manifests-variables-conditions-machine-detection)).
@@ -216,6 +216,19 @@ otherwise be `post_install` commands have first-class blocks the CLI executes:
 - **`defaults`** — writes the primary user's `mimeapps.list` without needing a
   desktop session: `browser` covers every web MIME type, and `mime` maps any
   other type to a desktop file (`"application/pdf": "org.gnome.Papers.desktop"`).
+
+### The main user
+
+The first entry in `users` is the main user, the person the setup is for. Don't
+spell their name out elsewhere, because whoever installs the manifest will
+usually pick their own. Use `~/…` for their home in `files` and `snippets`, and
+`{{user}}` for their name anywhere:
+
+```json
+"post_install": ["sudo -u {{user}} /home/{{user}}/.local/src/thing/install.sh"]
+```
+
+With no `users`, both mean whoever runs the manifest.
 
 ### Snippets: a piece of a file
 
@@ -372,7 +385,8 @@ theme, or select a completely different one:
 
 On greetd, `"greeter_command": "/usr/local/bin/aqua-greeter"` runs another
 greeter (one you've installed, like a desktop shell's own login screen) in
-place of tuigreet.
+place of tuigreet. If its program isn't there once the `post_install` hooks have
+run, the engine says so and uses tuigreet, so nobody is left without a login.
 
 `accent`/`panel`/`background`/`font` restyle the bundled SDDM theme;
 `"theme": "sugar-candy"` (with the package installed) selects *that* theme and

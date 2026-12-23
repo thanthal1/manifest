@@ -198,7 +198,26 @@ fn resolve(raw: &str, provided: HashMap<String, serde_json::Value>, interactive:
     }
     let lists = survey.iter().filter(|q| q.qtype == "multiselect").map(|q| q.id.clone()).collect();
     let own = values.keys().cloned().collect();
-    Ok(Answers { values, secrets, lists, own })
+    let mut answers = Answers { values, secrets, lists, own };
+    if let Some(user) = main_user(raw, &answers) {
+        answers.add_base_facts([(USER.to_string(), user)]);
+    }
+    Ok(answers)
+}
+
+/// The token for the main user's name, so a manifest needn't hardcode one
+/// that the person installing it will change.
+pub const USER: &str = "user";
+
+/// The first of the manifest's `users`, whose name may itself be an answer.
+fn main_user(raw: &str, answers: &Answers) -> Option<String> {
+    let doc: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let name = doc.get("users")?.get(0)?.get("name")?.as_str()?;
+    let mut name = name.to_string();
+    for (id, val) in &answers.values {
+        name = name.replace(&format!("{{{{{id}}}}}"), val);
+    }
+    Some(name).filter(|n| !n.is_empty() && !n.contains("{{"))
 }
 
 /// A manifest's survey questions, in order, without resolving or asking
@@ -638,6 +657,23 @@ fn json_escape_inner(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::manifest::ConditionalPackages;
+
+    #[test]
+    fn user_is_the_first_user_unless_the_manifest_says_otherwise() {
+        let none = serde_json::Map::new();
+        let hook = |raw: &str| {
+            let m: serde_json::Value = serde_json::from_str(&render(raw, &none).unwrap()).unwrap();
+            m["post_install"][0].as_str().unwrap().to_string()
+        };
+        assert_eq!(hook(r#"{"users":[{"name":"ada"},{"name":"root"}],"post_install":["sudo -u {{user}} x"]}"#), "sudo -u ada x");
+        // The name can be an answer or a variable.
+        assert_eq!(
+            hook(r#"{"variables":{"login":"bob"},"users":[{"name":"{{login}}"}],"post_install":["{{user}}"]}"#),
+            "bob"
+        );
+        // A manifest that already uses the id for something keeps its meaning.
+        assert_eq!(hook(r#"{"variables":{"user":"mine"},"users":[{"name":"ada"}],"post_install":["{{user}}"]}"#), "mine");
+    }
 
     #[test]
     fn variables_fill_substitution_tokens() {

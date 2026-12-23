@@ -24,6 +24,20 @@ pub fn home_spec(primary_user: Option<&str>, rel_path: &str, content: String) ->
     FileSpec { path, content, source: None, mode: None, owner, when: None }
 }
 
+/// `files` with `~/…` meaning the primary user's home, as it does everywhere
+/// else in a manifest. The engine may be running as someone else: a disk
+/// install runs as an account that's deleted afterwards.
+pub fn in_home_of(primary_user: Option<&str>, files: &[FileSpec]) -> Vec<FileSpec> {
+    files
+        .iter()
+        .map(|f| {
+            let Some(rel) = f.path.strip_prefix("~/") else { return f.clone() };
+            let home = home_spec(primary_user, rel, String::new());
+            FileSpec { path: home.path, owner: f.owner.clone().or(home.owner), ..f.clone() }
+        })
+        .collect()
+}
+
 pub fn apply(files: &[FileSpec], ctx: &Ctx) -> Result<()> {
     for f in files {
         let (path, user_level) = resolve(&f.path, ctx);
@@ -101,5 +115,23 @@ fn resolve(path: &str, ctx: &Ctx) -> (String, bool) {
         (format!("{home}/{rest}"), true)
     } else {
         (path.to_string(), false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_paths_belong_to_the_main_user() {
+        let files: Vec<FileSpec> =
+            serde_json::from_str(r#"[{"path":"~/.config/x","mode":"755"},{"path":"/etc/y"},{"path":"~/z","owner":"root"}]"#)
+                .unwrap();
+        let got = in_home_of(Some("ada"), &files);
+        assert_eq!((got[0].path.as_str(), got[0].owner.as_deref()), ("/home/ada/.config/x", Some("ada:ada")));
+        assert_eq!(got[0].mode.as_deref(), Some("755"));
+        assert_eq!((got[1].path.as_str(), got[1].owner.as_deref()), ("/etc/y", None));
+        assert_eq!(got[2].owner.as_deref(), Some("root"));
+        assert_eq!(in_home_of(None, &files)[0].path, "~/.config/x");
     }
 }

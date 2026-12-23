@@ -7,6 +7,7 @@
 use crate::exec::Ctx;
 use crate::manifest::UserSpec;
 use anyhow::{bail, Result};
+use serde_json::Value;
 
 pub fn apply(users: &[UserSpec], ctx: &Ctx) -> Result<()> {
     for u in users {
@@ -128,9 +129,71 @@ fn grant_sudo(name: &str, ctx: &Ctx) -> Result<()> {
     ctx.sudo("mv", &[staged.as_str(), path.as_str()])
 }
 
+/// Give the manifest's first user another name, returning the old one, for an
+/// installer whose person picks their own. `{{user}}` and `~/…` follow by
+/// themselves; a manifest that spells the name out has it changed in the paths
+/// and owners of its `files` and `snippets`, overlays' included. Hooks are
+/// shell, so they're left as written.
+pub fn rename_main_user(manifest: &mut serde_json::Map<String, Value>, new: &str) -> Option<String> {
+    let name = manifest.get_mut("users")?.get_mut(0)?.as_object_mut()?.get_mut("name")?;
+    let old = name.as_str()?.to_string();
+    *name = new.into();
+    if old == new {
+        return None;
+    }
+    repoint(manifest, &old, new);
+    for overlay in manifest.get_mut("conditional").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(overlay) = overlay.as_object_mut() {
+            repoint(overlay, &old, new);
+        }
+    }
+    Some(old)
+}
+
+fn repoint(block: &mut serde_json::Map<String, Value>, old: &str, new: &str) {
+    let old_home = format!("/home/{old}/");
+    for list in ["files", "snippets"] {
+        for f in block.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
+            if let Some(path) = f.get_mut("path") {
+                if let Some(rest) = path.as_str().and_then(|p| p.strip_prefix(&old_home)) {
+                    *path = format!("/home/{new}/{rest}").into();
+                }
+            }
+            if let Some(owner) = f.get_mut("owner") {
+                let renamed = owner.as_str().map(|o| {
+                    o.split(':').map(|part| if part == old { new } else { part }).collect::<Vec<_>>().join(":")
+                });
+                if let Some(renamed) = renamed {
+                    *owner = renamed.into();
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renaming_the_main_user_takes_their_files_along() {
+        let mut m = serde_json::json!({
+            "users": [{"name": "alice"}, {"name": "root"}],
+            "files": [
+                {"path": "/home/alice/.config/x", "owner": "alice:alice"},
+                {"path": "/home/alicea/y", "owner": "root:alice"},
+                {"path": "~/.z"}
+            ],
+            "conditional": [{"when": {}, "snippets": [{"id": "s", "path": "/home/alice/.s"}]}]
+        });
+        assert_eq!(rename_main_user(m.as_object_mut().unwrap(), "ada").as_deref(), Some("alice"));
+        assert_eq!(m["users"][0]["name"], "ada");
+        assert_eq!(m["files"][0], serde_json::json!({"path": "/home/ada/.config/x", "owner": "ada:ada"}));
+        assert_eq!(m["files"][1], serde_json::json!({"path": "/home/alicea/y", "owner": "root:ada"}));
+        assert_eq!(m["files"][2], serde_json::json!({"path": "~/.z"}));
+        assert_eq!(m["conditional"][0]["snippets"][0]["path"], "/home/ada/.s");
+        assert_eq!(rename_main_user(m.as_object_mut().unwrap(), "ada"), None);
+    }
 
     #[test]
     fn only_groups_the_user_lacks_are_added() {

@@ -485,6 +485,36 @@ pub fn greetd_command(greeter_command: Option<&str>, tuigreet_theme: Option<&str
     command.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// The program a greeter command runs.
+fn greeter_program(command: &str) -> Option<&str> {
+    command.split_whitespace().next()
+}
+
+/// Once every step that could install it has run: is the manifest's own greeter
+/// there? greetd with nothing to run leaves a blank console and no way to log
+/// in, so tuigreet, which is always installed with greetd, takes its place.
+pub fn check_greeter(d: &Resolved, ctx: &Ctx) -> Result<()> {
+    let login = d.login.as_ref();
+    let Some(program) = login.and_then(|l| l.greeter_command.as_deref()).and_then(greeter_program) else {
+        return Ok(());
+    };
+    if ctx.dry_run || d.dm.as_ref().is_none_or(|dm| dm.key != "greetd") {
+        return Ok(());
+    }
+    if ctx.check("sh", &["-c", "command -v \"$1\"", "sh", program]) {
+        return Ok(());
+    }
+    println!("  · warning: the login screen `{program}` isn't installed; using tuigreet instead");
+    let theme = login.and_then(|l| l.tuigreet_theme.as_deref());
+    ctx.write_root(GREETD_CONFIG, &greetd_config(&greetd_command(None, theme, d.session_exec)))
+}
+
+const GREETD_CONFIG: &str = "/etc/greetd/config.toml";
+
+fn greetd_config(command: &str) -> String {
+    format!("[terminal]\nvt = 1\n\n[default_session]\ncommand = \"{command}\"\nuser = \"greeter\"\n")
+}
+
 const SDDM_THEME_QML: &str = include_str!("../assets/sddm-theme/Main.qml");
 const SDDM_THEME_METADATA: &str = include_str!("../assets/sddm-theme/metadata.desktop");
 
@@ -517,10 +547,7 @@ fn configure_display_manager(
                 login.and_then(|l| l.tuigreet_theme.as_deref()),
                 session_exec,
             );
-            let toml = format!(
-                "[terminal]\nvt = 1\n\n[default_session]\ncommand = \"{command}\"\nuser = \"greeter\"\n"
-            );
-            ctx.write_root("/etc/greetd/config.toml", &toml)
+            ctx.write_root(GREETD_CONFIG, &greetd_config(&command))
         }
         // gdm, sddm, ly: nothing to write.
         _ => Ok(()),
@@ -959,6 +986,13 @@ mod tests {
     fn manifest_with_desktop(desktop: &str) -> Manifest {
         let json = format!(r#"{{"schema_version":"1.0.0","desktop":"{desktop}"}}"#);
         Manifest::from_str(&json).unwrap()
+    }
+
+    #[test]
+    fn a_greeter_command_is_checked_by_its_program() {
+        assert_eq!(greeter_program("/usr/local/bin/aqua-greeter"), Some("/usr/local/bin/aqua-greeter"));
+        assert_eq!(greeter_program(" cage -s -- regreet"), Some("cage"));
+        assert_eq!(greeter_program("  "), None);
     }
 
     #[test]

@@ -287,7 +287,7 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
     // After dotfiles, so an explicit `files` entry can override a dotfile.
     if !manifest.files.is_empty() {
         step("Writing files");
-        files::apply(&manifest.files, ctx)?;
+        files::apply(&files::in_home_of(primary_user, &manifest.files), ctx)?;
     }
 
     // Last of the file layers: snippets edit *inside* whatever dotfiles/files
@@ -305,6 +305,9 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
     if full {
         enable_services(manifest, ctx)?;
         run_hooks("post_install", &manifest.post_install, ctx)?;
+        if let Some(d) = &desktop {
+            desktop::check_greeter(d, ctx)?;
+        }
 
         // Keep the system's declared state in sync with future package changes.
         // Last, so nothing in this run self-triggers the hook. Best-effort — a
