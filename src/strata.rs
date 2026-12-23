@@ -341,7 +341,7 @@ fn ensure_keyring(s: &Stratum, ctx: &Ctx) -> Result<String> {
     })?;
     if !ctx.check("test", &["-f", path]) {
         println!("  · installing {pkg} so the bootstrap can verify package signatures");
-        ctx.sudo("pacman", &["-S", "--needed", "--noconfirm", pkg])?;
+        crate::pacman::ensure(&[pkg], ctx)?;
     }
     if !ctx.dry_run && !ctx.check("test", &["-f", path]) {
         bail!(
@@ -387,16 +387,14 @@ pub fn host_tools(strata: &[Stratum]) -> Vec<&'static str> {
     pkgs
 }
 
-/// Install [`host_tools`] (idempotent `pacman -S --needed`).
+/// Install [`host_tools`].
 pub fn ensure_host_tools(strata: &[Stratum], ctx: &Ctx) -> Result<()> {
     let pkgs = host_tools(strata);
     if pkgs.is_empty() {
         return Ok(());
     }
     println!("  · ensuring strata host tools: {}", pkgs.join(", "));
-    let mut args = vec!["-S", "--needed", "--noconfirm"];
-    args.extend(pkgs);
-    ctx.sudo("pacman", &args)
+    crate::pacman::ensure(&pkgs, ctx)
 }
 
 /// The set of backends actually referenced by the (non-empty) strata.

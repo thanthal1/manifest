@@ -79,7 +79,7 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, fw: Firmware, ctx: &Ctx) -> Result
 
     let ucode = detect_ucode();
     if let Some(u) = ucode {
-        ctx.sudo("pacman", &["-S", "--needed", "--noconfirm", u])?;
+        crate::pacman::ensure(&[u], ctx)?;
     }
 
     let entry_id = format!("manifest-{}", kernel.package);
@@ -158,11 +158,11 @@ fn root_param(ctx: &Ctx) -> Result<String> {
 
 fn grub(boot: &Boot, fw: Firmware, ctx: &Ctx) -> Result<()> {
     println!("  · bootloader: grub");
-    let mut pkgs = vec!["-S", "--needed", "--noconfirm", "grub"];
+    let mut pkgs = vec!["grub"];
     if let Firmware::Uefi = fw {
         pkgs.push("efibootmgr");
     }
-    ctx.sudo("pacman", &pkgs)?;
+    crate::pacman::ensure(&pkgs, ctx)?;
 
     // Brand the boot menu — the grub package ships GRUB_DISTRIBUTOR="Arch".
     ctx.sudo(

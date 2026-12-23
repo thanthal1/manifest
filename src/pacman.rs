@@ -354,6 +354,11 @@ pub fn install_packages(
     // route to paru too — correct, just not as fast.)
     let (official, aur) = partition_packages(&pkgs, &official_packages(ctx));
 
+    // What's installed is left alone. The upgrade before this brought it up to
+    // date, unless it's newer than what the repositories have, and asking for it
+    // again would then put the older one in its place, `--needed` or not.
+    let installed = installed_packages(ctx);
+    let (official, _) = drop_installed(official, &installed);
     if !official.is_empty() {
         println!("  · {} from official repos → pacman", official.len());
         let list = official.iter().map(|p| shell_quote(p)).collect::<Vec<_>>().join(" ");
@@ -366,7 +371,7 @@ pub fn install_packages(
     // paru for them anyway fails the whole install when one has since left
     // the AUR — `--needed` can't help, because paru must resolve every target
     // first. Seen with `noctalia-shell` on a `manifest sync`.
-    let (aur, present) = drop_installed(aur, &installed_packages(ctx));
+    let (aur, present) = drop_installed(aur, &installed);
     if !present.is_empty() {
         println!("  · {} AUR package(s) already installed — leaving them as they are", present.len());
     }
@@ -394,6 +399,21 @@ pub fn install_packages(
         "MAKEFLAGS=-j1 CARGO_BUILD_JOBS=1 paru -S --needed --noconfirm --disable-download-timeout {list}"
     );
     ctx.shell(&with_retries(&cmd, TRIES), false)
+}
+
+/// Install those of `packages`, which Arch's repositories have, that are
+/// missing. One that's there is never asked for again: `--needed` doesn't leave
+/// it alone if its version is newer than the repository's, but puts the older
+/// one in its place. And asking takes a password, which a launcher can't give.
+pub fn ensure(packages: &[&str], ctx: &Ctx) -> Result<()> {
+    let missing: Vec<&str> = packages.iter().copied().filter(|p| !ctx.check("pacman", &["-Q", p])).collect();
+    if missing.is_empty() {
+        println!("  · already installed: {}", packages.join(", "));
+        return Ok(());
+    }
+    let mut args = vec!["-S", "--needed", "--noconfirm"];
+    args.extend(missing);
+    ctx.sudo("pacman", &args)
 }
 
 /// Refuse, before anything is changed, a manifest that needs something built

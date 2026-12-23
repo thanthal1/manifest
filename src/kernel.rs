@@ -116,7 +116,7 @@ pub fn ensure_headers(kernel: &Kernel, ctx: &Ctx) -> Result<()> {
         return Ok(());
     }
     println!("  · dkms is installed: adding {} so its modules build", kernel.headers);
-    ctx.sudo("pacman", &["-S", "--needed", "--noconfirm", kernel.headers])
+    crate::pacman::ensure(&[kernel.headers], ctx)
 }
 
 /// Every supported kernel, for `manifest kernels`.

@@ -285,7 +285,7 @@ pub fn link_apps(ctx: &Ctx) -> Result<()> {
     // `windows-vm-run`, which runs from a .desktop launcher with no TTY, and an
     // interactive sudo there aborts it. Same reasoning as `ensure_deps`.
     println!("  · checking WinApps' dependencies");
-    ensure_packages(ctx, &["dialog", "gawk", "curl", "openbsd-netcat", "freerdp"])?;
+    crate::pacman::ensure(&["dialog", "gawk", "curl", "openbsd-netcat", "freerdp"], ctx)?;
 
     // Make sure winapps + winapps-setup are actually on PATH (an older setup may
     // have linked only into ~/.local/bin).
@@ -584,7 +584,7 @@ fn ensure_deps(vm: &WindowsVm, ctx: &Ctx) -> Result<()> {
     // TTY, where an interactive sudo aborts the whole setup with
     // "sudo: a terminal is required". A second run on a configured machine must
     // need no root at all.
-    ensure_packages(ctx, &pkgs)?;
+    crate::pacman::ensure(&pkgs, ctx)?;
     if vm.backend() == "docker" {
         // Docker must actually be running, and the user needs to reach it.
         ensure_service(ctx, "docker.service")?;
@@ -595,26 +595,6 @@ fn ensure_deps(vm: &WindowsVm, ctx: &Ctx) -> Result<()> {
         ensure_group(ctx, "libvirt")?;
     }
     Ok(())
-}
-
-/// Install only the packages that are actually missing.
-///
-/// `pacman -S --needed` is already a no-op when everything is present, but it
-/// still asks for a password — and both `manifest windows-vm` and
-/// `manifest windows-vm --link` are re-entered from `windows-vm-run`, i.e. from
-/// a .desktop launcher with no TTY, where that aborts the whole run with
-/// "sudo: a terminal is required".
-fn ensure_packages(ctx: &Ctx, pkgs: &[&str]) -> Result<()> {
-    let missing: Vec<&str> =
-        pkgs.iter().copied().filter(|p| !ctx.check("pacman", &["-Q", p])).collect();
-    if missing.is_empty() {
-        println!("  · host dependencies already installed: {}", pkgs.join(", "));
-        return Ok(());
-    }
-    println!("  · installing host dependencies: {}", missing.join(", "));
-    let mut args = vec!["-S", "--needed", "--noconfirm"];
-    args.extend(missing.iter().copied());
-    ctx.sudo("pacman", &args)
 }
 
 /// Start and enable a service, but only if it isn't already both. Root is asked
