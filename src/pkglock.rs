@@ -337,11 +337,7 @@ fn hook_text(exe: &str) -> String {
 /// `pacman -U`. Anything it can't find (a cache-cleared AUR build, usually) is
 /// listed so the user knows what to rebuild.
 pub fn restore(reference: Option<&str>, ctx: &Ctx) -> Result<()> {
-    let refspec = match reference {
-        None => "HEAD~1".to_string(),
-        Some(r) if !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()) => format!("HEAD~{r}"),
-        Some(r) => r.to_string(),
-    };
+    let refspec = crate::history::refspec(reference)?;
     let target = parse(&read_lock_at(&refspec).with_context(|| {
         format!("no version snapshot at `{refspec}` — see `manifest history --versions`")
     })?);
@@ -528,6 +524,14 @@ pub fn show() -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// The recorded version sets, newest first, for a front-end's list.
+pub fn entries() -> Vec<crate::history::Entry> {
+    let log = capture_git(&["log", "--format=%H%x09%cI%x09%s"]).unwrap_or_default();
+    // The date in brackets behind the name is the entry's own.
+    let title = |s: &str| ("versions", s.rsplit_once(" (").map_or(s, |(t, _)| t).to_string());
+    crate::history::entries(&log, title)
 }
 
 fn ensure_repo(ctx: &Ctx) -> Result<()> {

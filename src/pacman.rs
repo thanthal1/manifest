@@ -396,6 +396,27 @@ pub fn install_packages(
     ctx.shell(&with_retries(&cmd, TRIES), false)
 }
 
+/// Refuse, before anything is changed, a manifest that needs something built
+/// from the AUR when this runs as root, from System Snapshots say: makepkg won't.
+pub fn check_aur_as_root(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
+    let root = ctx.output(false, "id", &["-u"]).is_ok_and(|id| id == "0");
+    if !root {
+        return Ok(());
+    }
+    let (packages, _) = crate::install::packages(manifest)?;
+    let (_, aur) = partition_packages(&packages, &official_packages(ctx));
+    let (missing, _) = drop_installed(aur, &installed_packages(ctx));
+    // A group, or a name another package provides, isn't one to build.
+    let missing: Vec<String> = missing.into_iter().filter(|p| ctx.output(false, "pacman", &["-Sp", p]).is_err()).collect();
+    if !missing.is_empty() {
+        bail!(
+            "{} would have to be built from the AUR, which can't be done as root: run this in a terminal, without sudo",
+            missing.join(", ")
+        );
+    }
+    Ok(())
+}
+
 /// Everything to install: the kernel, then desktop-recipe packages, then the
 /// manifest's own list, then git. De-duplicated, first occurrence wins. The
 /// kernel's headers join only when something here builds modules with DKMS

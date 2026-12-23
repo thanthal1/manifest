@@ -18,6 +18,7 @@ pub mod describe;
 pub mod desktop;
 pub mod diff;
 pub mod dotfiles;
+pub mod drift;
 pub mod exec;
 pub mod export;
 pub mod files;

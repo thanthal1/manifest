@@ -204,10 +204,12 @@ enum Command {
         answers: Option<PathBuf>,
     },
     /// Preview what applying a manifest would change, compared to the
-    /// last-applied one. Read-only — makes no changes.
+    /// last-applied one. Without one, show what was changed by hand since:
+    /// packages of any distro, services, system settings and files the manifest
+    /// writes. Read-only — makes no changes.
     Diff {
         /// Path to a manifest.json.
-        file: PathBuf,
+        file: Option<PathBuf>,
         /// JSON object of survey answers ({"id": value}) for unattended diffs.
         #[arg(long)]
         answers: Option<PathBuf>,
@@ -218,6 +220,23 @@ enum Command {
         /// Show package-version snapshots instead of applied manifests.
         #[arg(long)]
         versions: bool,
+    },
+    /// Save the system as it is to the history, to go back to with `manifest
+    /// rollback`: its manifest, with whatever was changed by hand since written
+    /// into it. Changes nothing on the system.
+    Snapshot {
+        /// What to call it.
+        name: Option<String>,
+        /// Show what would be saved.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// What System Snapshots shows, as JSON. Any user at this computer may run
+    /// it as root (data/polkit), so it must never do or tell more than that.
+    #[command(name = "__view", hide = true)]
+    View {
+        /// An entry's id: what going back to it would change.
+        id: Option<String>,
     },
     /// Print this system's manifest: the last one applied, as recorded in the
     /// history, with passwords blanked. Needs root, since a manifest can hold
@@ -481,6 +500,7 @@ fn run() -> Result<()> {
             // a fresh install has no meaningful "existing" packages.
             let json = fold_existing_packages(&mut manifest, json);
             let ctx = Ctx::new(dry_run);
+            history::keep_changes("applying a manifest", &ctx)?;
             install::sync(&manifest, &ctx)?;
             history::record(&json, &manifest.meta.name, &ctx);
             Ok(())
@@ -493,6 +513,7 @@ fn run() -> Result<()> {
             let (mut manifest, json) = load_manifest(&file, answers.as_deref())?;
             let json = fold_existing_packages(&mut manifest, json);
             let ctx = Ctx::new(dry_run);
+            history::keep_changes("applying a manifest", &ctx)?;
             // Use the diff against the last-applied manifest to decide: if only
             // config/variables changed, do the fast targeted re-apply; if the
             // edit changed packages/desktop/users/services, fall back to a full
@@ -517,6 +538,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Command::Diff { file, answers } => {
+            let Some(file) = file else { return history::show_changes() };
             let (manifest, _) = load_manifest(&file, answers.as_deref())?;
             diff::run(&manifest, history::current().as_ref());
             Ok(())
@@ -541,6 +563,11 @@ fn run() -> Result<()> {
         }
         Command::Current => {
             print!("{}", history::current_json().context("no manifest has been applied to this system yet")?);
+            Ok(())
+        }
+        Command::Snapshot { name, dry_run } => history::snapshot(name.as_deref(), &Ctx::new(dry_run)),
+        Command::View { id } => {
+            println!("{}", history::view(id.as_deref())?);
             Ok(())
         }
         Command::Rollback { reference, dry_run } => {
@@ -679,7 +706,7 @@ fn strata_add(action: StrataAction) -> Result<()> {
     let ctx = Ctx::new(false);
     let name = name.unwrap_or_else(|| distro.clone());
 
-    let mut root = system_manifest();
+    let mut root = system_manifest()?;
     export::add_stratum(&mut root, &name, &distro, suite.as_deref(), &expose);
 
     // Apply only the strata (bootstrap the new rootfs + regenerate shims) — not
@@ -727,7 +754,7 @@ fn strata_remove(name: &str, dry_run: bool, yes: bool) -> Result<()> {
     use std::io::{BufRead, IsTerminal, Write};
     let ctx = Ctx::new(dry_run);
 
-    let mut root = system_manifest();
+    let mut root = system_manifest()?;
     let listed = export::remove_stratum(&mut root, name);
     let strata_val = root.get("strata").cloned().unwrap_or_else(|| serde_json::json!([]));
     let remaining: Vec<manifest::manifest::Stratum> = serde_json::from_value(strata_val)
@@ -796,19 +823,11 @@ fn load_manifest(
 }
 
 /// This system's manifest, to change and record again: the last one applied,
-/// with any stratum that's here but not in it (one added before it was
-/// recorded, say). Only a system no manifest was ever applied to is captured
-/// instead: a capture has no files, theme or settings in it, so recording one
-/// over a real manifest would lose them.
-fn system_manifest() -> serde_json::Value {
-    let captured = export::capture_value();
-    match history::current_json().and_then(|j| serde_json::from_str(&j).ok()) {
-        Some(mut declared) => {
-            export::add_missing_strata(&mut declared, &captured);
-            declared
-        }
-        None => captured,
-    }
+/// with what was changed by hand since. Only a system no manifest was ever
+/// applied to is captured instead: a capture has no files, theme or settings in
+/// it, so recording one over a real manifest would lose them.
+fn system_manifest() -> Result<serde_json::Value> {
+    Ok(serde_json::from_str(&history::with_changes()?.0)?)
 }
 
 /// Fold the packages already explicitly installed on this system into the
@@ -819,10 +838,19 @@ fn system_manifest() -> serde_json::Value {
 /// (no pacman) capture yields nothing, so this is a no-op.
 fn fold_existing_packages(manifest: &mut Manifest, json: String) -> String {
     let existing = export::capture_manifest().packages;
-    let extra: Vec<String> = existing
+    let mut extra: Vec<String> = existing
         .into_iter()
         .filter(|p| !manifest.packages.contains(p))
         .collect();
+    // The other distros' too, where the manifest has that stratum.
+    let strata = manifest::placement::strata(manifest).unwrap_or_default();
+    let by_hand = history::with_changes().map(|(_, changes)| changes).unwrap_or_default();
+    extra.extend(by_hand.into_iter().filter(|c| c.kind == diff::ChangeKind::Added && c.category == "Apps").map(|c| c.detail).filter(
+        |p| {
+            let place = p.split_once(':').map(|(place, _)| place);
+            place.is_some_and(|place| strata.iter().any(|s| s.name == place)) && !manifest.packages.contains(p)
+        },
+    ));
     if extra.is_empty() {
         return json;
     }

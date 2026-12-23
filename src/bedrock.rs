@@ -10,7 +10,7 @@
 //! for the moment after: it applies what had to wait.
 
 use crate::exec::Ctx;
-use crate::manifest::{BedrockSettings, Manifest};
+use crate::manifest::{BedrockSettings, Manifest, System};
 use crate::{branding, brl, history, load, placement};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
@@ -19,8 +19,26 @@ const CONF: &str = "/bedrock/etc/bedrock.conf";
 
 /// The manifest's settings, and where its strata are Bedrock's, what those need.
 pub fn wanted(manifest: &Manifest, ctx: &Ctx) -> BedrockSettings {
-    let bedrock = brl::here(ctx) || std::path::Path::new(CONF).exists();
-    brl::with_pins(&manifest.bedrock, if bedrock { &manifest.strata } else { &[] })
+    let converted = std::path::Path::new(CONF).exists();
+    let bedrock = brl::here(ctx) || converted;
+    let settings = brl::with_pins(&manifest.bedrock, if bedrock { &manifest.strata } else { &[] });
+    if converted { with_locale(settings, &manifest.system) } else { settings }
+}
+
+/// `settings` with the time zone and language Bedrock is to keep. Converting a
+/// system takes them over, and from then on Bedrock's are the ones that count:
+/// it puts /etc/localtime back, and sets LANG for every shell.
+fn with_locale(mut settings: BedrockSettings, system: &System) -> BedrockSettings {
+    let mut say = |key: &str, value: Option<String>| {
+        if let Some(v) = value {
+            settings.entry("locale".into()).or_default().entry(key.into()).or_insert(Value::String(v));
+        }
+    };
+    say("timezone", system.timezone.clone());
+    say("LANG", system.locale.clone());
+    let generated = system.locale.as_ref().filter(|l| l.ends_with(".UTF-8") && !l.starts_with("C."));
+    say("localegen", generated.map(|l| format!("{l} UTF-8")));
+    settings
 }
 
 /// Whether bedrock.conf can hold these settings, without touching it.
@@ -116,6 +134,9 @@ pub fn after_conversion(ctx: &Ctx) -> Result<()> {
     }
     if brl::running() {
         brl::finish(&placement::strata(&manifest)?, ctx)?;
+        if !ctx.dry_run {
+            crate::drift::remember_new_strata(&applied, ctx)?;
+        }
     }
     Ok(())
 }
@@ -230,6 +251,20 @@ timeout = not this one
 
     fn settings(v: Value) -> BedrockSettings {
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn bedrock_keeps_the_time_zone_and_language_too() {
+        let m = Manifest::from_str(
+            r#"{"schema_version":"1.0.0","system":{"timezone":"Asia/Tokyo","locale":"de_DE.UTF-8"},
+                "bedrock":{"locale":{"LANG":"C.UTF-8"}}}"#,
+        )
+        .unwrap();
+        let conf = "[locale]\ntimezone = Europe/Dublin\nlocalegen = en_US.UTF-8 UTF-8\nLANG = en_US.UTF-8\n";
+        let (new, _) = set(conf, &with_locale(m.bedrock.clone(), &m.system)).unwrap();
+        // The block itself has the last word.
+        assert_eq!(new, "[locale]\ntimezone = Asia/Tokyo\nlocalegen = de_DE.UTF-8 UTF-8\nLANG = C.UTF-8\n");
+        assert!(with_locale(Default::default(), &System::default()).is_empty());
     }
 
     #[test]

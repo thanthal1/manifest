@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- What System Snapshots runs with pkexec. Each command has an action of its
+     own, so nothing else gets more than pkexec gives any program. -->
+<policyconfig>
+  <vendor>manifest</vendor>
+  <vendor_url>https://github.com/thanthal1/manifest</vendor_url>
+
+  <action id="os.manifest.view">
+    <description>List saved snapshots</description>
+    <message>Authentication is needed to see this system's snapshots</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/manifest</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">__view</annotate>
+  </action>
+
+  <action id="os.manifest.save">
+    <description>Save a snapshot</description>
+    <message>Authentication is needed to save a snapshot of this system</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/manifest</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">snapshot</annotate>
+  </action>
+
+  <action id="os.manifest.return">
+    <description>Go back to a snapshot</description>
+    <message>Authentication is needed to go back to a snapshot</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/manifest</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">rollback</annotate>
+  </action>
+
+  <action id="os.manifest.versions">
+    <description>Go back to earlier package versions</description>
+    <message>Authentication is needed to go back to earlier versions</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/manifest</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">restore-versions</annotate>
+  </action>
+
+  <action id="os.manifest.hold">
+    <description>Hold or resume updates</description>
+    <message>Authentication is needed to change how this system updates</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/manifest</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">pin-versions</annotate>
+  </action>
+
+</policyconfig>

@@ -12,6 +12,10 @@
 //! strata` all start from it, and `manifest current` prints it. What
 //! [`crate::export`] writes is a view of the machine, not a second one.
 //!
+//! An entry can also be saved without applying anything: [`snapshot`] records
+//! the current manifest with what was changed by hand since ([`crate::drift`]).
+//! Every apply that would write over such changes saves them that way first.
+//!
 //! Secrets are scrubbed before committing (user passwords blanked — rollback
 //! doesn't reset existing accounts anyway), and the repo lives in a root-only
 //! `0700` directory. Manifests can still carry sensitive values elsewhere (a
@@ -21,7 +25,10 @@
 use crate::exec::Ctx;
 use crate::install;
 use crate::manifest::Manifest;
+use crate::{conditions, diff, drift, export, pacman};
 use anyhow::{bail, Context, Result};
+use serde::Serialize;
+use serde_json::Value;
 use std::process::Command;
 
 const DIR: &str = "/var/lib/manifest-os/history";
@@ -38,7 +45,7 @@ pub fn record(manifest_json: &str, name: &str, ctx: &Ctx) {
     let label = if name.is_empty() { "(unnamed)" } else { name };
     let stamp = ctx.output(false, "date", &["+%Y-%m-%d %H:%M:%S"]).unwrap_or_default();
     let msg = format!("apply {label} — {stamp}");
-    if let Err(e) = commit(manifest_json, &msg, ctx) {
+    if let Err(e) = commit(manifest_json, &msg, false, ctx) {
         println!("  · note: couldn't record rollback history ({e:#})");
     }
 }
@@ -77,34 +84,211 @@ pub fn show() -> Result<()> {
 /// The rolled-back manifest is re-synced and then itself recorded, so history
 /// is append-only and you can always roll forward again.
 pub fn rollback(reference: Option<&str>, dry_run: bool) -> Result<()> {
-    let refspec = match reference {
-        None => "HEAD~1".to_string(),
-        Some(r) if !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()) => format!("HEAD~{r}"),
-        Some(r) => r.to_string(),
-    };
-
-    let json = capture_git(&["show", &format!("{refspec}:{FILE}")]).with_context(|| {
+    let refspec = refspec(reference)?;
+    // By its own name: saving what was changed by hand moves the others along.
+    let id = capture_git(&["rev-parse", "--verify", "--quiet", &format!("{refspec}^{{commit}}")]).with_context(|| {
         format!("no recorded manifest at `{refspec}` — run `manifest history` to see what's available")
     })?;
-    let mut manifest = Manifest::from_str(&json)?;
+    let json = manifest_at(id.trim())?;
+    let manifest = resolved(&json)?;
     let label = if manifest.meta.name.is_empty() { "(unnamed)".into() } else { manifest.meta.name.clone() };
+    let ctx = Ctx::new(dry_run);
+    pacman::check_aur_as_root(&manifest, &ctx)?;
 
     println!("↩ Rolling back to {refspec}: \"{label}\"\n");
-    // Re-evaluate `when` conditions against *this* machine's hardware (survey
-    // answers were already baked into the recorded manifest at apply time).
-    let facts = crate::conditions::Facts::detect(&manifest.detect);
-    crate::conditions::resolve(&mut manifest, &facts);
-    let ctx = Ctx::new(dry_run);
-    install::sync(&manifest, &ctx)?;
+    let (now, _) = with_changes()?;
+    keep_changes("going back", &ctx)?;
+    // Only an older setup that has something this one lacks needs the network.
+    if diff::requires_full_return(&manifest, resolved(&now)?) {
+        install::sync(&manifest, &ctx)?;
+    } else {
+        install::reconfigure(&manifest, &ctx)?;
+    }
 
     if !dry_run {
         let stamp = ctx.output(false, "date", &["+%Y-%m-%d %H:%M:%S"]).unwrap_or_default();
-        let msg = format!("rollback to {refspec} ({label}) — {stamp}");
-        if let Err(e) = commit(&json, &msg, &ctx) {
+        let title = title_of(&capture_git(&["show", "--no-patch", "--format=%s", id.trim()]).unwrap_or_default()).1;
+        let msg = format!("rollback to {title} — {stamp}");
+        if let Err(e) = commit(&json, &msg, true, &ctx) {
             println!("  · note: couldn't record the rollback ({e:#})");
         }
     }
     Ok(())
+}
+
+/// Record the system as it is: its manifest, with whatever was changed by hand
+/// since that was applied written into it. Nothing on the system changes.
+pub fn snapshot(name: Option<&str>, ctx: &Ctx) -> Result<()> {
+    let (json, changes) = with_changes()?;
+    print_changes("Changed since the manifest was last applied, now in it", &changes);
+    let name = tidy(name.unwrap_or_default());
+    let name = if name.is_empty() { "Snapshot".to_string() } else { name };
+    if ctx.dry_run {
+        println!("(dry run) would save this as \"{name}\".");
+        return Ok(());
+    }
+    let stamp = ctx.output(false, "date", &["+%Y-%m-%d %H:%M:%S"]).unwrap_or_default();
+    commit(&json, &format!("save {name} — {stamp}"), true, ctx)?;
+    println!("✓ Saved \"{name}\". Go back to it with `manifest rollback`.");
+    Ok(())
+}
+
+/// Before something writes over changes made by hand, save them as an entry of
+/// their own, so there's a way back to them.
+pub fn keep_changes(before: &str, ctx: &Ctx) -> Result<()> {
+    if ctx.dry_run || current_json().is_none() {
+        return Ok(());
+    }
+    let (json, changes) = with_changes()?;
+    if changes.is_empty() {
+        return Ok(());
+    }
+    print_changes("Changed by hand, and saved to the history first", &changes);
+    let stamp = ctx.output(false, "date", &["+%Y-%m-%d %H:%M:%S"]).unwrap_or_default();
+    commit(&json, &format!("keep Changes made by hand, before {before} — {stamp}"), true, ctx)
+}
+
+/// Print what was changed by hand since the manifest was last applied.
+pub fn show_changes() -> Result<()> {
+    let (_, changes) = with_changes()?;
+    if changes.is_empty() {
+        println!("✓ Nothing was changed by hand: this system is what its manifest says.");
+    } else {
+        print_changes("Changed since the manifest was last applied", &changes);
+        println!("Save this with `manifest snapshot`. `manifest rollback 0` puts files and settings back; apps stay.");
+    }
+    Ok(())
+}
+
+fn print_changes(title: &str, changes: &[diff::Change]) {
+    if changes.is_empty() {
+        return;
+    }
+    println!("{title}:");
+    for c in changes {
+        println!("  {} {}: {}", c.kind.sign(), c.category, c.detail);
+    }
+    println!();
+}
+
+/// This system's manifest with what was changed by hand written into it, and
+/// what that was. One that never had a manifest is captured instead.
+pub fn with_changes() -> Result<(String, Vec<diff::Change>)> {
+    let captured = export::capture_value();
+    let (mut root, changes) = match current_json() {
+        Some(json) => {
+            let mut root: Value = serde_json::from_str(&json).context("reading the recorded manifest")?;
+            // First the strata someone added, so packages have a place to go.
+            export::add_missing_strata(&mut root, &captured);
+            let changes = drift::fold(&mut root, &captured);
+            (root, changes)
+        }
+        None => (captured, Vec::new()),
+    };
+    if let Some(o) = root.as_object_mut() {
+        o.retain(|_, v| !v.is_null());
+    }
+    Ok((serde_json::to_string_pretty(&root)? + "\n", changes))
+}
+
+/// The manifest recorded in an entry.
+fn manifest_at(id: &str) -> Result<String> {
+    capture_git(&["show", &format!("{id}:{FILE}")])
+}
+
+/// A recorded manifest with its `when`s decided on *this* machine. Survey
+/// answers were already baked into it when it was applied.
+fn resolved(json: &str) -> Result<Manifest> {
+    let mut manifest = Manifest::from_str(json)?;
+    let facts = conditions::Facts::detect(&manifest.detect);
+    conditions::resolve(&mut manifest, &facts);
+    Ok(manifest)
+}
+
+/// A git revision from what someone typed: a short number N is "N ago". Refuses
+/// anything git could take for an option.
+pub(crate) fn refspec(reference: Option<&str>) -> Result<String> {
+    let r = reference.unwrap_or("1").trim();
+    if !r.is_empty() && r.len() <= 4 && r.chars().all(|c| c.is_ascii_digit()) {
+        return Ok(format!("HEAD~{r}"));
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || "~^_./-".contains(c);
+    if r.is_empty() || r.starts_with('-') || !r.chars().all(plain) {
+        bail!("`{r}` isn't an entry of the history — `manifest history` lists them");
+    }
+    Ok(r.to_string())
+}
+
+/// A name someone gave, as one short line.
+fn tidy(name: &str) -> String {
+    let line: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    line.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect()
+}
+
+// ---------------------------------------------------------------------------
+// for front-ends
+// ---------------------------------------------------------------------------
+
+/// One entry, for a list.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Entry {
+    pub id: String,
+    /// ISO 8601.
+    pub date: String,
+    pub title: String,
+    /// `applied`, `saved` by someone, `kept` before an apply, or `returned` to.
+    /// Package versions are `versions`.
+    pub kind: &'static str,
+}
+
+/// What kind of entry a commit's subject says it is, and its title.
+fn title_of(subject: &str) -> (&'static str, String) {
+    let subject = subject.trim();
+    let bare = subject.rsplit_once(" — ").map_or(subject, |(t, _)| t);
+    let kinds = [("apply ", "applied"), ("save ", "saved"), ("keep ", "kept"), ("rollback to ", "returned")];
+    kinds
+        .iter()
+        .find_map(|(prefix, kind)| Some((*kind, bare.strip_prefix(prefix)?.to_string())))
+        .unwrap_or(("applied", bare.to_string()))
+}
+
+/// Entries from `git log --format=%H%x09%cI%x09%s`.
+pub(crate) fn entries(log: &str, title: impl Fn(&str) -> (&'static str, String)) -> Vec<Entry> {
+    log.lines()
+        .filter_map(|l| {
+            let mut parts = l.splitn(3, '\t');
+            let (id, date, subject) = (parts.next()?.to_string(), parts.next()?.to_string(), parts.next()?);
+            let (kind, title) = title(subject);
+            Some(Entry { id, date, title, kind })
+        })
+        .collect()
+}
+
+/// What System Snapshots shows, as JSON. It's all a user may see without a
+/// password: names and paths, never what's in a file. With an entry's full id,
+/// what going back to it would change instead.
+pub fn view(id: Option<&str>) -> Result<Value> {
+    let (json, by_hand) = with_changes()?;
+    if let Some(id) = id {
+        if id.len() != 40 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+            bail!("not the id of an entry");
+        }
+        let (old, now) = (resolved(&manifest_at(id)?)?, resolved(&json)?);
+        let changes = diff::compute(&old, Some(&now));
+        return Ok(serde_json::json!({ "changes": changes, "downloads": diff::requires_full_return(&old, now) }));
+    }
+    let log = capture_git(&["log", "--format=%H%x09%cI%x09%s"]).unwrap_or_default();
+    let now = resolved(&json)?;
+    Ok(serde_json::json!({
+        "name": now.meta.name,
+        "desktop": now.desktop,
+        "packages": now.packages.len(),
+        "strata": crate::placement::strata(&now)?.iter().map(|s| &s.name).collect::<Vec<_>>(),
+        "by_hand": by_hand,
+        "entries": entries(&log, title_of),
+        "versions": crate::pkglock::entries(),
+        "held": crate::pkglock::pin_status(),
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -112,19 +296,28 @@ pub fn rollback(reference: Option<&str>, dry_run: bool) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 /// Write the scrubbed manifest and commit it (only if it actually changed from
-/// the last recorded state). Assumes a non-dry-run `ctx`.
-fn commit(manifest_json: &str, message: &str, ctx: &Ctx) -> Result<()> {
+/// the last recorded state, or it's to be recorded `always`). Assumes a
+/// non-dry-run `ctx`.
+fn commit(manifest_json: &str, message: &str, always: bool, ctx: &Ctx) -> Result<()> {
     ensure_repo(ctx)?;
     let scrubbed = scrub_secrets(manifest_json)?;
     ctx.write_root(&format!("{DIR}/{FILE}"), &scrubbed)?;
     ctx.sudo("git", &["-C", DIR, "add", FILE])?;
     // `diff --cached --quiet` exits 0 when nothing is staged-different.
-    if ctx.check("sudo", &["git", "-C", DIR, "diff", "--cached", "--quiet"]) {
+    if !always && ctx.check("sudo", &["git", "-C", DIR, "diff", "--cached", "--quiet"]) {
         println!("  · manifest unchanged — nothing new to record");
-        return Ok(());
+        return remember(&scrubbed, ctx);
     }
-    ctx.sudo("git", &["-C", DIR, "commit", "-q", "-m", message])?;
+    ctx.sudo("git", &["-C", DIR, "commit", "-q", "--allow-empty", "-m", message])?;
     println!("  · recorded to manifest history (undo with `manifest rollback`)");
+    remember(&scrubbed, ctx)
+}
+
+/// Whatever is on the system now is what this manifest stands for.
+fn remember(manifest_json: &str, ctx: &Ctx) -> Result<()> {
+    if let Err(e) = drift::remember(manifest_json, ctx) {
+        println!("  · note: changes made by hand from here on can't be told apart ({e:#})");
+    }
     Ok(())
 }
 
@@ -156,6 +349,12 @@ pub fn scrub_secrets(json: &str) -> Result<String> {
         }
     }
     Ok(serde_json::to_string_pretty(&v)? + "\n")
+}
+
+/// A file only root can read, as text.
+pub(crate) fn read_root(path: &str) -> Option<String> {
+    let out = Command::new("sudo").args(["cat", "--", path]).stderr(std::process::Stdio::null()).output().ok()?;
+    out.status.success().then(|| String::from_utf8(out.stdout).ok())?
 }
 
 /// Run `sudo git -C DIR <args>` and capture stdout. Read-only helper, so it
@@ -210,20 +409,27 @@ mod tests {
         assert_eq!(v["packages"][0], "vim");
     }
 
-    // The ref-resolution rule rollback() uses, factored for testing.
-    fn refspec(reference: Option<&str>) -> String {
-        match reference {
-            None => "HEAD~1".to_string(),
-            Some(r) if !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()) => format!("HEAD~{r}"),
-            Some(r) => r.to_string(),
+    #[test]
+    fn a_reference_is_a_count_or_a_revision_and_never_an_option() {
+        let of = |r| refspec(r).unwrap();
+        assert_eq!(of(None), "HEAD~1");
+        assert_eq!(of(Some("3")), "HEAD~3");
+        assert_eq!(of(Some("HEAD~2")), "HEAD~2");
+        assert_eq!(of(Some("a1b2c3d")), "a1b2c3d");
+        assert_eq!(of(Some("1234567")), "1234567"); // a short hash without letters
+        for bad in ["", "--output=/etc/passwd", "HEAD:manifest.json", "a b"] {
+            assert!(refspec(Some(bad)).is_err(), "{bad}");
         }
     }
 
     #[test]
-    fn rollback_ref_defaults_and_number_shorthand() {
-        assert_eq!(refspec(None), "HEAD~1");
-        assert_eq!(refspec(Some("3")), "HEAD~3");
-        assert_eq!(refspec(Some("HEAD~2")), "HEAD~2");
-        assert_eq!(refspec(Some("a1b2c3d")), "a1b2c3d");
+    fn entries_say_what_they_are() {
+        let log = "aa\t2026-12-23T10:00:00+00:00\tsave Before — the change — 2026-12-23 10:00:00\n\
+                   bb\t2026-12-22T10:00:00+00:00\tapply laptop — 2026-12-22 10:00:00\n\
+                   cc\t2026-12-21T10:00:00+00:00\trollback to laptop — 2026-12-21 10:00:00\n";
+        let got: Vec<_> = entries(log, title_of).into_iter().map(|e| (e.id, e.kind, e.title)).collect();
+        let want = [("aa", "saved", "Before — the change"), ("bb", "applied", "laptop"), ("cc", "returned", "laptop")];
+        assert_eq!(got, want.map(|(id, kind, title)| (id.to_string(), kind, title.to_string())));
+        assert_eq!(tidy("  two\nlines\t here "), "two lines here");
     }
 }

@@ -150,8 +150,15 @@ pub fn remove_stratum(root: &mut Value, name: &str) -> bool {
     let Some(obj) = root.as_object_mut() else {
         return false;
     };
+    // A package that names it would have the next sync build it again.
+    let mut named = false;
+    if let Some(packages) = obj.get_mut("packages").and_then(Value::as_array_mut) {
+        let before = packages.len();
+        packages.retain(|p| p.as_str().and_then(|p| p.split_once(':')).is_none_or(|(place, _)| place.trim() != name));
+        named = packages.len() != before;
+    }
     let Some(arr) = obj.get_mut("strata").and_then(Value::as_array_mut) else {
-        return false;
+        return named;
     };
     let before = arr.len();
     arr.retain(|s| s.get("name").and_then(Value::as_str) != Some(name));
@@ -159,7 +166,7 @@ pub fn remove_stratum(root: &mut Value, name: &str) -> bool {
     if arr.is_empty() {
         obj.remove("strata");
     }
-    removed
+    removed || named
 }
 
 /// Build the manifest describing the current system.
@@ -214,7 +221,12 @@ fn capture() -> Value {
     }
 
     // desktop + display manager.
-    let is_installed = |p: &str| is_pkg_installed(p);
+    // Asked once for all of them, as each `pacman` takes a quarter of a second
+    // on Bedrock Linux. It names those nothing here is or provides (`niri-git`
+    // is a niri).
+    let asked: Vec<&str> = ["-T", "dkms"].into_iter().chain(desktop::signatures()).collect();
+    let missing = lines_of(&pacman(&asked));
+    let is_installed = |p: &str| !installed.is_empty() && !missing.iter().any(|m| m == p);
     let desktop = desktop::detect_installed(is_installed);
     if let Some(d) = desktop {
         m.insert("desktop".into(), json!(d));
@@ -235,7 +247,7 @@ fn capture() -> Value {
     }
     // A kernel's headers are implied only where dkms is installed (the engine
     // adds them then); anywhere else they were asked for, so they're kept.
-    let has_dkms = is_pkg_installed("dkms");
+    let has_dkms = is_installed("dkms");
     for k in kernel::catalog() {
         skip.push(k.package.to_string());
         if has_dkms {
@@ -496,9 +508,15 @@ fn parse_kv(content: &str, key: &str) -> Option<String> {
 /// The IANA timezone from the `/etc/localtime` symlink (everything after
 /// `zoneinfo/`), e.g. `America/New_York`.
 fn timezone() -> Option<String> {
-    let target = std::fs::read_link("/etc/localtime").ok()?;
-    let s = target.to_string_lossy();
-    s.split_once("zoneinfo/").map(|(_, tz)| tz.to_string())
+    // On Bedrock Linux it's a link to a link.
+    let mut link = Path::new("/etc/localtime").to_path_buf();
+    for _ in 0..4 {
+        link = std::fs::read_link(&link).ok()?;
+        if let Some((_, tz)) = link.to_string_lossy().split_once("zoneinfo/") {
+            return Some(tz.to_string());
+        }
+    }
+    None
 }
 
 fn read_trim(path: &str) -> Option<String> {
@@ -527,14 +545,6 @@ fn installed_explicit() -> Vec<String> {
     v.retain(|p| !p.ends_with("-debug"));
     v.sort();
     v
-}
-
-fn is_pkg_installed(pkg: &str) -> bool {
-    Command::new("pacman")
-        .args(["-Qq", pkg])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
 }
 
 /// Packages the installer/base system provides implicitly — the members of the

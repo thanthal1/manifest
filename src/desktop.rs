@@ -160,6 +160,11 @@ pub fn catalog() -> &'static [Recipe] {
     CATALOG
 }
 
+/// The package that gives each desktop away.
+pub fn signatures() -> impl Iterator<Item = &'static str> {
+    CATALOG.iter().filter_map(|r| r.core.first().copied())
+}
+
 /// Detect which catalog desktop is installed, given a predicate that answers
 /// "is this package installed?". Matches on each recipe's signature package
 /// (the first entry of its `core`, the defining one — `gnome-shell`,

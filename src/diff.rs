@@ -10,15 +10,26 @@
 use crate::manifest::{Manifest, Theme, Wallpaper};
 
 /// Whether a change adds something, removes it, or alters a value.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ChangeKind {
     Added,
     Removed,
     Changed,
 }
 
+impl ChangeKind {
+    pub fn sign(self) -> char {
+        match self {
+            ChangeKind::Added => '+',
+            ChangeKind::Removed => '-',
+            ChangeKind::Changed => '~',
+        }
+    }
+}
+
 /// One difference between two manifests, in plain language.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Change {
     pub kind: ChangeKind,
     /// e.g. "Desktop", "Apps", "Theme".
@@ -71,12 +82,42 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
         ));
     }
 
+    // By name only: what's in a file is nobody's business but root's.
+    let files = |m: &Manifest| m.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+    list_changes(&mut out, "Files", &files(old), &files(new));
+    for f in &new.files {
+        let was = old.files.iter().find(|o| o.path == f.path);
+        if was.is_some_and(|o| (&o.content, &o.source, &o.mode, &o.owner) != (&f.content, &f.source, &f.mode, &f.owner)) {
+            out.push(changed("Files", &f.path));
+        }
+    }
+    for (what, same) in [
+        ("Config snippets", format!("{:?}", old.snippets) == format!("{:?}", new.snippets)),
+        ("Dotfiles", format!("{:?}", old.dotfiles) == format!("{:?}", new.dotfiles)),
+        ("Touchpad gestures", format!("{:?}", old.gestures) == format!("{:?}", new.gestures)),
+    ] {
+        if !same {
+            out.push(changed(what, "settings changed"));
+        }
+    }
+
     list_changes(&mut out, "Services", &old.services.system, &new.services.system);
     let old_users: Vec<String> = old.users.iter().map(|u| u.name.clone()).collect();
     let new_users: Vec<String> = new.users.iter().map(|u| u.name.clone()).collect();
     list_changes(&mut out, "Users", &old_users, &new_users);
 
     out
+}
+
+/// Whether going back from `current` to `old` needs the full pipeline. An apply
+/// never uninstalls or switches off, so an app or a service only `current` has
+/// is no work.
+pub fn requires_full_return(old: &Manifest, mut current: Manifest) -> bool {
+    let keep = |now: &mut Vec<String>, old: &[String]| now.retain(|x| old.contains(x));
+    keep(&mut current.packages, &old.packages);
+    keep(&mut current.services.system, &old.services.system);
+    keep(&mut current.services.user, &old.services.user);
+    requires_full_apply(old, Some(&current))
 }
 
 /// Whether applying `new` over `current` needs the **full** pipeline (package
@@ -330,6 +371,22 @@ mod tests {
 
     fn parse(json: &str) -> Manifest {
         Manifest::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn files_show_by_name_and_going_back_only_works_for_what_is_missing() {
+        let m = |rest: &str| Manifest::from_str(&format!(r#"{{"schema_version":"1.0.0",{rest}}}"#)).unwrap();
+        let old = m(r#""packages":["vim"],"files":[{"path":"/etc/a","content":"secret"},{"path":"/etc/b"}]"#);
+        let now = r#""packages":["vim","htop"],"services":{"system":["cups"]},"files":[{"path":"/etc/a","content":"x"},{"path":"/etc/c"}]"#;
+        let told: Vec<_> = compute(&old, Some(&m(now)))
+            .into_iter()
+            .filter(|c| c.category == "Files")
+            .map(|c| format!("{}{}", c.kind.sign(), c.detail))
+            .collect();
+        assert_eq!(told, ["+/etc/b", "-/etc/c", "~/etc/a"]);
+        assert!(!requires_full_return(&old, m(now)));
+        assert!(requires_full_return(&m(r#""packages":["emacs"]"#), m(now)));
+        assert!(requires_full_return(&m(r#""desktop":"sway""#), m(now)));
     }
 
     #[test]

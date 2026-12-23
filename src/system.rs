@@ -91,7 +91,11 @@ fn set_timezone(tz: &str, ctx: &Ctx) -> Result<()> {
     if !ctx.dry_run && !ctx.check("test", &["-e", &target]) {
         bail!("unknown timezone `{tz}` — no such file {target}");
     }
-    ctx.sudo("ln", &["-sf", &target, "/etc/localtime"])?;
+    // Bedrock has a link of its own there, to the zone in its settings
+    // ([`crate::bedrock::wanted`]), and puts it back.
+    if !crate::brl::running() {
+        ctx.sudo("ln", &["-sf", &target, "/etc/localtime"])?;
+    }
     // RTC sync — best-effort. Fails where there is no hardware clock (some
     // containers/chroots); that must not abort the install.
     if let Err(e) = ctx.sudo("hwclock", &["--systohc"]) {

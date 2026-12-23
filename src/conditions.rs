@@ -197,8 +197,12 @@ fn settle_when(
 /// overwrite generated files, so a merged duplicate is harmless.
 pub fn resolve(manifest: &mut Manifest, facts: &Facts) {
     // 1) Overlays whose `when` holds contribute their slice of manifest.
+    let mut facts = facts.clone();
     for ov in std::mem::take(&mut manifest.conditional) {
-        if !ov.when.holds(facts) {
+        // The manifest's own, or one an overlay before this one chose.
+        let has_desktop = manifest.desktop.as_deref().is_some_and(|d| !d.is_empty()).to_string();
+        facts.map.entry("has_desktop".into()).and_modify(|v| v.clone_from(&has_desktop)).or_insert(has_desktop);
+        if !ov.when.holds(&facts) {
             continue;
         }
         manifest.packages.extend(ov.packages);
@@ -230,7 +234,7 @@ pub fn resolve(manifest: &mut Manifest, facts: &Facts) {
     // 2) Per-file `when` (including files just merged from overlays).
     manifest
         .files
-        .retain(|f| f.when.as_ref().map(|c| c.holds(facts)).unwrap_or(true));
+        .retain(|f| f.when.as_ref().map(|c| c.holds(&facts)).unwrap_or(true));
 }
 
 // ---------------------------------------------------------------------------
@@ -506,6 +510,20 @@ mod tests {
         assert!(!m.packages.contains(&"should-not-appear".to_string()));
         assert_eq!(m.post_install, vec!["nvidia-xconfig".to_string()]);
         assert!(m.conditional.is_empty());
+    }
+
+    #[test]
+    fn a_condition_can_ask_for_a_desktop() {
+        let of = |desktop: &str| {
+            let mut m = parse(&format!(
+                r#"{{"schema_version":"1.0.0",{desktop}
+                "conditional":[{{"when":{{"has_desktop":true}},"packages":["app"]}},{{"when":{{"has_desktop":false}},"packages":["none"]}}]}}"#
+            ));
+            resolve(&mut m, &Facts::default());
+            m.packages
+        };
+        assert_eq!(of(r#""desktop":"gnome","#), ["app"]);
+        assert_eq!(of(""), ["none"]);
     }
 
     #[test]

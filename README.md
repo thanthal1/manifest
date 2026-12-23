@@ -359,7 +359,8 @@ being a fixed snapshot:
     runs: a `when` naming a later question, or a value the question can't
     take, is an error.
 - **`detect`** — auto-detected facts (`gpu`, `cpu`, `virt`, `is_vm`, `firmware`,
-  `scale`) exposed as tokens.
+  `scale`) exposed as tokens. A `when` can also ask `has_desktop`: whether the
+  manifest sets up a desktop.
 - **`when`** — gate a `conditional` overlay, or any single `files` entry, on
   those facts.
   - `{ "gpu": "nvidia", "is_vm": false }` needs every key to match (AND).
@@ -378,9 +379,10 @@ being a fixed snapshot:
 
 `display.scale` scales the desktop, cursor and lock screen for HiDPI panels; set
 it to `"{{scale}}"` to auto-detect from the panel resolution. A manifest can also
-expose a **`settings`** block — the same question format as `survey`, but editable
-*after* install from the System Snapshots app, so a well-authored manifest doubles
-as a settings panel (scale, accent colour, wallpaper, opacity, …):
+expose a **`settings`** block — the same question format as `survey`, but for
+changing *after* the install, so a well-authored manifest can double as a settings
+panel (scale, accent colour, wallpaper, opacity, …). System Snapshots doesn't show
+them yet:
 
 ```json
 "display":  { "scale": "{{scale}}" },
@@ -715,7 +717,7 @@ with file operations (so they also work inside `arch-chroot`):
 |---|---|
 | `hostname` | writes `/etc/hostname` + the `/etc/hosts` loopback block |
 | `locale` | uncomments it in `/etc/locale.gen`, runs `locale-gen`, sets `/etc/locale.conf` |
-| `timezone` | symlinks `/etc/localtime` (validated), syncs the RTC (best-effort) |
+| `timezone` | symlinks `/etc/localtime` (validated), syncs the RTC (best-effort). On Bedrock Linux, which keeps that link itself, it's set in `bedrock.conf`, and so is `locale`. |
 | `keyboard` | the layout as XKB names it (`us`, `gb`, `de`). Written to `/etc/X11/xorg.conf.d/00-keyboard.conf` (systemd-localed, GNOME, Plasma, Xorg) and as `XKB_DEFAULT_LAYOUT` (wlroots compositors such as sway, when their config names no layout). Also sets the console keymap that systemd pairs with it, unless `keymap` is set. A compositor config that sets its own layout (Hyprland's `kb_layout`, niri's `xkb`) keeps it. |
 | `keymap` | the console's own keymap, written to `/etc/vconsole.conf`. Only needed when it differs from what `keyboard` picks. On a system whose initramfs asks for a disk passphrase, a new keymap rebuilds it, so it asks with that layout. |
 | `kernel` | see below |
@@ -826,8 +828,8 @@ from undone:
 - **Manifests.** Every `install` and `sync` commits the applied manifest to a
   root-only git repo (`/var/lib/manifest-os/history`; every install includes
   git for it), with user passwords
-  scrubbed. `manifest diff` previews a change, `manifest history` lists past
-  ones, and `manifest rollback [N | ref]` re-applies an earlier manifest.
+  scrubbed. `manifest diff FILE` previews a change, `manifest history` lists past
+  ones, and `manifest rollback [N | ref]` goes back to an earlier manifest.
   The recorded manifest has the survey's answers settled in it: a
   `conditional` or file that an answer ruled out is dropped, and one an
   answer let in keeps only its hardware conditions, which a rollback checks
@@ -835,6 +837,21 @@ from undone:
   - `manifest current` prints the newest one: *the* manifest of this system.
     It's the only copy the engine keeps, and what `diff`, `rollback` and
     `strata add` start from.
+- **Changes made by hand.** An app installed with `pacman` or `apt`, a service
+  switched on, an edited file: the manifest doesn't know about them.
+  - `manifest diff` without a file shows them.
+  - `manifest snapshot [NAME]` writes them into the manifest and records it, so
+    the system and its manifest agree again. Nothing on the system changes.
+  - `sync`, `reconfigure` and `rollback` record them first, as an entry of their
+    own, so there's always a way back to how things were.
+  - It sees packages (Arch's, and those of Debian, Ubuntu, Alpine and Fedora
+    strata on Bedrock Linux), services, the `system` block, and the files a
+    manifest manages. It doesn't see users, themes, Flatpak or Android apps, a
+    managed file that was deleted, or anyone's own files.
+- **What a rollback does.** Files and settings go back to what the earlier
+  manifest says. Apps installed and services switched on since stay, and any it
+  names that are gone or off come back. Something only the AUR has can't be built as
+  root, so a rollback run as root that needs it stops before changing anything.
 - **Package versions.** After every pacman transaction, a hook records the
   exact version of every package, AUR included, in
   `/var/lib/manifest-os/versions`.
@@ -872,12 +889,13 @@ manifest describe <file.json> [--answers a.json]   # what it builds + its survey
 manifest packages <file.json> [--answers a.json]   # the packages an install would ask for, as JSON
 manifest packages <file.json> --check       # look every one up, without changing anything
 manifest export  [-o out.json] [--install-hook]   # capture the running system into a manifest
-manifest diff    <file.json>               # preview what applying would change
+manifest diff    [<file.json>]             # preview what applying would change, or what was changed by hand
+manifest snapshot [<name>] [--dry-run]     # save what was changed by hand into this system's manifest
 manifest sync    <file.json>               # re-apply an edited manifest (full)
 manifest reconfigure <file.json>           # targeted re-apply for settings/config-only edits
 manifest current                           # print this system's manifest: the last one applied
 manifest history [--versions]              # applied manifests, or package-version snapshots
-manifest rollback [<ref> | N] [--dry-run]  # re-apply an earlier manifest
+manifest rollback [<ref> | N] [--dry-run]  # go back to an earlier manifest
 manifest restore-versions [<ref>]          # put back the package versions from a snapshot
 manifest pin-versions [on | off]           # hold every package at its version, or resume
 manifest update [--dry-run]                # update Arch, strata, Bedrock Linux, Flatpak, Waydroid
