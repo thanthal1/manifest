@@ -816,6 +816,7 @@ manifest install <file.json> [--dry-run] [--answers a.json]   # apply a manifest
 manifest verify  <file.json>               # validate structure + schema version
 manifest describe <file.json> [--answers a.json]   # what it builds + its survey, as JSON; checks answers
 manifest packages <file.json> [--answers a.json]   # the packages an install would ask for, as JSON
+manifest packages <file.json> --check       # look every one up, without changing anything
 manifest export  [-o out.json] [--install-hook]   # capture the running system into a manifest
 manifest diff    <file.json>               # preview what applying would change
 manifest sync    <file.json>               # re-apply an edited manifest (full)

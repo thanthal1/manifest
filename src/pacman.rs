@@ -6,7 +6,7 @@
 use crate::exec::Ctx;
 use crate::kernel::Kernel;
 use crate::manifest::Manifest;
-use anyhow::Result;
+use anyhow::{bail, Result};
 use std::collections::HashSet;
 
 const PACMAN_CONF: &str = "/etc/pacman.conf";
@@ -373,6 +373,16 @@ pub fn install_packages(
     if aur.is_empty() {
         println!("  · no AUR packages to install — skipping the paru bootstrap");
         return Ok(());
+    }
+
+    // A name the AUR doesn't have either would only fail once paru is built. If
+    // the AUR can't be asked, go on: paru says what's wrong.
+    if !ctx.dry_run {
+        if let Ok(unknown) = crate::lookup::unknown(&aur, &[]) {
+            if !unknown.is_empty() {
+                bail!(crate::lookup::not_found(&unknown));
+            }
+        }
     }
 
     println!("  · {} from the AUR → bootstrapping paru first", aur.len());

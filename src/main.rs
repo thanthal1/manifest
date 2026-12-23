@@ -12,7 +12,7 @@ use clap::{Parser, Subcommand};
 use manifest::exec::Ctx;
 use manifest::manifest::Manifest;
 use manifest::{
-    android, desktop, diff, export, history, install, kernel, load, pacman, pkglock, strata,
+    android, desktop, diff, export, history, install, kernel, load, lookup, pacman, pkglock, strata,
     survey, update, winapps, wincompat, windows as winapps_wine,
 };
 use std::path::PathBuf;
@@ -66,6 +66,10 @@ enum Command {
     Packages {
         /// Path to a manifest.json.
         file: PathBuf,
+        /// Look each one up in the repositories and the AUR instead, and fail
+        /// if one doesn't exist. Downloads the package lists; asks for sudo.
+        #[arg(long)]
+        check: bool,
         /// A JSON object of survey answers.
         #[arg(long)]
         answers: Option<PathBuf>,
@@ -510,10 +514,14 @@ fn run() -> Result<()> {
                 history::show()
             }
         }
-        Command::Packages { file, answers } => {
+        Command::Packages { file, check, answers } => {
             let raw = std::fs::read_to_string(&file).with_context(|| format!("reading manifest at {}", file.display()))?;
             let answers = answers.as_deref().map(survey::read_answers).transpose()?.unwrap_or_default();
-            let (packages, repos) = install::packages(&load::load(&raw, &answers, false)?.manifest)?;
+            let manifest = load::load(&raw, &answers, false)?.manifest;
+            if check {
+                return lookup::check(&manifest, &Ctx::new(false));
+            }
+            let (packages, repos) = install::packages(&manifest)?;
             println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "repos": repos, "packages": packages }))?);
             Ok(())
         }
