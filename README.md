@@ -656,7 +656,9 @@ new kernel needs a restart.
 
 The engine updates with the rest if it was installed as a package:
 [`packaging/build.sh`](packaging/build.sh) makes one, and
-[`packaging/repo.sh`](packaging/repo.sh) a signed repository to serve it from.
+[`packaging/repo.sh`](packaging/repo.sh) a signed repository to serve it from,
+and [`packaging/publish.sh`](packaging/publish.sh) puts that on GitHub. The key
+is [`packaging/key.asc`](packaging/key.asc).
 
 ## Missing commands and foreign files
 
