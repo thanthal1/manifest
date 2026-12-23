@@ -10,9 +10,10 @@
 
 use anyhow::{bail, Result};
 use std::io::Write;
+use std::os::unix::fs::MetadataExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// `sudo`, plus `-A` when there is no terminal to type a password into.
 ///
@@ -30,6 +31,18 @@ fn sudo_command() -> Command {
     if std::env::var_os("SUDO_ASKPASS").is_some() && std::fs::File::open("/dev/tty").is_err() {
         c.arg("-A");
     }
+    c
+}
+
+/// `program` as root. Someone who is root already doesn't go through `sudo`, which
+/// takes longer to start than most of what it runs.
+fn as_root(program: &str) -> Command {
+    static ROOT: OnceLock<bool> = OnceLock::new();
+    if *ROOT.get_or_init(|| std::fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0)) {
+        return Command::new(program);
+    }
+    let mut c = sudo_command();
+    c.arg(program);
     c
 }
 
@@ -84,9 +97,7 @@ impl Ctx {
             return Ok(());
         }
         let mut cmd = if root {
-            let mut c = sudo_command();
-            c.arg(program);
-            c
+            as_root(program)
         } else {
             Command::new(program)
         };
@@ -107,8 +118,8 @@ impl Ctx {
             return Ok(());
         }
         let mut cmd = if root {
-            let mut c = sudo_command();
-            c.args(["sh", "-c"]);
+            let mut c = as_root("sh");
+            c.arg("-c");
             c
         } else {
             let mut c = Command::new("sh");
@@ -133,17 +144,17 @@ impl Ctx {
         }
         if let Some(parent) = std::path::Path::new(path).parent() {
             let parent = parent.to_string_lossy();
-            let status = sudo_command().args(["mkdir", "-p", &parent]).status();
+            let status = as_root("mkdir").args(["-p", &parent]).status();
             if !matches!(status, Ok(s) if s.success()) {
                 bail!("failed to create directory {parent}");
             }
         }
-        let mut child = sudo_command()
-            .args(["tee", path])
+        let mut child = as_root("tee")
+            .arg(path)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()
-            .map_err(|e| anyhow::anyhow!("failed to launch `sudo tee`: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("failed to launch `tee`: {e}"))?;
         child
             .stdin
             .take()
@@ -165,9 +176,7 @@ impl Ctx {
             return Ok(String::new());
         }
         let mut cmd = if root {
-            let mut c = sudo_command();
-            c.arg(program);
-            c
+            as_root(program)
         } else {
             Command::new(program)
         };
@@ -206,8 +215,7 @@ impl Ctx {
         if self.dry_run {
             return Ok(());
         }
-        let mut child = sudo_command()
-            .arg("chpasswd")
+        let mut child = as_root("chpasswd")
             .stdin(Stdio::piped())
             .spawn()
             .map_err(|e| anyhow::anyhow!("failed to launch chpasswd: {e}"))?;
@@ -233,8 +241,8 @@ impl Ctx {
         if self.dry_run {
             return Ok(());
         }
-        let mut child = sudo_command()
-            .args(["arch-chroot", root, "chpasswd"])
+        let mut child = as_root("arch-chroot")
+            .args([root, "chpasswd"])
             .stdin(Stdio::piped())
             .spawn()
             .map_err(|e| anyhow::anyhow!("failed to launch chpasswd: {e}"))?;
@@ -259,8 +267,7 @@ impl Ctx {
         if self.dry_run {
             return Ok(());
         }
-        let mut child = sudo_command()
-            .arg("cryptsetup")
+        let mut child = as_root("cryptsetup")
             .args(args)
             .stdin(Stdio::piped())
             .spawn()
@@ -302,8 +309,7 @@ impl Ctx {
         if self.dry_run {
             return false;
         }
-        let mut c = sudo_command();
-        c.arg(program)
+        as_root(program)
             .args(args)
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -21,6 +21,7 @@ use crate::manifest::{FileSpec, Manifest};
 use crate::{brl, export, files, history, placement};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
@@ -93,7 +94,7 @@ impl State {
                 .iter()
                 .filter_map(|(key, _)| Some((key.to_string(), seen["system"][key].as_str()?.to_string())))
                 .collect(),
-            files: managed(manifest).iter().filter_map(|(_, f)| Some((f.path.clone(), read(f)?))).collect(),
+            files: read(managed(manifest).into_iter().map(|(_, f)| f)),
         }
     }
 }
@@ -113,13 +114,43 @@ fn managed(manifest: &Manifest) -> Vec<(usize, FileSpec)> {
         .collect()
 }
 
-/// A managed file's text now. One in someone's home is read as them: they could
-/// have made it a link to a file they can't open.
-fn read(f: &FileSpec) -> Option<String> {
-    let home = f.path.strip_prefix("/home/").and_then(|r| r.split('/').next());
-    let owner = home.or_else(|| f.owner.as_deref().map(|o| o.split(':').next().unwrap_or(o))).unwrap_or("root");
-    let out = Command::new("sudo").args(["-u", owner, "--", "cat", "--", &f.path]).output().ok()?;
-    (out.status.success() && out.stdout.len() <= LARGEST).then(|| String::from_utf8(out.stdout).ok())?
+/// The managed files' text now, of those that are text. One in someone's home is
+/// read as them: they could have made it a link to a file they can't open.
+fn read(files: impl Iterator<Item = FileSpec>) -> BTreeMap<String, String> {
+    let mut by_owner: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for f in files {
+        let home = f.path.strip_prefix("/home/").and_then(|r| r.split('/').next());
+        let owner = home.or_else(|| f.owner.as_deref().map(|o| o.split(':').next().unwrap_or(o))).unwrap_or("root");
+        by_owner.entry(owner.to_string()).or_default().push(f.path);
+    }
+    let mut texts = BTreeMap::new();
+    for (owner, paths) in by_owner {
+        let cat = |paths: &[String]| {
+            Command::new("sudo").args(["-u", &owner, "--", "sh", "-c", CAT, "sh"]).args(paths).output().map(|o| o.stdout)
+        };
+        // All at once, as every sudo takes a while.
+        let mut found = cat(&paths).ok().and_then(|out| split(&out, paths.len()));
+        if found.is_none() {
+            // One isn't text, and has a NUL of its own.
+            found = paths.iter().map(|p| Some(split(&cat(std::slice::from_ref(p)).ok()?, 1).and_then(|mut t| t.remove(0)))).collect();
+        }
+        texts.extend(paths.into_iter().zip(found.into_iter().flatten()).filter_map(|(p, t)| Some((p, t?))));
+    }
+    texts
+}
+
+/// Prints each file behind a `+`, or `-` if there's none to read, and a NUL.
+const CAT: &str = r#"for f; do if [ -f "$f" ] && [ -r "$f" ]; then printf +; cat -- "$f"; else printf -- -; fi; printf '\0'; done"#;
+
+/// What [`CAT`] printed for `count` files; `None` if that's not how many it is.
+fn split(out: &[u8], count: usize) -> Option<Vec<Option<String>>> {
+    let parts: Vec<&[u8]> = out.strip_suffix(b"\0")?.split(|b| *b == 0).collect();
+    (parts.len() == count).then(|| {
+        parts
+            .into_iter()
+            .map(|p| p.strip_prefix(b"+").filter(|t| t.len() <= LARGEST).and_then(|t| String::from_utf8(t.to_vec()).ok()))
+            .collect()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -326,8 +357,9 @@ pub fn fold(root: &mut Value, seen: &Value) -> Vec<Change> {
 }
 
 /// Remember what the system looks like now that `applied` is all there is to it.
-pub fn remember(applied: &str, ctx: &Ctx) -> anyhow::Result<()> {
-    let state = State::now(&Manifest::from_str(applied)?, &export::capture_value());
+pub fn remember(applied: &str, seen: Option<&Value>, ctx: &Ctx) -> anyhow::Result<()> {
+    let seen = seen.map_or_else(|| Cow::Owned(export::capture_value()), Cow::Borrowed);
+    let state = State::now(&Manifest::from_str(applied)?, &seen);
     ctx.write_root(STATE, &(serde_json::to_string(&state)? + "\n"))
 }
 
@@ -439,5 +471,21 @@ mod tests {
             apk("C:Q1\nP:figlet\nV:2\n\nP:musl\n", "figlet=2.2-r1\nmusl>1 edge@testing\n!busybox\n"),
             packages(&["figlet", "musl"], &["figlet", "musl", "edge"])
         );
+    }
+
+    #[test]
+    fn managed_files_are_told_apart() {
+        let out = |paths: &[&str]| Command::new("sh").args(["-c", CAT, "sh"]).args(paths).output().unwrap().stdout;
+        let dir = std::env::temp_dir().join(format!("manifest-drift-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str, text: &[u8]| {
+            std::fs::write(dir.join(name), text).unwrap();
+            dir.join(name).to_string_lossy().into_owned()
+        };
+        let (a, empty, binary) = (path("a b", b"x = 1\n\n"), path("-empty", b""), path("c", b"\0\xff"));
+        let text = |t: &str| Some(t.to_string());
+        assert_eq!(split(&out(&[&a, "/nonexistent", &empty, "/etc"]), 4).unwrap(), [text("x = 1\n\n"), None, text(""), None]);
+        assert!(split(&out(&[&a, &binary]), 2).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

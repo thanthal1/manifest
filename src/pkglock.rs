@@ -151,7 +151,11 @@ pub fn summarize(c: &Change) -> String {
     }
     let detail = highlights
         .iter()
-        .map(|(n, o, nw)| format!("{n} {}→{}", short_ver(o), short_ver(nw)))
+        .map(|(n, o, nw)| match (short_ver(o), short_ver(nw)) {
+            // Only packaged anew.
+            (short, same) if short == same => format!("{n} {o}→{nw}"),
+            (old, new) => format!("{n} {old}→{new}"),
+        })
         .collect::<Vec<_>>()
         .join(", ");
     format!("{counts} — {detail}")
