@@ -1,5 +1,9 @@
 # Strata — multi-distro package access (design)
 
+> **On Bedrock Linux none of the chroots below are used.** The `strata` block
+> makes Bedrock's own strata there: see [`src/brl.rs`](../src/brl.rs) and the
+> README. This document is about every other system.
+
 > Status: **Phases 1–3 complete + real-hardware-validated; shipped as `manifest-os`
 > 0.1.0-18** (2026-07-25). **All four distros — Debian, Ubuntu, Fedora, Alpine —**
 > bootstrap verified (incl. the CachyOS/hwcaps arch fix — install `dpkg` for a

@@ -11,11 +11,17 @@
 
 use crate::exec::Ctx;
 use crate::manifest::{BedrockSettings, Manifest};
-use crate::{branding, history};
+use crate::{branding, brl, history, load, placement};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 
 const CONF: &str = "/bedrock/etc/bedrock.conf";
+
+/// The manifest's settings, and where its strata are Bedrock's, what those need.
+pub fn wanted(manifest: &Manifest, ctx: &Ctx) -> BedrockSettings {
+    let bedrock = brl::here(ctx) || std::path::Path::new(CONF).exists();
+    brl::with_pins(&manifest.bedrock, if bedrock { &manifest.strata } else { &[] })
+}
 
 /// Whether bedrock.conf can hold these settings, without touching it.
 pub fn check(settings: &BedrockSettings) -> Result<()> {
@@ -45,29 +51,71 @@ pub fn apply(settings: &BedrockSettings, ctx: &Ctx) -> Result<()> {
         println!("  · bedrock.conf already says so");
         return Ok(());
     }
+    // [init] is only read while booting; the rest needs loading, if Bedrock is up.
+    write(&new, settings.keys().any(|s| s != "init"), ctx)
+}
+
+fn write(new: &str, load: bool, ctx: &Ctx) -> Result<()> {
     // Moved into place, so a crash can't leave Bedrock half a file to boot from.
     let staged = format!("{CONF}.manifest-new");
-    ctx.write_root(&staged, &new)?;
+    ctx.write_root(&staged, new)?;
     ctx.sudo("chmod", &["--reference", CONF, &staged])?;
     ctx.sudo("mv", &["-f", &staged, CONF])?;
-    // [init] is only read while booting; the rest needs loading, if Bedrock is up.
-    if settings.keys().any(|s| s != "init") && ctx.check("test", &["-d", "/bedrock/run/enabled_strata"]) {
+    if load && brl::running() {
         ctx.sudo("/bedrock/bin/brl", &["apply"])?;
     }
     Ok(())
 }
 
+/// Forget the programs pinned to a stratum that's gone.
+pub fn unpin(stratum: &str, ctx: &Ctx) -> Result<()> {
+    let old = std::fs::read_to_string(CONF).unwrap_or_default();
+    let new = without_pins(&old, stratum);
+    if new == old {
+        return Ok(());
+    }
+    write(&new, true, ctx)
+}
+
+fn without_pins(conf: &str, stratum: &str) -> String {
+    let gone = |l: &String| pin_of(l).is_some_and(|(s, _)| s == stratum);
+    logical_lines(conf).into_iter().filter(|l| !gone(l)).collect()
+}
+
+/// The programs pinned to a stratum, by name.
+pub fn pinned(stratum: &str) -> Vec<String> {
+    let conf = std::fs::read_to_string(CONF).unwrap_or_default();
+    let mut bins: Vec<String> =
+        logical_lines(&conf).iter().filter_map(|l| pin_of(l)).filter(|(s, _)| s == stratum).map(|(_, b)| b).collect();
+    bins.sort();
+    bins
+}
+
+/// The stratum and program of a line like `pin/bin/apt = debian:$PATH/apt`.
+fn pin_of(line: &str) -> Option<(String, String)> {
+    let bin = key_of(line)?.strip_prefix(brl::PIN)?.to_string();
+    let line = meaning(line);
+    let (stratum, _) = line.split_once('=')?.1.trim().split_once(':')?;
+    Some((stratum.to_string(), bin))
+}
+
 /// Apply the parts of the last-applied manifest that had to wait for Bedrock.
 pub fn after_conversion(ctx: &Ctx) -> Result<()> {
-    let manifest: Manifest = history::current().context("no manifest has been applied to this system yet")?;
+    let applied = history::current_json().context("no manifest has been applied to this system yet")?;
+    // Loaded, not just read: its conditions may add strata.
+    let manifest = load::load(&applied, &Default::default(), false)?.manifest;
     if !std::path::Path::new(CONF).exists() {
         bail!("this isn't a Bedrock Linux system: there's no {CONF}");
     }
-    if !manifest.bedrock.is_empty() {
-        apply(&manifest.bedrock, ctx)?;
+    let settings = wanted(&manifest, ctx);
+    if !settings.is_empty() {
+        apply(&settings, ctx)?;
     }
     if manifest.branding.is_some() {
         branding::name_bedrock(ctx)?;
+    }
+    if brl::running() {
+        brl::finish(&placement::strata(&manifest)?, ctx)?;
     }
     Ok(())
 }
@@ -191,6 +239,14 @@ timeout = not this one
         assert!(unknown.is_empty());
         // Applying it again changes nothing.
         assert_eq!(set(&new, &settings(serde_json::json!({"init": {"timeout": 0}}))).unwrap().0, new);
+    }
+
+    #[test]
+    fn a_stratums_pins_go_with_it() {
+        let conf = "[cross-bin]\nbin = $PATH\npin/bin/apt = deb:$PATH/apt\npin/bin/git = local:$PATH/git\n";
+        assert_eq!(without_pins(conf, "deb"), conf.replace("pin/bin/apt = deb:$PATH/apt\n", ""));
+        assert_eq!(pin_of("pin/bin/apt = deb:$PATH/apt\n"), Some(("deb".into(), "apt".into())));
+        assert_eq!(pin_of("bin = $PATH\n"), None);
     }
 
     #[test]

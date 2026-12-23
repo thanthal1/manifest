@@ -25,7 +25,9 @@ pub struct Manifest {
     #[serde(default)]
     pub repos: Repos,
 
-    /// Packages installed via paru (official repos + AUR, transparently).
+    /// Packages installed via paru (official repos + AUR, transparently), or
+    /// from another distro with its name in front: `debian:htop`. See
+    /// [`crate::placement`].
     #[serde(default)]
     pub packages: Vec<String>,
 
@@ -645,7 +647,8 @@ pub struct Stratum {
     pub name: String,
 
     /// Which distro this is → selects the bootstrap backend: `debian`/`ubuntu`
-    /// (debootstrap), `fedora` (dnf) or `alpine` (apk).
+    /// (debootstrap), `fedora` (dnf) or `alpine` (apk), and on Bedrock Linux also
+    /// the ones [`crate::brl`] has `brl fetch` get.
     pub distro: String,
 
     /// Release/suite to bootstrap (`bookworm`, `noble`, …). Backend-specific;
@@ -683,9 +686,29 @@ pub struct Stratum {
     /// shared and not listed here.
     #[serde(default)]
     pub share: Vec<String>,
+
+    /// Those of `packages` that the manifest's own list asked for, with this
+    /// stratum's name in front. Filled in by [`crate::placement`].
+    #[serde(skip)]
+    pub named: Vec<String>,
 }
 
 impl Stratum {
+    /// A stratum of `distro` with everything at its default, named after it.
+    pub fn of(distro: &str) -> Self {
+        Self {
+            name: distro.into(),
+            distro: distro.into(),
+            suite: None,
+            mirror: None,
+            snapshot: None,
+            packages: Vec::new(),
+            expose: Vec::new(),
+            share: Vec::new(),
+            named: Vec::new(),
+        }
+    }
+
     /// A stratum is "empty" (skippable) only if it has no name — every other
     /// field has a useful default. In practice the install gate is
     /// `!manifest.strata.is_empty()`, so this is mostly for symmetry.

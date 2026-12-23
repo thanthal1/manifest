@@ -3,14 +3,20 @@
   "meta": {
     "name": "Strata demo (Arch + Debian)",
     "author": "you",
-    "description": "Multi-distro binary access: an Arch host with a Debian stratum whose apt/dpkg/gcc are exposed on the host PATH. Phase 1 (glibc, debootstrap). See docs/strata-design.md.",
-    "tags": ["strata", "multi-distro", "reference"],
+    "description": "Packages from several distros on one system: git and neovim from the host, cowsay from Debian and figlet from Alpine, plus a Debian release of your choice whose apt, dpkg and gcc go ahead of the host's. See the README's \"Foreign software\".",
+    "tags": [
+      "strata",
+      "multi-distro",
+      "reference"
+    ],
     "version": "1.0.0",
     "license": "free"
   },
   "packages": [
     "git",
-    "neovim"
+    "neovim",
+    "debian:cowsay",
+    "alpine:figlet"
   ],
   "strata": [
     {
@@ -18,9 +24,23 @@
       "distro": "debian",
       "suite": "bookworm",
       "snapshot": "20260701T000000Z",
-      "packages": ["build-essential", "apt-file"],
-      "expose": ["apt", "dpkg", "gcc", "make"],
-      "share": ["home", "resolv", "tmp", "x11", "wayland"]
+      "packages": [
+        "build-essential",
+        "apt-file"
+      ],
+      "expose": [
+        "apt",
+        "dpkg",
+        "gcc",
+        "make"
+      ],
+      "share": [
+        "home",
+        "resolv",
+        "tmp",
+        "x11",
+        "wayland"
+      ]
     }
   ]
 }

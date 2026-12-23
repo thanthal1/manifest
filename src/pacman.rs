@@ -6,6 +6,7 @@
 use crate::exec::Ctx;
 use crate::kernel::Kernel;
 use crate::manifest::Manifest;
+use crate::placement;
 use anyhow::{bail, Result};
 use std::collections::HashSet;
 
@@ -408,7 +409,7 @@ pub fn wanted_packages(manifest: &Manifest, kernel: &Kernel, extra: &[String]) -
     if manifest.system.zram == Some(true) {
         needed.push("zram-generator".to_string());
     }
-    for p in extra.iter().chain(manifest.packages.iter()).chain(&needed) {
+    for p in extra.iter().chain(&placement::on_host(manifest)).chain(&needed) {
         if !pkgs.iter().any(|x| x == p) {
             pkgs.push(p.clone());
         }

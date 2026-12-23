@@ -102,7 +102,7 @@ Every top-level field:
 | Field | What it does | Section |
 |---|---|---|
 | `schema_version`, `meta` | version (required) and catalog metadata | above |
-| `packages`, `repos`, `services` | packages, extra repos, units to enable | above |
+| `packages`, `repos`, `services` | packages ([from any distro](#packages-from-another-distro)), extra repos, units to enable | above |
 | `system` | hostname, locale, timezone, keyboard layout, console keymap, kernel | [System basics](#system-basics) |
 | `boot` | bootloader (systemd-boot or GRUB) | [Bootloader](#bootloader) |
 | `desktop`, `display_manager` | a whole desktop from one name | [Desktops](#desktops-one-field-full-setup) |
@@ -498,6 +498,21 @@ Not everything ships for Arch. Two blocks let a manifest pull in software from
 elsewhere and run it beside `pacman` — launchable from your normal app menu.
 Full design: [`docs/strata-design.md`](docs/strata-design.md).
 
+#### Packages from another distro
+
+Put its name in front, anywhere a manifest lists packages:
+
+```json
+"packages": ["neovim", "debian:cowsay", "fedora:toolbox", "alpine:figlet"]
+```
+
+`neovim` is the host's, and `arch:neovim` says so out loud. The others come from
+the stratum of that name, or else of that distro, and one is made if the
+manifest declares none. So `strata` is only for saying more: a release, a
+mirror, what goes ahead of the host's own. If the host has the same program too,
+the host's runs until `expose` says otherwise. `manifest packages FILE --check`
+looks each one up in its own distro.
+
 **Strata** — Debian/Ubuntu/Fedora/Alpine binaries on your PATH. A stratum is a
 full foreign-distro rootfs under `/strata/<name>` that is *never booted*; the
 engine enters it via a private-namespace chroot and drops per-binary shims so an
@@ -511,7 +526,9 @@ engine enters it via a private-namespace chroot and drops per-binary shims so an
 ]
 ```
 
-`expose` is an explicit allowlist of binaries to put on the host PATH.
+`expose` is an explicit allowlist of binaries to put on the host PATH. A Debian
+or Ubuntu stratum gets security fixes and updates, unless it's a `snapshot` or
+has a `mirror` of its own; Fedora is its newest release unless `suite` says.
 `snapshot` routes the bootstrap through the distro's dated archive so the
 rootfs is reproducible; without it, you get "latest at install time" and a
 warning. `share` picks what the stratum sees of the host, from `home`,
@@ -522,6 +539,19 @@ inside a stratum (`apt install …`) auto-exposes the new binaries and mirrors G
 apps' launchers to your menu (one-click, no password). Type an uninstalled
 `apt`/`dnf`/`apk` and you're offered the right stratum; double-click a `.deb`/
 `.rpm` and it installs into the matching one.
+
+On a [Bedrock Linux](https://bedrocklinux.org) system the same block makes real
+Bedrock strata, equal to the one the engine runs in: nothing is under `/strata`,
+there are no shims, and everything a stratum installs is on the PATH and in the
+menu at once. `expose` puts a program ahead of another stratum's of that name
+(a `pin/bin` line in `bedrock.conf`), and `share` does nothing, as Bedrock
+decides that for all strata. The engine still builds Debian, Ubuntu, Fedora and
+Alpine itself, checking their signatures, and hands them to `brl import`.
+`arch`, `centos`, `devuan`, `gentoo`, `opensuse`, `void` and `void-musl` work
+there too, through `brl fetch`, which doesn't check signatures: the engine warns.
+An installer that converts the system to Bedrock after applying the manifest
+says so with `manifest install --before-bedrock`, and the strata join on the
+first boot.
 
 **Android** — Android apps via [Waydroid](https://waydro.id) (a container on the
 host kernel, not a VM), composited into your Wayland session.

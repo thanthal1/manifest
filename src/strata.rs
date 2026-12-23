@@ -18,6 +18,7 @@
 //! logic that decides *what* to run (shim text, mount set, mirror URL, bootstrap
 //! command) is factored into pure functions, unit-tested on any host.
 
+use crate::brl;
 use crate::exec::Ctx;
 use crate::manifest::Stratum;
 use anyhow::{bail, Result};
@@ -62,11 +63,25 @@ enum Backend {
     Apk,
 }
 
-/// Default Fedora release used when a fedora stratum doesn't pin one via `suite`.
-/// Bump on new stable releases (same maintenance as the ubuntu `noble` default);
-/// `distribution-gpg-keys` ships keys well ahead, so this only needs to track
-/// what's actually released.
-const FEDORA_DEFAULT_RELEASE: &str = "42";
+/// The Fedora release for a stratum that doesn't pin one with `suite`, if the
+/// newest can't be found out ([`newest_fedora`]).
+const FEDORA_DEFAULT_RELEASE: &str = "44";
+
+/// Fedora's newest release that there's a key for: each one is only looked after
+/// for about a year, so a number written down here is soon an old one.
+fn newest_fedora(ctx: &Ctx) -> Option<String> {
+    let listed = ctx.output(false, "curl", &["-fsSL", "--retry", "3", "--connect-timeout", "15", FEDORA_RELEASES]).ok()?;
+    fedora_releases(&listed).into_iter().rev().map(|n| n.to_string()).find(|n| ctx.check("test", &["-f", &fedora_key_path(n)]))
+}
+
+const FEDORA_RELEASES: &str = "https://dl.fedoraproject.org/pub/fedora/linux/releases/";
+
+fn fedora_releases(page: &str) -> Vec<u32> {
+    let mut out: Vec<u32> =
+        page.split("href=\"").skip(1).filter_map(|l| l.split_once("/\"")?.0.parse().ok()).collect();
+    out.sort();
+    out
+}
 
 /// Map a manifest `distro` string to a backend. Unknown distros are an error the
 /// caller surfaces; known-but-unimplemented ones map to a backend so the caller
@@ -115,10 +130,15 @@ fn keyring_for(distro: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// Apply every stratum in order. The engine step (`install.rs::apply`).
-pub fn apply(strata: &[Stratum], ctx: &Ctx) -> Result<()> {
+/// `locale` is the system's: new strata on Bedrock Linux get it too.
+pub fn apply(strata: &[Stratum], locale: Option<&str>, ctx: &Ctx) -> Result<()> {
     if strata.is_empty() {
         return Ok(());
     }
+    if brl::here(ctx) {
+        return brl::apply(strata, locale, ctx);
+    }
+    check_here(strata, ctx)?;
     // Host-side tools the feature needs, as the union over the backends actually
     // used: arch-install-scripts (arch-chroot + the enter helper's chroot) always,
     // debootstrap for debian/ubuntu, dnf + distribution-gpg-keys for fedora.
@@ -129,14 +149,26 @@ pub fn apply(strata: &[Stratum], ctx: &Ctx) -> Result<()> {
     // expose the same binary name would otherwise collide at /strata/.bin/<name>
     // (last applied silently wins). First in manifest order gets the bare name;
     // every exposed binary also gets an unambiguous <stratum>-<bin> alias.
-    let bare_winners: std::collections::HashSet<(String, String)> =
-        bare_shim_winners(strata).into_iter().collect();
-
-    for s in strata {
-        if s.is_empty() {
-            continue;
+    let mut built: Vec<Stratum> = strata.iter().filter(|s| !s.is_empty()).cloned().collect();
+    for s in &mut built {
+        let root = stratum_root(&s.name);
+        println!("  · stratum '{}' ({}) → {root}", s.name, s.distro);
+        build(s, &root, None, ctx)?;
+        // What the manifest's own package list put here would be out of reach
+        // without a shim. The host's program of that name stays first, though:
+        // only `expose` goes ahead of it.
+        for bin in programs(s, &root, ctx) {
+            if !s.expose.contains(&bin) && (from_a_shim(&bin) || !ctx.check("sh", &["-c", "command -v \"$0\"", &bin])) {
+                s.expose.push(bin);
+            }
         }
-        apply_one(s, &bare_winners, ctx)?;
+    }
+    let bare_winners: std::collections::HashSet<(String, String)> =
+        bare_shim_winners(&built).into_iter().collect();
+    for s in &built {
+        write_enter_helper(s, ctx)?;
+        write_shims(s, &bare_winners, ctx)?;
+        write_desktop_entries(s, ctx)?;
     }
 
     // One profile.d drop-in puts all shims on PATH for every login shell.
@@ -147,19 +179,85 @@ pub fn apply(strata: &[Stratum], ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-/// Whether every stratum is of a distro there's a way to set up.
+/// Whether there's a way to set every stratum up, if only on Bedrock Linux.
 pub fn check(strata: &[Stratum]) -> Result<()> {
-    for s in strata {
-        backend_or_err(s)?;
+    for s in strata.iter().filter(|s| !s.is_empty()) {
+        validate_stratum_name(&s.name)?;
+        if !brl::can_fetch(&id(&s.distro)) {
+            backend_or_err(s)?;
+        }
+        if !s.packages.is_empty() && install_cmd(&s.distro, &s.packages).is_none() {
+            bail!("stratum '{}': don't know how to install packages on {}", s.name, s.distro);
+        }
     }
     Ok(())
 }
 
-fn apply_one(s: &Stratum, bare_winners: &std::collections::HashSet<(String, String)>, ctx: &Ctx) -> Result<()> {
-    let backend = backend_or_err(s)?;
+/// Whether there's a way to get this distro, if only on Bedrock Linux.
+pub fn known(distro: &str) -> bool {
+    backend_for(distro).is_some() || brl::can_fetch(&id(distro))
+}
 
-    let root = stratum_root(&s.name);
-    println!("  · stratum '{}' ({}) → {root}", s.name, s.distro);
+/// Whether this system can: only Bedrock Linux can take in some distros.
+pub fn check_here(strata: &[Stratum], ctx: &Ctx) -> Result<()> {
+    match strata.iter().find(|s| !s.is_empty() && !can_build(s)) {
+        Some(s) if !brl::here(ctx) => {
+            bail!("stratum '{}': {} needs a Bedrock Linux system, and this isn't one", s.name, s.distro)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether the engine can build this distro itself, checking its signatures.
+pub fn can_build(s: &Stratum) -> bool {
+    backend_for(&s.distro).is_some()
+}
+
+fn id(distro: &str) -> String {
+    distro.trim().to_ascii_lowercase()
+}
+
+/// Whether the program is only on the host's PATH because of a shim of ours.
+fn from_a_shim(bin: &str) -> bool {
+    std::path::Path::new(&shim_path(bin)).exists()
+}
+
+/// The programs that came with the packages [`Stratum::named`] lists.
+fn programs(s: &Stratum, root: &str, ctx: &Ctx) -> Vec<String> {
+    let Some(backend) = backend_for(&s.distro).filter(|_| !s.named.is_empty()) else { return Vec::new() };
+    let query = match backend {
+        Backend::Debootstrap => "dpkg -L",
+        Backend::Dnf => "rpm -ql",
+        Backend::Apk => "apk info -qL",
+    };
+    let names = s.named.iter().map(|p| shell_quote(p)).collect::<Vec<_>>().join(" ");
+    let files = ctx.output(true, "chroot", &[root, "/bin/sh", "-c", &format!("PATH={PATH}; {query} {names} 2>/dev/null; true")]);
+    programs_in(&files.unwrap_or_default())
+}
+
+/// The names of the programs in a package's list of files.
+fn programs_in(files: &str) -> Vec<String> {
+    let mut out: Vec<String> = files
+        .lines()
+        .filter_map(|l| l.trim().trim_start_matches('/').rsplit_once('/'))
+        .filter(|(dir, _)| matches!(*dir, "bin" | "sbin" | "usr/bin" | "usr/sbin" | "usr/games" | "usr/local/bin"))
+        .map(|(_, name)| name.to_string())
+        .filter(|n| !n.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The stratum's root filesystem in `root`, its packages included, and with
+/// `locale` if the distro needs telling.
+pub fn build(s: &Stratum, root: &str, locale: Option<&str>, ctx: &Ctx) -> Result<()> {
+    let backend = backend_or_err(s)?;
+    let mut s = s.clone();
+    if backend == Backend::Dnf && s.suite.is_none() {
+        s.suite = newest_fedora(ctx);
+    }
+    let s = &s;
 
     // Verification is enforced per backend before any bytes land: debootstrap
     // gets an explicit --keyring; dnf verifies against distribution-gpg-keys.
@@ -193,12 +291,38 @@ fn apply_one(s: &Stratum, bare_winners: &std::collections::HashSet<(String, Stri
         }
     };
 
-    bootstrap(s, backend, &root, keyring.as_deref(), ctx)?;
-    install_in_stratum(s, backend, &root, ctx)?;
-    write_enter_helper(s, ctx)?;
-    write_shims(s, bare_winners, ctx)?;
-    write_desktop_entries(s, ctx)?;
+    bootstrap(s, backend, root, keyring.as_deref(), ctx)?;
+    if let Some(cmd) = locale.and_then(|l| locale_cmd(backend, l)) {
+        println!("  · giving it the system's language");
+        in_new_stratum(root, &cmd, ctx)?;
+    }
+    if !s.packages.is_empty() {
+        println!("  · installing {} package(s) inside the stratum", s.packages.len());
+        in_new_stratum(root, &in_stratum_install_cmd(backend, &s.packages), ctx)?;
+    }
     Ok(())
+}
+
+/// What makes `locale` work in a new stratum. A minimal Debian or Fedora has
+/// none but C, and its programs complain about any other. None if it needs
+/// nothing, or it's a locale these don't cover.
+fn locale_cmd(backend: Backend, locale: &str) -> Option<String> {
+    let (name, charset) = locale.split_once('.')?;
+    let known = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !known || matches!(name, "C" | "POSIX") || !matches!(charset, "UTF-8" | "utf8") {
+        return None;
+    }
+    match backend {
+        Backend::Debootstrap => Some(format!(
+            "{} && echo '{name}.UTF-8 UTF-8' >> /etc/locale.gen && locale-gen",
+            in_stratum_install_cmd(backend, &["locales".into()])
+        )),
+        Backend::Dnf => {
+            let lang = name.split('_').next()?;
+            Some(in_stratum_install_cmd(backend, &[format!("glibc-langpack-{lang}")]))
+        }
+        Backend::Apk => None, // musl: always UTF-8
+    }
 }
 
 /// Ensure the distro's archive keyring is installed so debootstrap actually
@@ -229,12 +353,13 @@ fn ensure_keyring(s: &Stratum, ctx: &Ctx) -> Result<String> {
     Ok(path.to_string())
 }
 
-/// Ensure the host tools every used backend needs are installed (idempotent
-/// `pacman -S --needed`). arch-chroot is always required (in-stratum install +
-/// the enter helper); debootstrap and dnf/distribution-gpg-keys are added only
-/// when a stratum actually uses that backend.
-fn ensure_host_tools(strata: &[Stratum], ctx: &Ctx) -> Result<()> {
+/// The Arch packages setting these strata up takes: arch-chroot always
+/// (in-stratum installs and the enter helper), and each used backend's own.
+pub fn host_tools(strata: &[Stratum]) -> Vec<&'static str> {
     let backends = used_backends(strata);
+    if backends.is_empty() {
+        return Vec::new();
+    }
     let mut pkgs = vec!["arch-install-scripts"];
     if backends.contains(&Backend::Debootstrap) {
         pkgs.push("debootstrap");
@@ -253,6 +378,20 @@ fn ensure_host_tools(strata: &[Stratum], ctx: &Ctx) -> Result<()> {
     if backends.contains(&Backend::Apk) {
         // Alpine bootstrap downloads apk.static + keys itself; it just needs curl.
         pkgs.push("curl");
+    }
+    for s in strata.iter().filter(|s| !s.is_empty()) {
+        if let Some((pkg, _)) = keyring_for(&s.distro).filter(|(pkg, _)| !pkgs.contains(pkg)) {
+            pkgs.push(pkg);
+        }
+    }
+    pkgs
+}
+
+/// Install [`host_tools`] (idempotent `pacman -S --needed`).
+pub fn ensure_host_tools(strata: &[Stratum], ctx: &Ctx) -> Result<()> {
+    let pkgs = host_tools(strata);
+    if pkgs.is_empty() {
+        return Ok(());
     }
     println!("  · ensuring strata host tools: {}", pkgs.join(", "));
     let mut args = vec!["-S", "--needed", "--noconfirm"];
@@ -295,17 +434,39 @@ fn bootstrap(s: &Stratum, backend: Backend, root: &str, keyring: Option<&str>, c
     }
     println!("  · bootstrapping rootfs (this pulls a base system — minutes)");
     let cmd = bootstrap_cmd(s, backend, root, keyring)?;
-    ctx.shell(&cmd, true)
+    ctx.shell(&retried(&cmd), true)?;
+    if let Some(lines) = update_sources(s) {
+        ctx.shell(&format!("printf %s {} >> {}", shell_quote(&lines), shell_quote(&format!("{root}/etc/apt/sources.list"))), true)?;
+        // The base system is as old as the release: bring it up to date.
+        in_new_stratum(
+            root,
+            "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get -y upgrade",
+            ctx,
+        )?;
+    }
+    Ok(())
 }
 
-/// Install the stratum's own `packages` using its own package manager, inside
-/// the stratum via arch-chroot. No-op when the list is empty.
-fn install_in_stratum(s: &Stratum, backend: Backend, root: &str, ctx: &Ctx) -> Result<()> {
-    if s.packages.is_empty() {
-        return Ok(());
-    }
-    println!("  · installing {} package(s) inside the stratum", s.packages.len());
-    let inner = in_stratum_install_cmd(backend, &s.packages);
+/// A command line that downloads, tried again when it fails: a poor connection
+/// drops one of a few hundred packages easily, and these pick up where they
+/// were. Each try is a shell of its own, so `set -e` in it works.
+fn retried(cmd: &str) -> String {
+    format!(
+        "export PATH={PATH}; n=1; until sh -c {}; do [ $n -lt {TRIES} ] || exit 1; \
+         echo \"  · that failed (a poor connection?): trying again, $n/{}\"; n=$((n+1)); sleep 10; done",
+        shell_quote(cmd),
+        TRIES - 1
+    )
+}
+
+const TRIES: u32 = 4;
+
+/// Where programs are on any distro. Arch keeps its own in fewer places, and an
+/// installer's PATH may list only those: Alpine's `apk` is in /sbin.
+pub const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// Run a command line inside the stratum via arch-chroot.
+fn in_new_stratum(root: &str, inner: &str, ctx: &Ctx) -> Result<()> {
     // Plant a real resolv.conf first: arch-chroot only bind-mounts one if the
     // target's already exists as a real file, and Fedora ships /etc/resolv.conf
     // as a *dangling* symlink (→ systemd-resolved's stub), so the package manager
@@ -315,9 +476,9 @@ fn install_in_stratum(s: &Stratum, backend: Backend, root: &str, ctx: &Ctx) -> R
          arch-chroot {root_q} /bin/sh -c {inner_q}",
         root = root,
         root_q = shell_quote(root),
-        inner_q = shell_quote(&inner),
+        inner_q = shell_quote(inner),
     );
-    ctx.shell(&cmd, true)
+    ctx.shell(&retried(&cmd), true)
 }
 
 /// Write the per-stratum "enter" helper into libexec and mark it executable.
@@ -560,14 +721,28 @@ pub fn strata_install_script() -> &'static str {
 set -e
 [ $# -ge 1 ] || { echo 'usage: strata-install <file.deb | file.rpm> …' >&2; exit 2; }
 
-find_stratum() {  # $1 = a case-pattern of distro IDs, e.g. 'debian|ubuntu'
+bedrock() { [ -d /bedrock/run/enabled_strata ]; }
+
+find_stratum() {  # $1 = distro IDs, e.g. 'debian|ubuntu'
+  if bedrock; then
+    for name in $(/bedrock/bin/brl list); do
+      id=$(sed -n 's/^ID=//p' "/bedrock/strata/$name/etc/os-release" 2>/dev/null | tr -d '"' | head -n1)
+      case "|$1|" in *"|$id|"*) echo "$name"; return 0 ;; esac
+    done
+    return 1
+  fi
   for h in /strata/.libexec/enter-*; do
     [ -e "$h" ] || continue
     name=${h#/strata/.libexec/enter-}
     id=$(sed -n 's/^ID=//p' "/strata/$name/etc/os-release" 2>/dev/null | tr -d '"' | head -n1)
-    case "$id" in $1) echo "$name"; return 0 ;; esac
+    case "|$1|" in *"|$id|"*) echo "$name"; return 0 ;; esac
   done
   return 1
+}
+
+inside() {  # as root in stratum $1
+  s=$1; shift
+  if bedrock; then sudo /bedrock/bin/strat -r "$s" "$@"; else sudo /strata/.libexec/enter-"$s" root "$@"; fi
 }
 
 # Copy the package where the stratum can see it (/tmp is bound in), then install.
@@ -579,7 +754,7 @@ install_deb() {
     read -r r; case $r in [yY]|[yY][eE][sS]) sudo manifest strata add debian --expose apt dpkg && s=debian ;; *) echo 'Cancelled.' >&2; return 1 ;; esac
   }
   p=$(staged "$1")
-  sudo /strata/.libexec/enter-"$s" root sh -c "apt-get update; apt-get install -y '$p' || { dpkg -i '$p'; apt-get install -f -y; }"
+  inside "$s" sh -c "apt-get update; apt-get install -y '$p' || { dpkg -i '$p'; apt-get install -f -y; }"
   rm -rf "$(dirname "$p")"
 }
 
@@ -589,7 +764,7 @@ install_rpm() {
     read -r r; case $r in [yY]|[yY][eE][sS]) sudo manifest strata add fedora --expose dnf rpm && s=fedora ;; *) echo 'Cancelled.' >&2; return 1 ;; esac
   }
   p=$(staged "$1")
-  sudo /strata/.libexec/enter-"$s" root dnf install -y "$p"
+  inside "$s" dnf install -y "$p"
   rm -rf "$(dirname "$p")"
 }
 
@@ -648,6 +823,9 @@ fn deb_rpm_handler_desktop() -> &'static str {
 /// there is a stratum.
 pub fn remove(name: &str, remaining: &[Stratum], ctx: &Ctx) -> Result<()> {
     validate_stratum_name(name)?;
+    if brl::running() {
+        return brl::remove(name, ctx);
+    }
     let root = stratum_root(name);
     let helper = enter_helper_path(name);
     let rootfs = std::path::Path::new(&root).is_dir();
@@ -984,6 +1162,51 @@ fn default_suite(distro: &str) -> &'static str {
     }
 }
 
+/// Where to read which packages a distro has.
+pub struct PackageList {
+    /// Prints it.
+    pub command: String,
+    /// Whether that's where the stratum's packages would come from, too.
+    pub its_mirror: bool,
+}
+
+/// A stratum's [`PackageList`], for the distros the engine builds itself.
+pub fn package_list(s: &Stratum) -> Option<PackageList> {
+    let backend = backend_for(&s.distro)?;
+    let get = "curl -fsSL --retry 3 --connect-timeout 20 --speed-limit 1 --speed-time 60";
+    let suite = s.suite.as_deref().unwrap_or(default_suite(&s.distro));
+    let mirror = resolve_mirror(s, backend);
+    let mirror = mirror.trim_end_matches('/');
+    let command = match backend {
+        Backend::Debootstrap => components(&s.distro)
+            .split(',')
+            .map(|part| shell_quote(&format!("{mirror}/dists/{suite}/{part}/binary-amd64/Packages.xz")))
+            .map(|url| format!("{get} {url} | xz -dc | grep -E '^(Package|Provides): '"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Backend::Apk => ["main", "community"]
+            .map(|repo| shell_quote(&format!("{mirror}/{suite}/{repo}/x86_64/APKINDEX.tar.gz")))
+            .map(|url| format!("{get} {url} | tar -xziO APKINDEX | grep -E '^[Pp]:'"))
+            .join("\n"),
+        // dnf picks its own mirrors, so this one being down says nothing. The
+        // release in it is the default's, unless there is a newer one.
+        Backend::Dnf => {
+            let release = match &s.suite {
+                Some(r) => shell_quote(r),
+                None => format!("$({get} {FEDORA_RELEASES} | grep -o 'href=\"[0-9]*/' | tr -dc '0-9\\n' | sort -n | tail -n1)"),
+            };
+            format!(
+                "r={release}\nfor repo in releases/$r/Everything/x86_64/os updates/$r/Everything/x86_64; do\n\
+                 u=https://dl.fedoraproject.org/pub/fedora/linux/$repo\n\
+                 f=$({get} $u/repodata/repomd.xml | grep -o 'repodata/[^\"]*primary.xml.[a-z]*' | head -n1)\n\
+                 {get} $u/$f | case $f in *.zst) zstd -dc ;; *.xz) xz -dc ;; *) gzip -dc ;; esac |\n\
+                 grep -oE '<name>[^<]*|<rpm:entry name=\"[^\"]*\"'\ndone"
+            )
+        }
+    };
+    Some(PackageList { command, its_mirror: backend != Backend::Dnf })
+}
+
 /// Build the bootstrap command line for a backend. debootstrap needs the caller
 /// to have resolved a keyring path; dnf bakes its verification into the command.
 fn bootstrap_cmd(s: &Stratum, backend: Backend, root: &str, keyring: Option<&str>) -> Result<String> {
@@ -1012,12 +1235,41 @@ fn debootstrap_cmd(s: &Stratum, root: &str, keyring: &str) -> String {
     let suite = s.suite.clone().unwrap_or_else(|| default_suite(&s.distro).to_string());
     let mirror = resolve_mirror(s, Backend::Debootstrap);
     format!(
-        "debootstrap --variant=minbase --arch=amd64 --keyring={} {} {} {}",
+        "debootstrap --variant=minbase --arch=amd64 --components={} --keyring={} {} {} {}",
+        components(&s.distro),
         shell_quote(keyring),
         shell_quote(&suite),
         shell_quote(root),
         shell_quote(&mirror),
     )
+}
+
+/// The parts of the archive a stratum gets its packages from. Most of what
+/// people want from Ubuntu is in its `universe`.
+fn components(distro: &str) -> &'static str {
+    if id(distro) == "ubuntu" { "main,universe" } else { "main" }
+}
+
+/// The lines debootstrap leaves out of sources.list: security fixes and
+/// updates. None for a dated snapshot, which is meant to stay as it is, a mirror
+/// that may not have them, or Debian's rolling releases, which have neither.
+fn update_sources(s: &Stratum) -> Option<String> {
+    if s.snapshot.is_some() || s.mirror.is_some() {
+        return None;
+    }
+    let suite = s.suite.as_deref().unwrap_or(default_suite(&s.distro));
+    let parts = components(&s.distro).replace(',', " ");
+    match id(&s.distro).as_str() {
+        "debian" if !matches!(suite, "sid" | "unstable" | "testing" | "experimental") => Some(format!(
+            "deb https://deb.debian.org/debian-security {suite}-security {parts}\n\
+             deb https://deb.debian.org/debian {suite}-updates {parts}\n"
+        )),
+        "ubuntu" => Some(format!(
+            "deb http://security.ubuntu.com/ubuntu {suite}-security {parts}\n\
+             deb http://archive.ubuntu.com/ubuntu {suite}-updates {parts}\n"
+        )),
+        _ => None,
+    }
 }
 
 /// The path to a Fedora release's primary signing key, shipped by Arch's
@@ -1104,6 +1356,22 @@ fn apk_bootstrap_cmd(s: &Stratum, root: &str) -> String {
         branch_q = shell_quote(&branch),
         root_q = shell_quote(root),
     )
+}
+
+/// Install packages on any distro with a package manager we know, for strata
+/// that [`Backend`] doesn't cover.
+pub fn install_cmd(distro: &str, packages: &[String]) -> Option<String> {
+    let list = packages.iter().map(|p| shell_quote(p)).collect::<Vec<_>>().join(" ");
+    Some(match id(distro).as_str() {
+        "debian" | "ubuntu" | "devuan" => in_stratum_install_cmd(Backend::Debootstrap, packages),
+        "fedora" | "centos" => in_stratum_install_cmd(Backend::Dnf, packages),
+        "alpine" => in_stratum_install_cmd(Backend::Apk, packages),
+        "arch" => format!("pacman -Syu --needed --noconfirm {list}"),
+        "void" | "void-musl" => format!("xbps-install -Syu xbps && xbps-install -Syu {list}"),
+        "opensuse" => format!("zypper --non-interactive install {list}"),
+        "gentoo" => format!("emerge --noreplace {list}"),
+        _ => return None,
+    })
 }
 
 /// The command run *inside* the stratum to install its `packages`.
@@ -1309,7 +1577,7 @@ fn profile_d_script() -> String {
 }
 
 /// Single-quote a value for safe use in a `/bin/sh` command line.
-fn shell_quote(value: &str) -> String {
+pub fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
@@ -1317,17 +1585,95 @@ fn shell_quote(value: &str) -> String {
 mod tests {
     use super::*;
 
-    fn stratum(name: &str, distro: &str) -> Stratum {
-        Stratum {
-            name: name.to_string(),
-            distro: distro.to_string(),
-            suite: None,
-            mirror: None,
-            snapshot: None,
-            packages: vec![],
-            expose: vec![],
-            share: vec![],
+    #[test]
+    fn a_new_stratum_gets_the_systems_language() {
+        let deb = locale_cmd(Backend::Debootstrap, "de_DE.UTF-8").unwrap();
+        assert!(deb.contains("'locales'") && deb.contains("echo 'de_DE.UTF-8 UTF-8' >> /etc/locale.gen && locale-gen"));
+        assert!(locale_cmd(Backend::Dnf, "pt_BR.UTF-8").unwrap().contains("glibc-langpack-pt"));
+        for none in ["C.UTF-8", "de_DE@euro", "de_DE.ISO-8859-1", "x'y.UTF-8"] {
+            assert_eq!(locale_cmd(Backend::Debootstrap, none), None, "{none}");
         }
+        assert_eq!(locale_cmd(Backend::Apk, "de_DE.UTF-8"), None);
+    }
+
+    #[test]
+    fn a_failed_download_is_tried_again() {
+        let run = |cmd: &str| {
+            let quick = retried(cmd).replace("sleep 10", "true");
+            std::process::Command::new("sh").args(["-c", &quick]).output().unwrap()
+        };
+        let file = std::env::temp_dir().join(format!("manifest-retried-{}", std::process::id()));
+        let count = format!("set -e; echo x >> '{0}'; [ $(wc -l < '{0}') = 3 ]; true", file.display());
+        assert!(run(&count).status.success());
+        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 3);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(run("exit 7").status.code(), Some(1));
+        assert!(run("case $PATH in *:/sbin:*) ;; *) exit 1 ;; esac").status.success());
+    }
+
+    #[test]
+    fn a_new_debian_gets_security_fixes_and_ubuntu_its_universe() {
+        let deb = update_sources(&stratum("d", "debian")).unwrap();
+        assert!(deb.contains("debian-security stable-security main\n") && deb.contains("stable-updates main\n"));
+        let ubuntu = stratum("u", "ubuntu");
+        assert!(update_sources(&ubuntu).unwrap().contains("noble-security main universe\n"));
+        assert!(debootstrap_cmd(&ubuntu, "/r", "/k").contains("--components=main,universe "));
+        let with = |f: fn(&mut Stratum)| {
+            let mut s = stratum("d", "debian");
+            f(&mut s);
+            update_sources(&s)
+        };
+        assert_eq!(with(|s| s.suite = Some("sid".into())), None);
+        assert_eq!(with(|s| s.snapshot = Some("20260701T000000Z".into())), None);
+        assert_eq!(with(|s| s.mirror = Some("https://example.org/debian".into())), None);
+    }
+
+    #[test]
+    fn a_packages_programs_are_told_from_its_other_files() {
+        let files = "/.\n/usr/bin\n/usr/bin/htop\n/usr/share/man/man1/htop.1.gz\nusr/bin/figlet\n/usr/games/cowsay\n/usr/lib/x/bin/no\n";
+        assert_eq!(programs_in(files), ["cowsay", "figlet", "htop"]);
+    }
+
+    #[test]
+    fn fedoras_releases_are_read_off_its_page() {
+        assert_eq!(fedora_releases(r#"<a href="/pub">x</a><a href="9/">9/</a><a href="44/">44/</a><a href="test/">"#), [9, 44]);
+    }
+
+    #[test]
+    fn the_tools_a_stratum_needs_are_known_up_front() {
+        assert_eq!(host_tools(&[stratum("v", "void")]), Vec::<&str>::new());
+        assert_eq!(
+            host_tools(&[stratum("a", "debian"), stratum("b", "debian")]),
+            ["arch-install-scripts", "debootstrap", "dpkg", "debian-archive-keyring"]
+        );
+    }
+
+    #[test]
+    fn distros_only_bedrock_can_fetch_pass_the_check() {
+        assert!(check(&[stratum("v", "Void")]).is_ok());
+        assert!(check(&[stratum("x", "plan9")]).is_err());
+        assert!(check(&[stratum("a/b", "debian")]).is_err());
+        let mut ctx = Ctx::new(true);
+        assert!(check_here(&[stratum("v", "void")], &ctx).is_err());
+        ctx.before_bedrock = true;
+        assert!(check_here(&[stratum("v", "void")], &ctx).is_ok());
+        assert!(!can_build(&stratum("v", "void")) && can_build(&stratum("d", "debian")));
+    }
+
+    /// A shell doesn't split a pattern that comes from a variable at its `|`.
+    #[test]
+    fn strata_install_finds_a_stratum_by_any_of_its_ids() {
+        let script = strata_install_script();
+        let test = |id: &str| {
+            let line = script.lines().find(|l| l.contains("case \"|$1|\"")).unwrap().trim();
+            let sh = format!("f() {{ id={id}; name=x; {line}\nreturn 1; }}; f 'debian|ubuntu'");
+            std::process::Command::new("sh").args(["-c", &sh]).output().unwrap().status.success()
+        };
+        assert!(test("debian") && test("ubuntu") && !test("fedora") && !test("deb"));
+    }
+
+    fn stratum(name: &str, distro: &str) -> Stratum {
+        Stratum { name: name.to_string(), ..Stratum::of(distro) }
     }
 
     #[test]

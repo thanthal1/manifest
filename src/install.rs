@@ -28,6 +28,7 @@ use crate::keybindings;
 use crate::kernel;
 use crate::manifest::Manifest;
 use crate::pacman;
+use crate::placement;
 use crate::scaling;
 use crate::snippets;
 use crate::strata;
@@ -94,7 +95,7 @@ pub fn check(manifest: &Manifest) -> Result<()> {
     desktop::resolve(manifest)?;
     system::check(&manifest.system)?;
     users::check(&manifest.users)?;
-    strata::check(&manifest.strata)?;
+    strata::check(&placement::strata(manifest)?)?;
     bedrock::check(&manifest.bedrock)?;
     if let Some(b) = &manifest.branding {
         branding::check(b)?;
@@ -108,7 +109,12 @@ pub fn check(manifest: &Manifest) -> Result<()> {
 pub fn packages(manifest: &Manifest) -> Result<(Vec<String>, Vec<&'static str>)> {
     let kernel = kernel::resolve(manifest.system.kernel.as_deref())?;
     let desktop = desktop::resolve(manifest)?;
-    let wanted = pacman::wanted_packages(manifest, kernel, &desktop_packages(desktop.as_ref()));
+    let mut wanted = pacman::wanted_packages(manifest, kernel, &desktop_packages(desktop.as_ref()));
+    for tool in strata::host_tools(&placement::strata(manifest)?) {
+        if !wanted.iter().any(|w| w == tool) {
+            wanted.push(tool.into());
+        }
+    }
     Ok((wanted, pacman::extra_repos(manifest, kernel)))
 }
 
@@ -123,6 +129,8 @@ fn desktop_packages(desktop: Option<&desktop::Resolved>) -> Vec<String> {
 
 fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
     check(manifest)?;
+    let strata = placement::strata(manifest)?;
+    strata::check_here(&strata, ctx)?;
     let m = &manifest.meta;
     let full = mode.full();
     let verb = match mode {
@@ -176,9 +184,11 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         // and shim the exposed binaries onto the host PATH. After packages (its
         // host tools are ordinary packages) and before post_install (a hook can
         // then lean on a shimmed binary). See docs/strata-design.md.
-        if !manifest.strata.is_empty() {
+        if !strata.is_empty() {
             step("Setting up strata");
-            strata::apply(&manifest.strata, ctx)?;
+            // The locale is set further down, so what's declared goes first.
+            let locale = manifest.system.locale.clone().or_else(system::current_locale);
+            strata::apply(&strata, locale.as_deref(), ctx)?;
         }
 
         // Windows apps (wine tier). After strata/Android so all the foreign-
@@ -215,9 +225,10 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         step("Naming the system");
         branding::apply(b, ctx)?;
     }
-    if !manifest.bedrock.is_empty() {
+    let bedrock = bedrock::wanted(manifest, ctx);
+    if !bedrock.is_empty() {
         step("Setting up Bedrock Linux");
-        bedrock::apply(&manifest.bedrock, ctx)?;
+        bedrock::apply(&bedrock, ctx)?;
     }
 
     if full {
@@ -408,7 +419,7 @@ mod tests {
             (r#""desktop":"swya""#, "unknown desktop"),
             (r#""system":{"keyboard":"us; rm"}"#, "keyboard layout"),
             (r#""users":[{"name":"root","locked":true}]"#, "nobody could administer"),
-            (r#""strata":[{"name":"x","distro":"gentoo"}]"#, "unknown distro"),
+            (r#""strata":[{"name":"x","distro":"plan9"}]"#, "unknown distro"),
             (r##""bedrock":{"init":{"timeout":"1 # 2"}}"##, "bedrock.conf can't hold"),
             (r#""branding":{"name":"X","id":"Not An Id"}"#, "os-release ID"),
         ];

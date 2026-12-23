@@ -4,6 +4,7 @@
 //! the Waydroid Android image. A thin orchestrator, like the rest of the engine —
 //! it just drives each ecosystem's standard update tool.
 
+use crate::brl;
 use crate::exec::Ctx;
 use anyhow::Result;
 use std::path::Path;
@@ -36,7 +37,12 @@ fn update_host(ctx: &Ctx) -> Result<()> {
 /// root enter-helper. Distro is read from the rootfs's `os-release`, so this needs
 /// no manifest and works for anything bootstrapped by hand too.
 fn update_strata(ctx: &Ctx) -> Result<()> {
-    let strata = installed_strata();
+    let bedrock = brl::running();
+    let strata = if bedrock {
+        brl::others().into_iter().map(|(name, root)| (name, read_distro_id(&root).unwrap_or_default())).collect()
+    } else {
+        installed_strata()
+    };
     if strata.is_empty() {
         return Ok(());
     }
@@ -46,6 +52,10 @@ fn update_strata(ctx: &Ctx) -> Result<()> {
             continue;
         };
         println!("== stratum '{name}' ({distro}) ==");
+        if bedrock {
+            ctx.shell(&brl::inside(&name, cmd), true)?;
+            continue;
+        }
         // The root-mode enter-helper needs root to unshare+chroot; `root: true`
         // prefixes sudo. The stratum's own pkg manager then runs inside it.
         let helper = format!("{LIBEXEC_DIR}/enter-{name}");
@@ -113,10 +123,13 @@ fn read_distro_id(root: &Path) -> Option<String> {
 /// The in-stratum "update + upgrade" command for a distro. Pure — unit-tested.
 fn upgrade_cmd(distro: &str) -> Option<&'static str> {
     match distro {
-        "debian" | "ubuntu" => {
+        "debian" | "ubuntu" | "devuan" => {
             Some("apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade")
         }
-        "fedora" => Some("dnf -y upgrade"),
+        "fedora" | "centos" => Some("dnf -y upgrade"),
+        "arch" => Some("pacman -Syu --noconfirm"),
+        "void" => Some("xbps-install -Syu xbps && xbps-install -Syu"),
+        d if d.starts_with("opensuse") => Some("zypper --non-interactive dist-upgrade"),
         "alpine" => Some("apk update && apk upgrade"),
         _ => None,
     }

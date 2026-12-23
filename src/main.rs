@@ -12,7 +12,7 @@ use clap::{Parser, Subcommand};
 use manifest::exec::Ctx;
 use manifest::manifest::Manifest;
 use manifest::{
-    android, desktop, diff, export, history, install, kernel, load, lookup, pacman, pkglock, strata,
+    android, brl, desktop, diff, export, history, install, kernel, load, lookup, pacman, pkglock, strata, system,
     survey, update, winapps, wincompat, windows as winapps_wine,
 };
 use std::path::PathBuf;
@@ -44,6 +44,10 @@ enum Command {
         /// JSON object of survey answers ({"id": value}) for unattended installs.
         #[arg(long)]
         answers: Option<PathBuf>,
+        /// For an installer that converts this system to Bedrock Linux next:
+        /// the manifest's strata become Bedrock's, and join on the first boot.
+        #[arg(long)]
+        before_bedrock: bool,
     },
     /// Validate a manifest's structure and schema version.
     Verify {
@@ -61,13 +65,15 @@ enum Command {
         #[arg(long)]
         answers: Option<PathBuf>,
     },
-    /// List the packages an install would ask for, dependencies not included,
+    /// List the packages an install would ask the host's package manager for,
+    /// dependencies not included,
     /// and the repositories it adds to Arch's, as JSON. Read-only.
     Packages {
         /// Path to a manifest.json.
         file: PathBuf,
         /// Look each one up in the repositories and the AUR instead, and fail
-        /// if one doesn't exist. Downloads the package lists; asks for sudo.
+        /// if one doesn't exist, those of other distros (`debian:htop`) too.
+        /// Downloads the package lists; asks for sudo.
         #[arg(long)]
         check: bool,
         /// A JSON object of survey answers.
@@ -235,8 +241,9 @@ enum Command {
         reference: Option<String>,
     },
     /// Apply the parts of the last-applied manifest that need Bedrock Linux
-    /// (its `bedrock` settings, and the system's name). Run it once, right
-    /// after converting a system: an install or sync on Bedrock does it too.
+    /// (its `bedrock` settings, the system's name, and on a running system the
+    /// strata it doesn't have yet). Run it once, right after converting a
+    /// system: an install or sync on Bedrock does it too.
     Bedrock {
         /// Print every step without executing anything.
         #[arg(long)]
@@ -262,10 +269,12 @@ enum Command {
 #[derive(Subcommand)]
 enum StrataAction {
     /// Bootstrap a stratum for <distro> and expose its binaries on the host PATH,
-    /// then record the updated system manifest. This is what the command-not-found
+    /// ahead of the host's own (on Bedrock Linux the rest are on it too), then
+    /// record the updated system manifest. This is what the command-not-found
     /// helper runs when you accept its offer to add e.g. Debian for `apt`.
     Add {
-        /// debian | ubuntu | fedora  (alpine isn't supported yet).
+        /// debian | ubuntu | fedora | alpine, and on Bedrock Linux also arch |
+        /// centos | devuan | gentoo | opensuse | void | void-musl.
         distro: String,
         /// A binary to put on the host PATH. Accepts several after one flag
         /// (`--expose htop tree`) and is also repeatable — the auto-expose shim
@@ -279,14 +288,15 @@ enum StrataAction {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Remove a stratum: the reverse of `add`. Deletes its PATH shims in
-    /// /strata/.bin, its enter helper, its app-menu entries, unmounts and deletes
+    /// Remove a stratum: the reverse of `add`. On Bedrock Linux, `brl remove`
+    /// does it, closing the programs running from it. Elsewhere it deletes its
+    /// PATH shims in /strata/.bin, its enter helper, its app-menu entries, unmounts and deletes
     /// its rootfs /strata/<name> (everything installed inside it goes too), and
     /// records the system manifest without it. A bare name it held on PATH goes
     /// to the next stratum that exposes the same binary. Removing the last
     /// stratum also removes the shared PATH entry and sudoers rule.
     Remove {
-        /// The stratum's name, as `ls /strata` shows it (debian, ubuntu, fedora).
+        /// The stratum's name, as `brl list` or `ls /strata` shows it (debian, ubuntu, fedora).
         name: String,
         /// Print every step without changing anything.
         #[arg(long)]
@@ -326,9 +336,11 @@ fn run() -> Result<()> {
             file,
             dry_run,
             answers,
+            before_bedrock,
         } => {
             let (manifest, json) = load_manifest(&file, answers.as_deref())?;
-            let ctx = Ctx::new(dry_run);
+            let mut ctx = Ctx::new(dry_run);
+            ctx.before_bedrock = before_bedrock;
             install::run(&manifest, &ctx)?;
             history::record(&json, &manifest.meta.name, &ctx);
             Ok(())
@@ -669,7 +681,11 @@ fn strata_add(action: StrataAction) -> Result<()> {
     let strata_val = root.get("strata").cloned().unwrap_or_else(|| serde_json::json!([]));
     let strata: Vec<manifest::manifest::Stratum> = serde_json::from_value(strata_val)
         .context("re-reading the strata list after adding one")?;
-    strata::apply(&strata, &ctx)?;
+    strata::check(&strata)?;
+    strata::apply(&strata, system::current_locale().as_deref(), &ctx)?;
+    if brl::running() {
+        manifest::bedrock::apply(&brl::with_pins(&Default::default(), &strata), &ctx)?;
+    }
     // Refresh the shell integration (PATH + command-not-found) so re-running
     // `strata add` on an older system also updates it.
     strata::write_cnf_handler(&ctx)?;
@@ -685,6 +701,10 @@ fn strata_add(action: StrataAction) -> Result<()> {
     history::record(&json, &mname, &ctx);
     println!("\n✓ stratum '{name}' ({distro}) added.");
     let exposed = if expose.is_empty() { String::new() } else { format!(" ({})", expose.join(", ")) };
+    if brl::running() {
+        println!("  · its programs{exposed} are on PATH already; the package manager needs sudo as usual");
+        return Ok(());
+    }
     println!(
         "  · exposed binaries{exposed} are on PATH in new shells. To use them now:\n\
          \x20     exec $SHELL   # or open a new terminal\n\
@@ -710,13 +730,13 @@ fn strata_remove(name: &str, dry_run: bool, yes: bool) -> Result<()> {
     if !dry_run && !yes {
         if !std::io::stdin().is_terminal() {
             anyhow::bail!(
-                "`manifest strata remove {name}` deletes /strata/{name} and everything \
+                "`manifest strata remove {name}` deletes the '{name}' stratum and everything \
                  installed in it. Pass --yes to confirm without a terminal."
             );
         }
         eprint!(
-            "Remove stratum '{name}'? This deletes /strata/{name} and everything installed \
-             in it. [y/N] "
+            "Remove stratum '{name}'? This closes its programs and deletes everything \
+             installed in it. [y/N] "
         );
         std::io::stderr().flush().ok();
         let mut answer = String::new();

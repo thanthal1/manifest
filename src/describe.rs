@@ -85,7 +85,12 @@ fn summarise(m: &Manifest) -> Summary {
         kernel: m.system.kernel.clone(),
         hostname: m.system.hostname.clone().filter(|h| !h.contains("{{") && !h.trim().is_empty()),
         packages: m.packages.len(),
-        strata: m.strata.iter().map(|s| Stratum { name: s.name.clone(), distro: s.distro.clone() }).collect(),
+        // Those its packages need too, unless one of them can't be placed.
+        strata: crate::placement::strata(m)
+            .unwrap_or_else(|_| m.strata.clone())
+            .into_iter()
+            .map(|s| Stratum { name: s.name, distro: s.distro })
+            .collect(),
         android: m.android.is_some(),
         windows: m.windows.is_some(),
         flatpak: m.flatpak.is_some(),

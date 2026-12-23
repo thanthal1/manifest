@@ -354,7 +354,8 @@ fn installed_android_apps() -> Vec<String> {
 // strata readers  (see src/strata.rs)
 // ---------------------------------------------------------------------------
 
-/// Reconstruct the `strata` block from what's installed under `/strata`. Each
+/// Reconstruct the `strata` block from what's installed under `/strata`, or on
+/// Bedrock Linux from its strata other than the one we're in. Each
 /// rootfs yields name (dir), distro + suite (its os-release) and mirror (its
 /// sources.list); the exposed-binary list comes back from the generated shims.
 ///
@@ -364,24 +365,29 @@ fn installed_android_apps() -> Vec<String> {
 /// rootfs from the same distro/suite/mirror; declared packages would need
 /// re-listing.
 fn capture_strata() -> Vec<Value> {
-    const ROOT: &str = "/strata";
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(ROOT) else {
-        return out;
+    let bedrock = crate::brl::running();
+    let mut roots = if bedrock {
+        crate::brl::others()
+    } else {
+        std::fs::read_dir("/strata")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| Some((e.file_name().into_string().ok()?, e.path())))
+            .collect()
     };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .filter(|e| e.path().join("etc/os-release").is_file())
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
-    names.sort();
+    roots.retain(|(_, root)| root.join("etc/os-release").is_file());
+    roots.sort();
 
-    for name in names {
-        let base = format!("{ROOT}/{name}");
+    let mut out = Vec::new();
+    for (name, base) in roots {
+        let base = base.display();
         let os_release = std::fs::read_to_string(format!("{base}/etc/os-release")).unwrap_or_default();
         let mut s = Map::new();
         s.insert("name".into(), json!(name));
         if let Some(distro) = parse_os_release_id(&os_release) {
+            // openSUSE's id names its edition too.
+            let distro = if distro.starts_with("opensuse") { "opensuse".into() } else { distro };
             s.insert("distro".into(), json!(distro));
         }
         if let Some(suite) = parse_kv(&os_release, "VERSION_CODENAME") {
@@ -391,7 +397,7 @@ fn capture_strata() -> Vec<Value> {
         if let Some(mirror) = parse_first_deb_mirror(&sources) {
             s.insert("mirror".into(), json!(mirror));
         }
-        let expose = exposed_binaries(&name);
+        let expose = if bedrock { crate::bedrock::pinned(&name) } else { exposed_binaries(&name) };
         if !expose.is_empty() {
             s.insert("expose".into(), json!(expose));
         }

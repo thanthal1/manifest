@@ -100,6 +100,12 @@ fn set_timezone(tz: &str, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
+/// The locale the system has now.
+pub fn current_locale() -> Option<String> {
+    let conf = std::fs::read_to_string("/etc/locale.conf").ok()?;
+    conf.lines().find_map(|l| Some(l.strip_prefix("LANG=")?.trim().trim_matches('"').to_string()))
+}
+
 /// Enable the locale in /etc/locale.gen, generate it, and set it as LANG.
 fn set_locale(locale: &str, ctx: &Ctx) -> Result<()> {
     println!("  · locale: {locale}");

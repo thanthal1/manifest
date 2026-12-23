@@ -42,18 +42,21 @@ pub struct Ctx {
     /// command mid-write (that risks corrupting a partition/package
     /// transaction) — cancelling only takes effect *between* steps.
     cancelled: Arc<AtomicBool>,
+    /// An installer will convert this system to Bedrock Linux once the
+    /// manifest is applied, so strata are built for it (see [`crate::brl`]).
+    pub before_bedrock: bool,
 }
 
 impl Ctx {
     pub fn new(dry_run: bool) -> Self {
-        Self { dry_run, cancelled: Arc::new(AtomicBool::new(false)) }
+        Self::with_cancel_flag(dry_run, Arc::new(AtomicBool::new(false)))
     }
 
     /// A Ctx sharing an existing cancellation flag, so something outside the
     /// worker thread running an install (e.g. Manifest OS's GUI Cancel
     /// button, in the main thread) can signal it.
     pub fn with_cancel_flag(dry_run: bool, cancelled: Arc<AtomicBool>) -> Self {
-        Self { dry_run, cancelled }
+        Self { dry_run, cancelled, before_bedrock: false }
     }
 
     fn check_cancelled(&self) -> Result<()> {

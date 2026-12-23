@@ -5,7 +5,8 @@
 //! itself, and for an installer both come after the disk was erased.
 
 use crate::exec::Ctx;
-use crate::{install, manifest::Manifest};
+use crate::manifest::{Manifest, Stratum};
+use crate::{install, placement, strata};
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
 use std::process::Command;
@@ -17,11 +18,13 @@ const AUR_BATCH: usize = 50;
 /// Check that every package `manifest` asks for exists, in the repositories an
 /// install would enable or in the AUR. The package lists are downloaded to a
 /// folder of their own, so nothing on this system changes; that also shows that
-/// its mirrors work. An error names every package that can't be found.
+/// its mirrors work. Those of its strata are looked up in their own distro. An
+/// error names every package that can't be found.
 pub fn check(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     let (wanted, repos) = install::packages(manifest)?;
+    let strata = placement::strata(manifest)?;
     if ctx.dry_run {
-        println!("  · would look up {} packages", wanted.len());
+        println!("  · would look up {} packages", wanted.len() + strata.iter().map(|s| s.packages.len()).sum::<usize>());
         return Ok(());
     }
     let dir = std::env::temp_dir().join(format!("manifest-lookup-{}", std::process::id()));
@@ -29,12 +32,80 @@ pub fn check(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     let found = look_up(&wanted, &repos, &dir, ctx);
     // pacman's files in there are root's.
     let _ = ctx.output(true, "rm", &["-rf", "--", &dir.to_string_lossy()]);
+    let mut problems = Vec::new();
     let unknown = found?;
     if !unknown.is_empty() {
-        bail!(not_found(&unknown));
+        problems.push(not_found(&unknown));
+    } else {
+        println!("  · all {} packages exist", wanted.len());
     }
-    println!("  · all {} packages exist", wanted.len());
+    let answers: Vec<_> = std::thread::scope(|scope| {
+        let asked: Vec<_> = strata.iter().map(|s| scope.spawn(|| in_stratum(s))).collect();
+        asked.into_iter().map(|a| a.join().expect("the lookup doesn't panic")).collect()
+    });
+    for (s, answer) in strata.iter().zip(answers) {
+        match answer? {
+            Some(unknown) if unknown.is_empty() => println!("  · {}: its packages exist too", s.name),
+            Some(unknown) => problems.push(format!("{} has no package called {}", s.distro, unknown.join(", "))),
+            None => println!("  · {}: its packages can't be looked up ahead of time", s.name),
+        }
+    }
+    if !problems.is_empty() {
+        bail!(problems.join("; "));
+    }
     Ok(())
+}
+
+/// Those of a stratum's packages its distro doesn't have, or None if that can't
+/// be found out from here. A list that can't be downloaded is an error where
+/// the stratum would come from that very place: a mirror that's down or a
+/// release that doesn't exist.
+fn in_stratum(s: &Stratum) -> Result<Option<Vec<String>>> {
+    let Some(list) = strata::package_list(s) else { return Ok(None) };
+    let out = Command::new("bash")
+        .args(["-o", "pipefail", "-ec", &list.command])
+        .env("LC_ALL", "C") // far quicker for grep, and all names are ASCII
+        .output().context("running bash")?;
+    if !out.status.success() {
+        if !list.its_mirror {
+            return Ok(None);
+        }
+        let why = String::from_utf8_lossy(&out.stderr);
+        bail!("stratum '{}': couldn't read {}'s package list: {}", s.name, s.distro, why.trim());
+    }
+    let has = names_provided(&String::from_utf8_lossy(&out.stdout));
+    Ok(Some(s.packages.iter().filter(|p| plain_name(p).is_some_and(|n| !has.contains(n))).cloned().collect()))
+}
+
+/// The package a request like `git=1:2.4`, `git/sid` or `git@edge` is for. None
+/// for what isn't one name: a file, a group or a pattern.
+fn plain_name(request: &str) -> Option<&str> {
+    let name = request.split(['=', '/', '<', '>', '~', '@']).next().unwrap_or_default();
+    let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "._+-:".contains(c));
+    plain.then(|| name.strip_suffix(":amd64").unwrap_or(name))
+}
+
+/// The names in a distro's package list: of packages, and of what they provide.
+/// Reads Debian's `Packages`, Alpine's `APKINDEX` and Fedora's `primary.xml`,
+/// the last already cut down to the elements that have names.
+fn names_provided(list: &str) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut add = |n: &str| {
+        let n = n.trim().split([' ', '=', '<', '>', '~']).next().unwrap_or_default();
+        out.insert(n.split(':').next().filter(|b| !b.is_empty()).unwrap_or(n).to_string());
+    };
+    for line in list.lines() {
+        if let Some(n) = line.strip_prefix("Package: ").or(line.strip_prefix("P:")).or(line.strip_prefix("<name>")) {
+            add(n);
+        } else if let Some(n) = line.strip_prefix("<rpm:entry name=\"") {
+            add(n.trim_end_matches('"'));
+        } else if let Some(many) = line.strip_prefix("Provides: ") {
+            many.split(',').for_each(&mut add);
+        } else if let Some(many) = line.strip_prefix("p:") {
+            many.split_whitespace().for_each(&mut add);
+        }
+    }
+    out
 }
 
 fn look_up(wanted: &[String], repos: &[&str], dir: &std::path::Path, ctx: &Ctx) -> Result<Vec<String>> {
@@ -162,6 +233,27 @@ mod tests {
         let limited = names_in(br#"{"error":"Rate limit reached","results":[],"type":"error"}"#).unwrap_err();
         assert!(limited.to_string().contains("Rate limit reached"));
         assert!(names_in(b"<html>").is_err());
+    }
+
+    #[test]
+    fn each_distros_package_list_is_read() {
+        let deb = names_provided("Package: htop\nVersion: 3\n\nPackage: exim4\nProvides: mail-transport-agent, x (= 1)\n");
+        assert_eq!(deb, ["htop", "exim4", "mail-transport-agent", "x"].map(String::from).into());
+        let apk = names_provided("C:Q1\nP:busybox\nV:1\np:/bin/sh cmd:sh=1 pkgconf\n");
+        assert!(apk.contains("busybox") && apk.contains("pkgconf"));
+        let rpm = names_provided("<name>git\n<rpm:entry name=\"perl(Git)\"\n<rpm:entry name=\"git-all\"\n");
+        assert!(rpm.contains("git") && rpm.contains("git-all"));
+    }
+
+    #[test]
+    fn only_a_package_name_can_be_missing() {
+        assert_eq!(plain_name("git=1:2.4"), Some("git"));
+        assert_eq!(plain_name("git/sid"), Some("git"));
+        assert_eq!(plain_name("libc6:i386"), Some("libc6:i386"));
+        assert_eq!(plain_name("libc6:amd64"), Some("libc6"));
+        for not in ["@development-tools", "/usr/bin/x", "python3-*"] {
+            assert_eq!(plain_name(not), None, "{not}");
+        }
     }
 
     #[test]
