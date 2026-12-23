@@ -1,0 +1,114 @@
+{
+  "schema_version": "1.0.0",
+  "meta": {
+    "name": "Project AQUA",
+    "description": "A maximalist Frutiger Aero desktop on niri: a glass Quickshell (bar, orb launcher, dock, control center, bubble notifications), real-photo wallpapers that follow the sun and the weather, a glass lock screen, 22 desktop gadgets, desktop pets, synthesized glassy sounds and aqua app themes.",
+    "tags": [
+      "niri",
+      "wayland",
+      "frutiger-aero",
+      "aqua",
+      "glass",
+      "quickshell",
+      "maximalist"
+    ],
+    "version": "0.1.0",
+    "license": "free"
+  },
+  "variables": {
+    "accent": "#00BFEA"
+  },
+  "system": {
+    "hostname": "aqua",
+    "kernel": "cachy"
+  },
+  "boot": {
+    "loader": "grub",
+    "cmdline": [
+      "quiet",
+      "splash"
+    ],
+    "timeout": 3
+  },
+  "users": [
+    {
+      "name": "aqua",
+      "groups": [
+        "wheel",
+        "video",
+        "input"
+      ],
+      "shell": "/bin/bash",
+      "sudo": true
+    }
+  ],
+  "desktop": "niri",
+  "display_manager": "greetd",
+  "login": { "greeter_command": "/usr/local/bin/aqua-greeter" },
+  "packages": [
+    "niri",
+    "noctalia-qs",
+    "xdg-desktop-portal-gnome",
+    "qt6-declarative",
+    "qt6-multimedia",
+    "qt6-shadertools",
+    "qt6-5compat",
+    "pipewire",
+    "sof-firmware",
+    "wireplumber",
+    "brightnessctl",
+    "playerctl",
+    "networkmanager",
+    "bluez",
+    "bluez-utils",
+    "upower",
+    "power-profiles-daemon",
+    "libnotify",
+    "wl-clipboard",
+    "grim",
+    "imagemagick",
+    "python-numpy",
+    "xorg-xcursorgen",
+    "librsvg",
+    "git",
+    "rsync",
+    "wf-recorder",
+    "wlsunset",
+    "python-gobject",
+    "kitty",
+    "foot",
+    "fuzzel",
+    "swaylock",
+    "cava",
+    "mpv",
+    "firefox",
+    "nautilus",
+    "dolphin",
+    "strawberry",
+    "papirus-icon-theme",
+    "qt6ct",
+    "kvantum",
+    "ttf-opensans",
+    "ttf-nunito",
+    "ttf-jetbrains-mono-nerd",
+    "noto-fonts-emoji"
+  ],
+  "services": {
+    "system": [
+      "bluetooth.service",
+      "power-profiles-daemon.service"
+    ],
+    "user": []
+  },
+  "post_install": [
+    "sudo -u {{user}} git clone --depth 1 https://github.com/thanthal1/aqua.git /home/{{user}}/.local/src/aqua || true",
+    "sudo -u {{user}} /home/{{user}}/.local/src/aqua/install.sh",
+    "sudo /home/{{user}}/.local/src/aqua/quickshell/scripts/aqua-greeter-install.sh {{user}}"
+  ],
+  "repos": {
+    "cachyos": true
+  },
+  "display": {
+    "native_scaling": true
+  }
+}
