@@ -223,7 +223,7 @@ pub fn snapshot(ctx: &Ctx) -> Result<()> {
 
     ctx.write_root(&format!("{DIR}/{LOCK_FILE}"), &render(&current))?;
     ctx.sudo("git", &["-C", DIR, "add", LOCK_FILE])?;
-    if ctx.check("sudo", &["git", "-C", DIR, "diff", "--cached", "--quiet"]) {
+    if ctx.sudo_check("git", &["-C", DIR, "diff", "--cached", "--quiet"]) {
         return Ok(());
     }
     let stamp = ctx.output(false, "date", &["+%Y-%m-%d %H:%M"]).unwrap_or_default();
@@ -545,7 +545,7 @@ fn ensure_repo(ctx: &Ctx) -> Result<()> {
     // from here without needing root (only restoring, which changes the system,
     // does). Restore still goes through pkexec.
     ctx.sudo("chmod", &["755", DIR])?;
-    if !ctx.check("sudo", &["test", "-d", &format!("{DIR}/.git")]) {
+    if !ctx.sudo_check("test", &["-d", &format!("{DIR}/.git")]) {
         ctx.sudo("git", &["-C", DIR, "init", "-q"])?;
         ctx.sudo("git", &["-C", DIR, "config", "user.name", "Manifest OS"])?;
         ctx.sudo("git", &["-C", DIR, "config", "user.email", "manifest-os@localhost"])?;

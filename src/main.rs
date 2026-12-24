@@ -398,6 +398,7 @@ fn run() -> Result<()> {
             // here is one bad `sudo` away from skipping it forever.
             pkglock::repair_hook(&ctx);
             export::repair_hook(&ctx);
+            strata::refresh_enter_helpers(&ctx);
             strata::write_cnf_handler(&ctx)?;
             // write_cnf_handler already refreshes the Android file handlers too
             // (they're registered even without Waydroid — opening an .apk offers

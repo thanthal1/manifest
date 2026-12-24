@@ -501,6 +501,17 @@ pub fn refresh_enter_helper(name: &str, ctx: &Ctx) -> Result<()> {
     write_enter_helper(&s, ctx)
 }
 
+/// [`refresh_enter_helper`] for every stratum there is.
+pub fn refresh_enter_helpers(ctx: &Ctx) {
+    for e in std::fs::read_dir(LIBEXEC_DIR).into_iter().flatten().flatten() {
+        if let Some(name) = e.file_name().to_string_lossy().strip_prefix("enter-") {
+            if let Err(e) = refresh_enter_helper(name, ctx) {
+                println!("  · warning: couldn't update how '{name}' is entered ({e:#})");
+            }
+        }
+    }
+}
+
 /// The shares an enter helper sets up. Pure.
 fn shares_in(helper: &str) -> Vec<String> {
     let bound = helper.lines().find_map(|l| l.trim().strip_prefix("for m in ")).unwrap_or_default();
@@ -1497,11 +1508,15 @@ const HOST_LOOKS: &str = r#"    for share in fonts icons; do
 /// rollback), copy in resolv.conf if shared, set a standard PATH, then chroot and
 /// exec. Two modes (the shim picks; see [`shim_script`]):
 ///   `root` — run the command as root (package managers).
-///   `user` — drop to the invoking user (uid/gid/groups passed as args, since
+///   `user` — drop to the invoking user (their uid passed as an argument, since
 ///            sudo resets the environment) and export their display env, so GUI
 ///            foreign apps can reach the shared Wayland/X socket. Pure text.
 ///
 /// Neither mode can write to the host's `/usr/share`: see [`HOST_LOOKS`].
+///
+/// Anyone may run it as root in `user` mode ([`write_sudoers`]), so what it's
+/// given can't be trusted: the groups are looked up here. Taken from the
+/// caller, they were a way into any group, `disk` included.
 fn enter_helper_script(s: &Stratum) -> String {
     let root = stratum_root(&s.name);
     let binds = bind_mounts(s).join(" ");
@@ -1534,7 +1549,8 @@ fn enter_helper_script(s: &Stratum) -> String {
          {copy_resolv}export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TERMINFO_DIRS=/etc/terminfo:/lib/terminfo:/usr/share/terminfo:/{HOST_TERMINFO}\n  \
          if [ \"$mode\" = user ]; then\n    \
          uid=$1; gid=$2; groups=$3; home=$4; disp=$5; wl=$6; xrd=$7; xauth=$8; shift 8\n    \
-         [ \"${{SUDO_UID:-$uid}}\" = \"$uid\" ] || {{ echo \"strata: refusing to run as uid $uid (caller is $SUDO_UID)\" >&2; exit 1; }}\n\
+         [ \"${{SUDO_UID:-$uid}}\" = \"$uid\" ] || {{ echo \"strata: refusing to run as uid $uid (caller is $SUDO_UID)\" >&2; exit 1; }}\n    \
+         gid=$(id -g \"$uid\") && groups=$(id -G \"$uid\" | tr \" \" ,) || exit 1\n\
          {HOST_LOOKS}    \
          export HOME=\"$home\" DISPLAY=\"$disp\" WAYLAND_DISPLAY=\"$wl\" XDG_RUNTIME_DIR=\"$xrd\" XAUTHORITY=\"$xauth\"\n    \
          exec chroot --userspec=\"$uid:$gid\" --groups=\"$groups\" \"$root\" /usr/bin/env \"$@\"\n  \
@@ -1786,6 +1802,38 @@ mod tests {
 
     fn stratum(name: &str, distro: &str) -> Stratum {
         Stratum { name: name.to_string(), ..Stratum::of(distro) }
+    }
+
+    /// The helper, with the programs it runs as root replaced: what does
+    /// someone get who asks for the root and disk groups?
+    #[test]
+    fn nobody_gets_groups_that_arent_theirs() {
+        let dir = std::env::temp_dir().join(format!("manifest-enter-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("root")).unwrap();
+        let tool = |name: &str, text: &str| {
+            std::fs::write(dir.join(name), format!("#!/bin/sh\n{text}\n")).unwrap();
+            assert!(std::process::Command::new("chmod").arg("+x").arg(dir.join(name)).status().unwrap().success());
+        };
+        tool("unshare", "while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"");
+        tool("mount", "exit 1");
+        tool("umount", "exit 1");
+        tool("mknod", "exit 1");
+        tool("id", "[ \"$1 $2\" = '-g 1000' ] && echo 1000; [ \"$1 $2\" = '-G 1000' ] && echo '1000 998'; true");
+        tool("chroot", "echo \"$1 $2\"");
+        let helper = enter_helper_script(&stratum("debian", "debian"))
+            .replace(&shell_quote(&stratum_root("debian")), &shell_quote(dir.join("root").to_str().unwrap()))
+            .replace("export PATH=", &format!("export PATH={}:", dir.display()));
+        std::fs::write(dir.join("enter"), helper).unwrap();
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+        let out = std::process::Command::new("sh")
+            .arg(dir.join("enter"))
+            .args(["user", "1000", "0", "0,6", "/home/x", "", "", "", "", "true"])
+            .env("PATH", path)
+            .env("SUDO_UID", "1000")
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "--userspec=1000:1000 --groups=1000,998\n", "{out:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -320,7 +320,7 @@ fn commit(manifest_json: &str, message: &str, always: bool, seen: Option<&Value>
     ctx.write_root(&format!("{DIR}/{FILE}"), &scrubbed)?;
     ctx.sudo("git", &["-C", DIR, "add", FILE])?;
     // `diff --cached --quiet` exits 0 when nothing is staged-different.
-    if !always && ctx.check("sudo", &["git", "-C", DIR, "diff", "--cached", "--quiet"]) {
+    if !always && ctx.sudo_check("git", &["-C", DIR, "diff", "--cached", "--quiet"]) {
         println!("  · manifest unchanged — nothing new to record");
         return remember(&scrubbed, seen, ctx);
     }
@@ -342,7 +342,7 @@ fn remember(manifest_json: &str, seen: Option<&Value>, ctx: &Ctx) -> Result<()> 
 fn ensure_repo(ctx: &Ctx) -> Result<()> {
     ctx.sudo("mkdir", &["-p", DIR])?;
     ctx.sudo("chmod", &["700", DIR])?;
-    if !ctx.check("sudo", &["test", "-d", &format!("{DIR}/.git")]) {
+    if !ctx.sudo_check("test", &["-d", &format!("{DIR}/.git")]) {
         ctx.sudo("git", &["-C", DIR, "init", "-q"])?;
         ctx.sudo("git", &["-C", DIR, "config", "user.name", "Manifest OS"])?;
         ctx.sudo("git", &["-C", DIR, "config", "user.email", "manifest-os@localhost"])?;
