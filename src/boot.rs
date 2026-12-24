@@ -181,6 +181,9 @@ fn grub(boot: &Boot, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
         }
         ctx.shell(&grub_setting("GRUB_TIMEOUT", &t.to_string()), true)?;
     }
+    // GRUB 2.16 lists the firmware's own boot entries too, whatever is said about
+    // other systems: Windows a second time, this very system, the network card.
+    ctx.shell(&grub_setting("GRUB_DISABLE_BOOTNEXT", "true"), true)?;
     if let Some(list) = boot.other_systems {
         // grub-mkconfig leaves other systems out unless told otherwise.
         ctx.shell(&grub_setting("GRUB_DISABLE_OS_PROBER", if list { "false" } else { "true" }), true)?;

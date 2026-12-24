@@ -515,7 +515,9 @@ pub fn refresh_file_handlers(ctx: &Ctx) -> Result<()> { write_mime(ctx) }
 fn write_mime(ctx: &Ctx) -> Result<()> {
     println!("  · registering .apk/.apkm/.apks/.xapk → open with Waydroid");
     ctx.write_root(MIME_XML, mime_xml())?;
-    ctx.shell("update-mime-database /usr/share/mime 2>/dev/null || true", true)?;
+    // As pacman's own hook does it: with a sync for each of a thousand files it
+    // takes minutes on a slow disk.
+    ctx.shell("PKGSYSTEM_ENABLE_FSYNC=0 update-mime-database /usr/share/mime 2>/dev/null || true", true)?;
     ctx.write_root(GUI_INSTALL, &thin_stub("manifest-install-gui"))?;
     ctx.sudo("chmod", &["0755", GUI_INSTALL])?;
     write_askpass(ctx)?;
