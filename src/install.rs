@@ -31,6 +31,7 @@ use crate::kernel;
 use crate::manifest::Manifest;
 use crate::pacman;
 use crate::placement;
+use crate::printing;
 use crate::repos;
 use crate::scaling;
 use crate::snippets;
@@ -253,6 +254,11 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
     }
 
     if full {
+        if let Some(printing) = manifest.system.printing {
+            step("Setting up printing");
+            printing::apply(printing, ctx)?;
+        }
+
         // Fixes for hardware that's actually in this machine (no-op elsewhere).
         // Detected from the live /sys, which is the target's own hardware in
         // the ISO installer's chroot too.
@@ -396,12 +402,16 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
 /// must not abort an otherwise-complete install at the very last step.
 fn enable_services(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     let svc = &manifest.services;
-    if svc.system.is_empty() && svc.user.is_empty() {
+    let mut system: Vec<&str> = svc.system.iter().map(String::as_str).collect();
+    if printing::wanted(manifest) {
+        system.extend(printing::UNITS);
+    }
+    if system.is_empty() && svc.user.is_empty() {
         return Ok(());
     }
     step("Enabling services");
 
-    for unit in &svc.system {
+    for unit in system {
         if ctx.sudo("systemctl", &["enable", unit]).is_err() {
             println!("  · warning: couldn't enable {unit} — is its package in `packages`? Skipping.");
         }

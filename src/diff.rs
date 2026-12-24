@@ -8,6 +8,7 @@
 //! the desktop / login manager / theme changes, and so on.
 
 use crate::manifest::{Manifest, Theme, Wallpaper};
+use crate::printing::Printing;
 
 /// Whether a change adds something, removes it, or alters a value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
@@ -63,6 +64,14 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
     value_change(&mut out, "Compressed swap", zram(old), zram(new));
 
     value_change(&mut out, "NVIDIA driver", old.system.nvidia.as_deref(), new.system.nvidia.as_deref());
+
+    let printing = |m: &Manifest| match m.system.printing {
+        Some(Printing::Set(true)) => Some("on"),
+        Some(Printing::Set(false)) => Some("off"),
+        Some(Printing::Auto(_)) => Some("auto"),
+        None => None,
+    };
+    value_change(&mut out, "Printing", printing(old), printing(new));
 
     value_change(&mut out, "Hardware clock", old.system.hardware_clock.as_deref(), new.system.hardware_clock.as_deref());
     let listed = |m: &Manifest| m.boot.as_ref().and_then(|b| b.other_systems).map(|on| if on { "listed" } else { "not listed" });
@@ -148,6 +157,7 @@ pub fn requires_full_apply(new: &Manifest, current: Option<&Manifest>) -> bool {
         || old.system.kernel != new.system.kernel
         || old.system.zram != new.system.zram
         || old.system.nvidia != new.system.nvidia
+        || old.system.printing != new.system.printing
         || old.boot.is_some() != new.boot.is_some()
         || other_systems(old) != other_systems(new)
         || set(&old.services.system) != set(&new.services.system)

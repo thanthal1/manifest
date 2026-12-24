@@ -204,6 +204,10 @@ fn capture() -> Value {
     if let Some((driver, _)) = &nvidia {
         system.insert("nvidia".into(), json!(driver));
     }
+    let printing = crate::printing::capture(&installed);
+    if printing.is_some() {
+        system.insert("printing".into(), json!(true));
+    }
     if !system.is_empty() {
         m.insert("system".into(), Value::Object(system));
     }
@@ -247,6 +251,8 @@ fn capture() -> Value {
     // packages: explicit installs minus base + desktop-implied + kernel.
     let mut skip = base_packages();
     skip.extend(nvidia.into_iter().flat_map(|(_, brought)| brought));
+    let prints = printing.is_some();
+    skip.extend(printing.into_iter().flatten());
     if let Some(d) = desktop {
         skip.extend(desktop::implied_packages(d));
     }
@@ -269,7 +275,10 @@ fn capture() -> Value {
     }
 
     // user-enabled services (minus system/base + the display manager).
-    let services = enabled_services();
+    let mut services = enabled_services();
+    if prints {
+        services.retain(|s| s != "avahi-daemon" && s != "cups");
+    }
     if !services.is_empty() {
         m.insert("services".into(), json!({ "system": services }));
     }

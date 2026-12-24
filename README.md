@@ -735,6 +735,7 @@ with file operations (so they also work inside `arch-chroot`):
 | `zram` | `true` swaps into compressed memory, up to 8 GB of it, before any swap on disk (installs `zram-generator`; from the next boot). `false` turns it off again. |
 | `hardware_clock` | what the computer's own clock keeps: `"utc"`, as Linux has it, or `"local"`, as Windows does (`/etc/adjtime`). Beside Windows, use `"local"`, or each system shows the wrong time after the other ran. |
 | `nvidia` | `"auto"` sets up the driver this machine's NVIDIA card takes. See [NVIDIA cards](#nvidia-cards) |
+| `printing` | `true` sets up CUPS so that it finds printers by itself, on the network and on USB, with an app to see them in (`cups`, `nss-mdns`, `ipp-usb`, and Plasma's `print-manager` or `system-config-printer`). `"auto"` does that on a setup with a desktop. `false` stops it from starting. Printers that take AirPrint or IPP Everywhere, most since about 2010, need no driver; for an older one add its driver to `packages` (`gutenprint`, `hplip`, `brlaser`). |
 
 Every field is optional and idempotent.
 

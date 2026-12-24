@@ -1072,6 +1072,9 @@ pub struct System {
     /// "local", as Windows does. Two systems that disagree each show the wrong
     /// time after the other ran. Unset leaves it as it is.
     pub hardware_clock: Option<String>,
+    /// Printing: `true`, `false`, or "auto" for a setup with a desktop. See
+    /// [`crate::printing`].
+    pub printing: Option<crate::printing::Printing>,
 }
 
 impl System {

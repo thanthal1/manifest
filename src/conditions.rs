@@ -239,6 +239,7 @@ pub fn resolve(manifest: &mut Manifest, facts: &Facts) {
 
     // 3) Settings left to the hardware, once the desktop and packages are known.
     crate::graphics::settle(manifest, facts.get("nvidia_driver"));
+    crate::printing::settle(manifest);
 }
 
 // ---------------------------------------------------------------------------
