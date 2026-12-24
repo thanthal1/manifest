@@ -15,7 +15,7 @@
 //! Every distribution counts the same. What it can't see: the user's own files,
 //! settings a desktop keeps itself, and Flatpak or Android apps.
 
-use crate::diff::{Change, ChangeKind};
+use crate::diff::{Change, ChangeKind, Dropped};
 use crate::exec::Ctx;
 use crate::manifest::{FileSpec, Manifest};
 use crate::{brl, export, files, history, placement};
@@ -69,6 +69,14 @@ pub struct State {
     /// The managed files' text, by path.
     #[serde(default)]
     files: BTreeMap<String, String>,
+    /// What earlier manifests set up, the current one doesn't name, and is
+    /// still there. See [`crate::leftovers`].
+    #[serde(default)]
+    pub left: Vec<Dropped>,
+    /// The newest manifest was never applied all the way. This is the entry of
+    /// the history that was in force before it, if there was one.
+    #[serde(default)]
+    pub unfinished: Option<String>,
 }
 
 impl State {
@@ -96,6 +104,7 @@ impl State {
                 .filter_map(|(key, _)| Some((key.to_string(), seen["system"][key].as_str()?.to_string())))
                 .collect(),
             files: read(managed(manifest).into_iter().map(|(_, f)| f)),
+            ..State::default()
         }
     }
 }
@@ -353,21 +362,43 @@ fn names(strata: &Value, entry: &str, place: &str, name: &str) -> bool {
 /// say what it was. `seen` is the system captured. Read-only.
 pub fn fold(root: &mut Value, seen: &Value) -> Vec<Change> {
     let Ok(manifest) = Manifest::from_str(&root.to_string()) else { return Vec::new() };
-    let then = history::read_root(STATE).and_then(|t| serde_json::from_str(&t).ok());
+    let then = remembered();
+    // An apply that was cut off changed things nobody took note of.
+    if then.as_ref().is_some_and(|t| t.unfinished.is_some() && t.packages.is_empty()) {
+        return Vec::new();
+    }
     merge(root, then.as_ref(), &State::now(&manifest, seen))
 }
 
-/// Remember what the system looks like now that `applied` is all there is to it.
-pub fn remember(applied: &str, seen: Option<&Value>, ctx: &Ctx) -> anyhow::Result<()> {
+/// What was remembered last, if anything.
+pub fn remembered() -> Option<State> {
+    history::read_root(STATE).and_then(|t| serde_json::from_str(&t).ok())
+}
+
+/// Remember what the system looks like now that `applied` is all there is to it,
+/// but for what's `left` of earlier manifests, and whether it's `unfinished`.
+pub fn remember(
+    applied: &str,
+    seen: Option<&Value>,
+    left: Vec<Dropped>,
+    unfinished: Option<String>,
+    ctx: &Ctx,
+) -> anyhow::Result<()> {
     let seen = seen.map_or_else(|| Cow::Owned(export::capture_value()), Cow::Borrowed);
-    let state = State::now(&Manifest::from_str(applied)?, &seen);
+    let state = State { left, unfinished, ..State::now(&Manifest::from_str(applied)?, &seen) };
+    ctx.write_root(STATE, &(serde_json::to_string(&state)? + "\n"))
+}
+
+/// Remember, for if it's cut off, that an apply began.
+pub fn remember_begun(left: &[Dropped], before: &str, ctx: &Ctx) -> anyhow::Result<()> {
+    let state = State { left: left.to_vec(), unfinished: Some(before.to_string()), ..State::default() };
     ctx.write_root(STATE, &(serde_json::to_string(&state)? + "\n"))
 }
 
 /// Remember the distributions that joined since, and nothing else: anything
 /// changed by hand in the meantime has to stay visible.
 pub fn remember_new_strata(applied: &str, ctx: &Ctx) -> anyhow::Result<()> {
-    let Some(mut state) = history::read_root(STATE).and_then(|t| serde_json::from_str::<State>(&t).ok()) else {
+    let Some(mut state) = remembered() else {
         return Ok(());
     };
     let before = state.packages.len();

@@ -466,7 +466,7 @@ binary access even worth it here?* before any GPL/FUSE spend.
 **Phase 2 — ergonomics + a second glibc distro.** *(largely done)*
 Ubuntu stratum ✅ (backend generalizes), snapshot-pinned reproducibility ✅,
 in-stratum `apt install` ✅, verified bootstrap + shim-collision handling ✅,
-`diff`/`reconfigure` support ✅ (`strata_sig` forces a full sync on any stratum
+`diff`/`reconfigure` support ✅ (`diff::needs` forces a full sync on any stratum
 change), `export` captures existing strata ✅ (`export::capture_strata` — name/
 distro/suite/mirror/expose recovered from the rootfs + shims; in-stratum
 `packages` and `snapshot` pins are *not* recovered). GUI foreign app via shared

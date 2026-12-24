@@ -30,6 +30,7 @@ pub mod history;
 pub mod install;
 pub mod keybindings;
 pub mod kernel;
+pub mod leftovers;
 pub mod load;
 pub mod lookup;
 pub mod manifest;

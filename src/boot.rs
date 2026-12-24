@@ -251,6 +251,25 @@ fn grub(boot: &Boot, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
+/// Put back Arch's own values for what an earlier manifest set in
+/// /etc/default/grub and this one leaves open. [`apply`] does the rest.
+/// systemd-boot's files are written whole every time.
+pub fn forget(dropped: &[crate::diff::Dropped], ctx: &Ctx) -> Result<()> {
+    if ctx.dry_run || !std::path::Path::new("/etc/default/grub").exists() {
+        return Ok(());
+    }
+    for d in dropped {
+        let (key, value) = match d.category.as_str() {
+            crate::diff::BOOT_WAIT => ("GRUB_TIMEOUT", "5"),
+            crate::diff::KERNEL_OPTIONS => ("GRUB_CMDLINE_LINUX_DEFAULT", "\"loglevel=3 quiet\""),
+            crate::diff::OTHER_SYSTEMS => ("GRUB_DISABLE_OS_PROBER", "true"),
+            _ => continue,
+        };
+        ctx.shell(&grub_setting(key, value), true)?;
+    }
+    Ok(())
+}
+
 /// sed's script for a line of /etc/default/grub with text in it. A kernel
 /// parameter can have a quote in it (`dyndbg="file x +p"`), or something that
 /// means more to sed.

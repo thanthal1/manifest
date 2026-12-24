@@ -20,6 +20,7 @@ use crate::graphics;
 use crate::hardware;
 use crate::defaults;
 use crate::desktop;
+use crate::diff;
 use crate::dotfiles;
 use crate::exec::Ctx;
 use crate::export;
@@ -42,52 +43,35 @@ use crate::users;
 use crate::wallpaper;
 use anyhow::Result;
 
-/// Whether we're doing a first-time install, a full re-apply, or a targeted
-/// config-only re-apply (settings/variables edits that regenerate config
-/// without touching packages, the desktop, users or the bootloader).
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
+/// How much of a manifest is applied.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// Everything, on a system that has no manifest yet.
     Install,
+    /// Everything again, after an edit. Every step can be repeated: packages
+    /// install with `--needed`, repositories and paru are looked for first, and
+    /// config files are written over. The login manager is changed over too
+    /// ([`desktop::switch_default`]), where an install would leave the old
+    /// desktop's on beside it.
     Sync,
-    Reconfigure,
+    /// Everything but what installs something: no repositories, `-Syu`, packages
+    /// or hooks. For an edit that only changes users, services or the boot
+    /// loader, which has to work without a network ([`diff::Need::System`]).
+    System,
+    /// Only the config the manifest declares: settings, wallpaper, theme, scale,
+    /// keybindings, files, snippets, default apps ([`diff::Need::Config`]).
+    Config,
 }
 
 impl Mode {
-    /// The heavy path — repos, `-Syu`, paru, package installs, desktop/user/boot
-    /// setup. Skipped for [`Mode::Reconfigure`], which only regenerates config.
-    fn full(self) -> bool {
-        self != Mode::Reconfigure
+    /// What going from one recorded manifest to another takes.
+    pub fn for_need(need: diff::Need) -> Mode {
+        match need {
+            diff::Need::Config => Mode::Config,
+            diff::Need::System => Mode::System,
+            diff::Need::Everything => Mode::Sync,
+        }
     }
-}
-
-/// Apply a manifest to the current system for the first time.
-pub fn run(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
-    apply(manifest, ctx, Mode::Install)
-}
-
-/// Re-apply an edited manifest to the already-running system: install whatever
-/// the edit added (packages, a desktop, a theme, keybindings, …) and switch the
-/// default desktop if it changed.
-///
-/// The whole pipeline is idempotent — packages install with `--needed`, repos
-/// and paru check before acting, and every generated config file is overwritten
-/// with the manifest's current content — so syncing is just running it again.
-/// The one sync-specific step is retargeting the login manager (see
-/// [`desktop::switch_default`]): re-running install alone would enable the new
-/// DE's display manager but leave the old one also enabled.
-pub fn sync(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
-    apply(manifest, ctx, Mode::Sync)
-}
-
-/// Targeted re-apply for a settings/config-only edit: regenerate the config the
-/// manifest declares (system, wallpaper, theme, scale, keybindings, files,
-/// snippets, defaults) and nothing else. Skips repos, `-Syu`, paru, package
-/// installs, desktop/user/bootloader setup — the slow, network-bound steps that
-/// a variables-only change can't have altered. The caller ([`crate::main`]'s
-/// `reconfigure`) checks the diff first and routes to [`sync`] instead if the
-/// edit did change something heavy.
-pub fn reconfigure(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
-    apply(manifest, ctx, Mode::Reconfigure)
 }
 
 /// Everything about a manifest that can be found wrong without changing the
@@ -138,17 +122,26 @@ fn desktop_packages(desktop: Option<&desktop::Resolved>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
+/// [`check`], and what only this system can tell. Nothing has changed when this
+/// refuses.
+pub fn check_here(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     check(manifest)?;
+    strata::check_here(&placement::strata(manifest)?, ctx)?;
+    crate::secureboot::check_here(manifest.boot.as_ref(), ctx)
+}
+
+/// Apply a manifest that passed [`check_here`]. `dropped` is what earlier ones
+/// set up and this one doesn't name. Returns what of that is still there.
+/// [`crate::history::apply`] is how to do this and have it recorded.
+pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], ctx: &Ctx) -> Result<Vec<diff::Dropped>> {
     let strata = placement::strata(manifest)?;
-    strata::check_here(&strata, ctx)?;
-    crate::secureboot::check_here(manifest.boot.as_ref(), ctx)?;
     let m = &manifest.meta;
-    let full = mode.full();
+    let full = matches!(mode, Mode::Install | Mode::Sync);
+    let set_up = mode != Mode::Config;
     let verb = match mode {
         Mode::Install => "Installing",
         Mode::Sync => "Syncing",
-        Mode::Reconfigure => "Updating",
+        Mode::System | Mode::Config => "Updating",
     };
     println!(
         "\n→ {verb} \"{}\"{}\n",
@@ -202,14 +195,16 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
             println!("  · desktop: {} (+{} packages)", d.display_name, d.packages.len());
         }
         pacman::install_packages(manifest, kernel, &desktop_pkgs, ctx)?;
+    }
 
-        // Now that the groups and shells they name are there, and before
-        // anything that's set up for one of them.
-        if !manifest.users.is_empty() {
-            step("Creating users");
-            users::apply(&manifest.users, ctx)?;
-        }
+    // Now that the groups and shells they name are there, and before anything
+    // that's set up for one of them.
+    if set_up && !manifest.users.is_empty() {
+        step("Creating users");
+        users::apply(&manifest.users, ctx)?;
+    }
 
+    if full {
         if let Some(fp) = &manifest.flatpak {
             step("Installing Flatpak apps");
             flatpak::apply(fp, ctx)?;
@@ -266,12 +261,13 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         bedrock::apply(&bedrock, ctx)?;
     }
 
-    if full {
+    if set_up {
         if let Some(printing) = manifest.system.printing {
             step("Setting up printing");
             printing::apply(printing, ctx)?;
         }
-
+    }
+    if full {
         // Fixes for hardware that's actually in this machine (no-op elsewhere).
         // Detected from the live /sys, which is the target's own hardware in
         // the ISO installer's chroot too.
@@ -282,20 +278,21 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         kernel::ensure_headers(kernel, ctx)?;
     }
 
-    if full {
+    if set_up {
         if let Some(boot_cfg) = &manifest.boot {
             step("Configuring bootloader");
+            boot::forget(dropped, ctx)?;
             boot::apply(boot_cfg, kernel, manifest.branding.as_ref().map(|b| b.name.as_str()), ctx)?;
         }
     }
 
     let mut switched_desktop = false;
-    if full {
+    if set_up {
         if let Some(d) = &desktop {
             step("Configuring desktop");
             // On a sync, retarget the login manager first if the desktop changed,
             // so the freshly-enabled DM below becomes the boot default.
-            if mode == Mode::Sync {
+            if mode != Mode::Install {
                 switched_desktop = desktop::switch_default(d, ctx);
             }
             desktop::apply(d, ctx)?;
@@ -373,13 +370,21 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         defaults::apply(defaults_cfg, primary_user, ctx)?;
     }
 
-    if full {
+    if set_up {
         enable_services(manifest, primary_user, ctx)?;
+    }
+    if full {
         run_hooks("post_install", &manifest.post_install, ctx)?;
+    }
+    if set_up {
         if let Some(d) = &desktop {
             desktop::check_greeter(d, ctx)?;
         }
+    }
+    // Once whoever and whatever takes their place is there.
+    let left = crate::leftovers::take_away(manifest, dropped, ctx);
 
+    if full {
         // Keep the system's declared state in sync with future package changes.
         // Last, so nothing in this run self-triggers the hook. Best-effort — a
         // failure here shouldn't fail an otherwise-complete install.
@@ -391,14 +396,14 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
 
     let done = match mode {
         Mode::Sync => "Synced",
-        Mode::Reconfigure => "Updated",
+        Mode::System | Mode::Config => "Updated",
         Mode::Install => "Done",
     };
     println!("\n✓ {done}.{}", if ctx.dry_run { " (dry-run — no changes made)" } else { "" });
     if switched_desktop && !ctx.dry_run {
         println!("  · log out (or reboot) to enter your new desktop.");
     }
-    Ok(())
+    Ok(left)
 }
 
 /// Step 8 — enable systemd units, system and user scope.

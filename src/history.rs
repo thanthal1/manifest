@@ -4,8 +4,8 @@
 //! at `/var/lib/manifest-os/history` (one tracked file, `manifest.json`,
 //! overwritten and committed each time). Because the manifest *is* the system's
 //! declared state, that history is a full audit log — and reverting a commit
-//! reverts the system: [`rollback`] loads a previous manifest and re-applies it
-//! with [`install::sync`], so undoing a bad edit is one command.
+//! reverts the system: [`rollback`] loads a previous manifest and applies it
+//! again, so undoing a bad edit is one command.
 //!
 //! The newest entry is *the* manifest of this system, and the only copy the
 //! engine keeps or reads: `diff`, `rollback`, `manifest bedrock` and `manifest
@@ -16,6 +16,11 @@
 //! the current manifest with what was changed by hand since ([`crate::drift`]).
 //! Every apply that would write over such changes saves them that way first.
 //!
+//! An apply is recorded when it begins, as an unfinished entry, and that entry
+//! gets its real name when it's done ([`apply`]). So one that fails or is cut off
+//! halfway leaves a history that says so, and the way back from it is the entry
+//! before.
+//!
 //! Secrets are scrubbed before committing (user passwords blanked — rollback
 //! doesn't reset existing accounts anyway), and the repo lives in a root-only
 //! `0700` directory. Manifests can still carry sensitive values elsewhere (a
@@ -23,9 +28,9 @@
 //! the real protection, not the scrub.
 
 use crate::exec::Ctx;
-use crate::install;
+use crate::install::{self, Mode};
 use crate::manifest::Manifest;
-use crate::{conditions, diff, drift, export, pacman};
+use crate::{conditions, diff, drift, export, leftovers, pacman};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
@@ -34,30 +39,160 @@ use std::process::Command;
 const DIR: &str = "/var/lib/manifest-os/history";
 const FILE: &str = "manifest.json";
 
-/// Commit the just-applied manifest as a new history entry. Best-effort: a
-/// failure (git missing, no sudo, …) warns but never fails the apply that
-/// produced it — history is a convenience, not a prerequisite.
+/// The start of an entry's name while its manifest isn't applied all the way.
+const UNFINISHED: &str = "unfinished ";
+
+/// Apply a manifest and record it, as `json`: `install`, `sync`, and with no
+/// `mode` `reconfigure`, which does as little as the edit needs.
+pub fn apply(manifest: &Manifest, json: &str, mode: Option<Mode>, ctx: &Ctx) -> Result<()> {
+    install::check_here(manifest, ctx)?;
+    let applied = current();
+    keep_changes("applying a manifest", ctx)?;
+    let mode = mode.unwrap_or_else(|| {
+        // With nothing recorded there's no telling what's new, and this was asked
+        // for to change settings.
+        let mode = current().map_or(Mode::Config, |now| mode_from(manifest, &now));
+        if mode == Mode::Sync {
+            println!("→ this edit needs something installed, so this is a full sync\n");
+        }
+        mode
+    });
+    carry_out(manifest, json, mode, applied.as_ref(), &apply_title(&manifest.meta.name, ctx), false, ctx)
+}
+
+/// How much of `manifest` to apply on a system that has `now`.
+fn mode_from(manifest: &Manifest, now: &Manifest) -> Mode {
+    let need = diff::needs(manifest, now);
+    let before = drift::remembered().and_then(|s| s.unfinished);
+    let Some(before) = before else { return Mode::for_need(need) };
+    // `now` got partway, so nothing can be skipped because it has it already.
+    // What the one before it had is still installed.
+    let had = Some(before).filter(|id| !id.is_empty()).and_then(|id| manifest_at(&id).ok()).and_then(|json| resolved(&json).ok());
+    let need = need.max(had.map_or(diff::Need::Everything, |had| diff::needs(manifest, &had)));
+    Mode::for_need(need.max(diff::Need::System))
+}
+
+/// Apply `manifest` and record it under `title`, if nothing changed only when
+/// it's to be recorded `always`. `applied` is the newest one before the changes
+/// made by hand were saved over it.
+fn carry_out(
+    manifest: &Manifest,
+    json: &str,
+    mode: Mode,
+    applied: Option<&Manifest>,
+    title: &str,
+    always: bool,
+    ctx: &Ctx,
+) -> Result<()> {
+    let state = drift::remembered().unwrap_or_default();
+    let dropped = all_dropped(manifest, applied, current().as_ref(), state.left);
+
+    if ctx.dry_run {
+        install::apply(manifest, mode, &dropped, ctx)?;
+        println!("  · would record this manifest to the rollback history");
+        return Ok(());
+    }
+
+    let before = state.unfinished.unwrap_or_else(|| head().unwrap_or_default());
+    let begun = begin(json, title, always, &dropped, &before, ctx);
+    if let Err(e) = &begun {
+        println!("  · note: couldn't record that this began ({e:#})");
+    }
+    let result = install::apply(manifest, mode, &dropped, ctx);
+    // Not `ctx`: if someone cancelled this, that's still to be recorded.
+    let ctx = &Ctx::new(false);
+    let recorded = match &result {
+        Ok(left) => finish(json, title, begun.is_ok(), left.clone(), ctx),
+        Err(_) => scrub_secrets(json).and_then(|json| drift::remember(&json, None, dropped, Some(before), ctx)),
+    };
+    if let Err(e) = recorded {
+        println!("  · note: couldn't record rollback history ({e:#})");
+    }
+    if result.is_err() {
+        println!(
+            "\n✗ This manifest is only partly applied, and recorded as unfinished. Apply it again with `manifest sync`, \
+             or go back to the one before with `manifest rollback`."
+        );
+    }
+    result.map(|_| ())
+}
+
+/// Everything `manifest` doesn't name of the one `applied` last, of what was
+/// changed by hand since (`now` has both), and of what was `left` before.
+fn all_dropped(
+    manifest: &Manifest,
+    applied: Option<&Manifest>,
+    now: Option<&Manifest>,
+    left: Vec<diff::Dropped>,
+) -> Vec<diff::Dropped> {
+    let of = |old: Option<&Manifest>| old.map(|old| diff::dropped(manifest, old)).unwrap_or_default();
+    let mut all = of(applied);
+    let by_hand = of(now).into_iter().map(|d| diff::Dropped { by_hand: true, ..d });
+    for d in diff::still_dropped(left, manifest).into_iter().chain(by_hand) {
+        // The first to say so knows best: what was applied, then what was left.
+        if !all.iter().any(|a| (&a.category, &a.detail) == (&d.category, &d.detail)) {
+            all.push(d);
+        }
+    }
+    all.sort();
+    all
+}
+
+/// Record that `json` is being applied.
+fn begin(json: &str, title: &str, always: bool, left: &[diff::Dropped], before: &str, ctx: &Ctx) -> Result<()> {
+    write_entry(json, &format!("{UNFINISHED}{title}"), always, ctx)?;
+    drift::remember_begun(left, before, ctx)
+}
+
+/// Record that it's done.
+fn finish(json: &str, title: &str, begun: bool, left: Vec<diff::Dropped>, ctx: &Ctx) -> Result<()> {
+    if !begun {
+        write_entry(json, title, false, ctx)?;
+    }
+    if capture_git(&["log", "-1", "--format=%s"])?.starts_with(UNFINISHED) {
+        ctx.sudo("git", &["-C", DIR, "commit", "-q", "--amend", "--allow-empty", "-m", title])?;
+    }
+    println!("  · recorded to manifest history (undo with `manifest rollback`)");
+    remember(&scrub_secrets(json)?, None, left, None, ctx);
+    Ok(())
+}
+
+fn apply_title(name: &str, ctx: &Ctx) -> String {
+    let label = if name.is_empty() { "(unnamed)" } else { name };
+    format!("apply {label} — {}", stamp(ctx))
+}
+
+fn stamp(ctx: &Ctx) -> String {
+    ctx.output(false, "date", &["+%Y-%m-%d %H:%M:%S"]).unwrap_or_default()
+}
+
+/// The id of the newest entry.
+fn head() -> Option<String> {
+    capture_git(&["rev-parse", "--verify", "--quiet", "HEAD"]).ok().map(|id| id.trim().to_string())
+}
+
+/// Record a manifest that was put in place some other way (`manifest strata`).
+/// Best-effort: a failure (git missing, no sudo, …) warns but never fails what
+/// was already done.
 pub fn record(manifest_json: &str, name: &str, ctx: &Ctx) {
     if ctx.dry_run {
         println!("  · would record this manifest to the rollback history");
         return;
     }
-    let label = if name.is_empty() { "(unnamed)" } else { name };
-    let stamp = ctx.output(false, "date", &["+%Y-%m-%d %H:%M:%S"]).unwrap_or_default();
-    let msg = format!("apply {label} — {stamp}");
-    if let Err(e) = commit(manifest_json, &msg, false, None, ctx) {
+    if let Err(e) = commit(manifest_json, &apply_title(name, ctx), false, None, ctx) {
         println!("  · note: couldn't record rollback history ({e:#})");
     }
 }
 
-/// The last-applied manifest (the committed `HEAD` of the history), if any.
-/// Used by `diff` to show what a re-apply would change. Returns `None` when
-/// there's no history yet (fresh system) or it can't be read/parsed.
+/// The last-applied manifest (the committed `HEAD` of the history), if any, with
+/// its conditions decided on this machine, as they are in one that's loaded to be
+/// applied: the two can be compared. Returns `None` when there's no history yet
+/// (fresh system) or it can't be read/parsed.
 pub fn current() -> Option<Manifest> {
-    Manifest::from_str(&current_json()?).ok()
+    resolved(&current_json()?).ok()
 }
 
-/// [`current`] as the JSON that was recorded.
+/// The same as the JSON that was recorded.
 pub fn current_json() -> Option<String> {
     capture_git(&["show", &format!("HEAD:{FILE}")]).ok()
 }
@@ -97,23 +232,14 @@ pub fn rollback(reference: Option<&str>, dry_run: bool) -> Result<()> {
 
     println!("↩ Rolling back to {refspec}: \"{label}\"\n");
     let now = look()?;
+    install::check_here(&manifest, &ctx)?;
+    let applied = current();
     keep(&now, "going back", &ctx)?;
     // Only an older setup that has something this one lacks needs the network.
-    if diff::requires_full_return(&manifest, resolved(&now.json)?) {
-        install::sync(&manifest, &ctx)?;
-    } else {
-        install::reconfigure(&manifest, &ctx)?;
-    }
-
-    if !dry_run {
-        let stamp = ctx.output(false, "date", &["+%Y-%m-%d %H:%M:%S"]).unwrap_or_default();
-        let title = title_of(&capture_git(&["show", "--no-patch", "--format=%s", id.trim()]).unwrap_or_default()).1;
-        let msg = format!("rollback to {title} — {stamp}");
-        if let Err(e) = commit(&json, &msg, true, None, &ctx) {
-            println!("  · note: couldn't record the rollback ({e:#})");
-        }
-    }
-    Ok(())
+    let mode = mode_from(&manifest, &resolved(&now.json)?);
+    let title = title_of(&capture_git(&["show", "--no-patch", "--format=%s", id.trim()]).unwrap_or_default()).1;
+    let title = format!("rollback to {title} — {}", stamp(&ctx));
+    carry_out(&manifest, &json, mode, applied.as_ref(), &title, true, &ctx)
 }
 
 /// Record the system as it is: its manifest, with whatever was changed by hand
@@ -127,8 +253,7 @@ pub fn snapshot(name: Option<&str>, ctx: &Ctx) -> Result<()> {
         println!("(dry run) would save this as \"{name}\".");
         return Ok(());
     }
-    let stamp = ctx.output(false, "date", &["+%Y-%m-%d %H:%M:%S"]).unwrap_or_default();
-    commit(&now.json, &format!("save {name} — {stamp}"), true, Some(&now.seen), ctx)?;
+    commit(&now.json, &format!("save {name} — {}", stamp(ctx)), true, Some(&now.seen), ctx)?;
     println!("✓ Saved \"{name}\". Go back to it with `manifest rollback`.");
     Ok(())
 }
@@ -147,18 +272,34 @@ fn keep(now: &Now, before: &str, ctx: &Ctx) -> Result<()> {
         return Ok(());
     }
     print_changes("Changed by hand, and saved to the history first", &now.changes);
-    let stamp = ctx.output(false, "date", &["+%Y-%m-%d %H:%M:%S"]).unwrap_or_default();
-    commit(&now.json, &format!("keep Changes made by hand, before {before} — {stamp}"), true, Some(&now.seen), ctx)
+    commit(&now.json, &format!("keep Changes made by hand, before {before} — {}", stamp(ctx)), true, Some(&now.seen), ctx)
 }
 
 /// Print what was changed by hand since the manifest was last applied.
 pub fn show_changes() -> Result<()> {
     let (_, changes) = with_changes()?;
-    if changes.is_empty() {
-        println!("✓ Nothing was changed by hand: this system is what its manifest says.");
-    } else {
+    let state = drift::remembered().unwrap_or_default();
+    let left = leftovers::still_there(state.left);
+    if state.unfinished.is_some() {
+        println!(
+            "✗ The newest manifest is only partly applied. Apply it again with `manifest sync`, or go back to the one \
+             before with `manifest rollback`.\n"
+        );
+    }
+    if !changes.is_empty() {
         print_changes("Changed since the manifest was last applied", &changes);
         println!("Save this with `manifest snapshot`. `manifest rollback 0` puts files and settings back; apps stay.");
+    } else if left.is_empty() && state.unfinished.is_none() {
+        println!("✓ Nothing was changed by hand: this system is what its manifest says.");
+    } else {
+        println!("Nothing was changed by hand.");
+    }
+    if !left.is_empty() {
+        println!("\nLeft from an earlier manifest, and not in this one:");
+        for d in &left {
+            println!("  - {}: {}", d.category, d.detail);
+        }
+        println!("\nThese can stay. Add what you use to the manifest, so it's part of your setup again.");
     }
     Ok(())
 }
@@ -252,7 +393,8 @@ pub struct Entry {
     /// ISO 8601.
     pub date: String,
     pub title: String,
-    /// `applied`, `saved` by someone, `kept` before an apply, or `returned` to.
+    /// `applied`, `saved` by someone, `kept` before an apply, `returned` to, or
+    /// `unfinished`: only partly applied.
     /// Package versions are `versions`.
     pub kind: &'static str,
 }
@@ -260,6 +402,9 @@ pub struct Entry {
 /// What kind of entry a commit's subject says it is, and its title.
 fn title_of(subject: &str) -> (&'static str, String) {
     let subject = subject.trim();
+    if let Some(rest) = subject.strip_prefix(UNFINISHED) {
+        return ("unfinished", title_of(rest).1);
+    }
     let bare = subject.rsplit_once(" — ").map_or(subject, |(t, _)| t);
     let kinds = [("apply ", "applied"), ("save ", "saved"), ("keep ", "kept"), ("rollback to ", "returned")];
     kinds
@@ -291,16 +436,19 @@ pub fn view(id: Option<&str>) -> Result<Value> {
         }
         let (old, now) = (resolved(&manifest_at(id)?)?, resolved(&json)?);
         let changes = diff::compute(&old, Some(&now));
-        return Ok(serde_json::json!({ "changes": changes, "downloads": diff::requires_full_return(&old, now) }));
+        return Ok(serde_json::json!({ "changes": changes, "downloads": mode_from(&old, &now) == Mode::Sync }));
     }
     let log = capture_git(&["log", "--format=%H%x09%cI%x09%s"]).unwrap_or_default();
     let now = resolved(&json)?;
+    let state = drift::remembered().unwrap_or_default();
     Ok(serde_json::json!({
         "name": now.meta.name,
         "desktop": now.desktop,
         "packages": now.packages.len(),
         "strata": crate::placement::strata(&now)?.iter().map(|s| &s.name).collect::<Vec<_>>(),
         "by_hand": by_hand,
+        "left": leftovers::still_there(state.left),
+        "unfinished": state.unfinished.is_some(),
         "entries": entries(&log, title_of),
         "versions": crate::pkglock::entries(),
         "held": crate::pkglock::pin_status(),
@@ -311,30 +459,39 @@ pub fn view(id: Option<&str>) -> Result<Value> {
 // internals
 // ---------------------------------------------------------------------------
 
-/// Write the scrubbed manifest and commit it (only if it actually changed from
-/// the last recorded state, or it's to be recorded `always`). Assumes a
-/// non-dry-run `ctx`.
+/// Record a manifest that's in place already, and what the system looks like with
+/// it. Assumes a non-dry-run `ctx`.
 fn commit(manifest_json: &str, message: &str, always: bool, seen: Option<&Value>, ctx: &Ctx) -> Result<()> {
+    if write_entry(manifest_json, message, always, ctx)? {
+        println!("  · recorded to manifest history (undo with `manifest rollback`)");
+    } else {
+        println!("  · manifest unchanged — nothing new to record");
+    }
+    // Neither is changed by writing something down.
+    let state = drift::remembered().unwrap_or_default();
+    remember(&scrub_secrets(manifest_json)?, seen, state.left, state.unfinished, ctx);
+    Ok(())
+}
+
+/// Commit the scrubbed manifest, if it changed from the last recorded one or it's
+/// to be recorded `always`. Returns whether it was.
+fn write_entry(manifest_json: &str, message: &str, always: bool, ctx: &Ctx) -> Result<bool> {
     ensure_repo(ctx)?;
-    let scrubbed = scrub_secrets(manifest_json)?;
-    ctx.write_root(&format!("{DIR}/{FILE}"), &scrubbed)?;
+    ctx.write_root(&format!("{DIR}/{FILE}"), &scrub_secrets(manifest_json)?)?;
     ctx.sudo("git", &["-C", DIR, "add", FILE])?;
     // `diff --cached --quiet` exits 0 when nothing is staged-different.
     if !always && ctx.sudo_check("git", &["-C", DIR, "diff", "--cached", "--quiet"]) {
-        println!("  · manifest unchanged — nothing new to record");
-        return remember(&scrubbed, seen, ctx);
+        return Ok(false);
     }
     ctx.sudo("git", &["-C", DIR, "commit", "-q", "--allow-empty", "-m", message])?;
-    println!("  · recorded to manifest history (undo with `manifest rollback`)");
-    remember(&scrubbed, seen, ctx)
+    Ok(true)
 }
 
 /// Whatever is on the system now is what this manifest stands for.
-fn remember(manifest_json: &str, seen: Option<&Value>, ctx: &Ctx) -> Result<()> {
-    if let Err(e) = drift::remember(manifest_json, seen, ctx) {
+fn remember(manifest_json: &str, seen: Option<&Value>, left: Vec<diff::Dropped>, unfinished: Option<String>, ctx: &Ctx) {
+    if let Err(e) = drift::remember(manifest_json, seen, left, unfinished, ctx) {
         println!("  · note: changes made by hand from here on can't be told apart ({e:#})");
     }
-    Ok(())
 }
 
 /// Create the history dir (root-only) and initialize the git repo + identity
@@ -398,6 +555,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_someone_did_by_hand_is_listed_and_not_undone() {
+        let m = |on: &str| Manifest::from_str(&format!(r#"{{"schema_version":"1.0.0","services":{{"system":[{on}]}}}}"#)).unwrap();
+        let left = vec![
+            diff::Dropped { category: "Services".into(), detail: "docker".into(), by_hand: true },
+            diff::Dropped { category: "Users".into(), detail: "eve".into(), by_hand: false },
+        ];
+        let all = all_dropped(&m(r#""a""#), Some(&m(r#""a","b""#)), Some(&m(r#""a","b","sshd""#)), left);
+        let told: Vec<_> = all.iter().map(|d| (d.detail.as_str(), d.by_hand)).collect();
+        assert_eq!(told, [("b", false), ("docker", true), ("sshd", true), ("eve", false)]);
+        assert!(all_dropped(&m(r#""a""#), None, None, vec![]).is_empty());
+    }
+
+    #[test]
     fn scrub_blanks_user_passwords_only() {
         let json = r#"{
             "schema_version": "1.0.0",
@@ -442,9 +612,10 @@ mod tests {
     fn entries_say_what_they_are() {
         let log = "aa\t2026-12-23T10:00:00+00:00\tsave Before — the change — 2026-12-23 10:00:00\n\
                    bb\t2026-12-22T10:00:00+00:00\tapply laptop — 2026-12-22 10:00:00\n\
-                   cc\t2026-12-21T10:00:00+00:00\trollback to laptop — 2026-12-21 10:00:00\n";
+                   cc\t2026-12-21T10:00:00+00:00\trollback to laptop — 2026-12-21 10:00:00\n\
+                   dd\t2026-12-20T10:00:00+00:00\tunfinished apply laptop — 2026-12-20 10:00:00\n";
         let got: Vec<_> = entries(log, title_of).into_iter().map(|e| (e.id, e.kind, e.title)).collect();
-        let want = [("aa", "saved", "Before — the change"), ("bb", "applied", "laptop"), ("cc", "returned", "laptop")];
+        let want = [("aa", "saved", "Before — the change"), ("bb", "applied", "laptop"), ("cc", "returned", "laptop"), ("dd", "unfinished", "laptop")];
         assert_eq!(got, want.map(|(id, kind, title)| (id.to_string(), kind, title.to_string())));
         assert_eq!(tidy("  two\nlines\t here "), "two lines here");
     }

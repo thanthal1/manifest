@@ -56,7 +56,7 @@ const ZRAM_MARK: &str = "# Managed by manifest (system.zram)";
 /// `pacman::wanted_packages` installs). Used before any swap on disk, since
 /// it's far faster. Takes effect at the next boot. Turning it off removes only
 /// a config written here.
-fn set_zram(on: bool, ctx: &Ctx) -> Result<()> {
+pub(crate) fn set_zram(on: bool, ctx: &Ctx) -> Result<()> {
     println!("  · compressed swap (zram): {}", if on { "on" } else { "off" });
     if !on {
         return ctx.shell(&format!("if grep -qsxF '{ZRAM_MARK}' {ZRAM_CONF}; then rm -f {ZRAM_CONF}; fi"), true);

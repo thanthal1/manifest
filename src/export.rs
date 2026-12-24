@@ -572,7 +572,7 @@ fn base_packages() -> Vec<String> {
     v
 }
 
-fn pacman_conf_has(section: &str) -> bool {
+pub(crate) fn pacman_conf_has(section: &str) -> bool {
     std::fs::read_to_string("/etc/pacman.conf")
         .map(|c| c.lines().any(|l| l.trim_start().starts_with(section)))
         .unwrap_or(false)

@@ -74,6 +74,16 @@ pub fn is_me(user: &str) -> bool {
     std::env::var("USER").is_ok_and(|me| me == user)
 }
 
+/// The people behind this process: who runs it, and who asked root to.
+pub fn people() -> Vec<String> {
+    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let by_id = |id: String| {
+        let out = Command::new("id").args(["-nu", "--", &id]).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    [var("USER"), var("SUDO_USER"), var("PKEXEC_UID").and_then(by_id)].into_iter().flatten().collect()
+}
+
 /// Shared execution context threaded through the install pipeline.
 pub struct Ctx {
     /// When true, commands are printed but never run.

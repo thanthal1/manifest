@@ -71,7 +71,7 @@ pub fn apply(users: &[UserSpec], ctx: &Ctx) -> Result<()> {
 }
 
 /// Whether someone can log in as `user` with a password.
-fn has_password(user: &str, ctx: &Ctx) -> bool {
+pub(crate) fn has_password(user: &str, ctx: &Ctx) -> bool {
     ctx.output(true, "passwd", &["-S", "--", user]).is_ok_and(|s| s.split_whitespace().nth(1) == Some("P"))
 }
 
@@ -110,8 +110,8 @@ fn open_rescue_without_root_password(ctx: &Ctx) -> Result<()> {
 
 /// Give an existing user the declared groups it isn't in yet, so a group added
 /// to the manifest reaches them on `manifest sync`. Only ever adds (`usermod
-/// -aG`): a group the manifest stops declaring is left in place, the same way a
-/// removed package is never uninstalled.
+/// -aG`): a group the manifest stops declaring is left in place, but for `wheel`
+/// ([`crate::leftovers`]).
 fn add_missing_groups(u: &UserSpec, ctx: &Ctx) -> Result<()> {
     if u.groups.is_empty() {
         return Ok(());
@@ -132,13 +132,17 @@ fn missing_groups(declared: &[String], current: &str) -> Vec<String> {
     declared.iter().filter(|g| !have.contains(&g.as_str())).cloned().collect()
 }
 
+/// The file that gives `name` sudo. sudo skips files with a dot in their name, so
+/// one for `ada.l` would do nothing.
+pub(crate) fn sudoers_file(name: &str) -> String {
+    format!("/etc/sudoers.d/10-{}", name.replace('.', "_"))
+}
+
 /// Drop a validated sudoers file granting the user sudo. Written to
 /// /etc/sudoers.d (the safe, non-clobbering way) with the required 0440 mode.
 fn grant_sudo(name: &str, ctx: &Ctx) -> Result<()> {
     println!("  · granting sudo to {name}");
-    // sudo skips files with a dot in their name, so one for `ada.l` would do
-    // nothing.
-    let path = format!("/etc/sudoers.d/10-{}", name.replace('.', "_"));
+    let path = sudoers_file(name);
     // Stage under a dot-suffixed name first — sudo ignores files whose name
     // contains a '.', so a file that fails validation never becomes live
     // sudoers config (a broken live drop-in disables sudo system-wide).

@@ -938,10 +938,28 @@ from undone:
     strata on Bedrock Linux), services, the `system` block, and the files a
     manifest manages. It doesn't see users, themes, Flatpak or Android apps, a
     managed file that was deleted, or anyone's own files.
-- **What a rollback does.** Files and settings go back to what the earlier
-  manifest says. Apps installed and services switched on since stay, and any it
-  names that are gone or off come back. Something only the AUR has can't be built as
-  root, so a rollback run as root that needs it stops before changing anything.
+- **What's no longer in the manifest.** Taking something out, by an edit or a
+  rollback, takes it away where it gives access or runs by itself: a user's
+  `sudo` (and the `wheel` group), services, printing, `zram`, and the boot menu's
+  settings, which go back to Arch's own.
+  - The rest stays, since removing it could lose someone's work: accounts, apps,
+    files, the values of settings. `manifest diff` lists what stayed until it's
+    gone or in the manifest again. Something you switched on yourself is listed
+    too, and never switched off.
+  - Applying a manifest never takes `sudo` from the person applying it, or while
+    nobody else in it could administer the system. Nor does it switch off the
+    last service that brings up the network. So it's safe to try a setup someone
+    else wrote.
+- **An apply that doesn't finish.** It's in the history from the moment it begins,
+  marked `unfinished` until it's done. If it fails, or the power goes, `manifest
+  diff` says so. Then `manifest sync` tries again, and `manifest rollback` goes
+  back to the manifest before it.
+- **What a rollback does.** Files, settings and the boot menu go back to what the
+  earlier manifest says, services it doesn't name are switched off, and anything
+  it names that's gone or off comes back. Apps installed since stay. It only needs
+  a network if it has something to install. Something only the AUR has can't be
+  built as root, so a rollback run as root that needs it stops before changing
+  anything.
 - **Package versions.** After every pacman transaction, a hook records the
   exact version of every package, AUR included, in
   `/var/lib/manifest-os/versions`.
@@ -979,10 +997,10 @@ manifest describe <file.json> [--answers a.json]   # what it builds + its survey
 manifest packages <file.json> [--answers a.json]   # the packages an install would ask for, as JSON
 manifest packages <file.json> --check       # look every one up, without changing anything
 manifest export  [-o out.json] [--install-hook]   # capture the running system into a manifest
-manifest diff    [<file.json>]             # preview what applying would change, or what was changed by hand
+manifest diff    [<file.json>]             # preview what applying would change, or how this system differs
 manifest snapshot [<name>] [--dry-run]     # save what was changed by hand into this system's manifest
 manifest sync    <file.json>               # re-apply an edited manifest (full)
-manifest reconfigure <file.json>           # targeted re-apply for settings/config-only edits
+manifest reconfigure <file.json>           # the same, doing no more than the edit needs
 manifest current                           # print this system's manifest: the last one applied
 manifest history [--versions]              # applied manifests, or package-version snapshots
 manifest rollback [<ref> | N] [--dry-run]  # go back to an earlier manifest

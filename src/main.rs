@@ -176,7 +176,8 @@ enum Command {
     RefreshIntegration,
     /// Re-apply an edited manifest to the running system. Installs whatever the
     /// edit added — packages, a desktop, a theme, keybindings — and switches the
-    /// default desktop if `desktop` changed. Idempotent; safe to re-run.
+    /// default desktop if `desktop` changed. Services and `sudo` the edit took out
+    /// are switched off. Idempotent; safe to re-run.
     Sync {
         /// Path to a manifest.json.
         file: PathBuf,
@@ -187,12 +188,11 @@ enum Command {
         #[arg(long)]
         answers: Option<PathBuf>,
     },
-    /// Targeted re-apply for settings / config-only edits: regenerate the
-    /// config the manifest declares (theme, wallpaper, scale, keybindings,
-    /// files, snippets, defaults) without the slow steps — no `-Syu`, no paru,
-    /// no package installs. Checks the diff first and falls back to a full
-    /// `sync` automatically if the edit actually changed packages, the desktop,
-    /// users or services. This is what the Settings app uses.
+    /// Apply an edited manifest, doing no more than the edit needs. Settings,
+    /// theme, wallpaper, keybindings and files are written again in seconds.
+    /// Users, services and the boot loader are set up again too if they changed,
+    /// still without a network. If something has to be installed it's a full
+    /// `sync`.
     Reconfigure {
         /// Path to a manifest.json.
         file: PathBuf,
@@ -206,7 +206,8 @@ enum Command {
     /// Preview what applying a manifest would change, compared to the
     /// last-applied one. Without one, show what was changed by hand since:
     /// packages of any distro, services, system settings and files the manifest
-    /// writes. Read-only — makes no changes.
+    /// writes. It also lists what an earlier manifest set up and this one doesn't
+    /// name. Read-only — makes no changes.
     Diff {
         /// Path to a manifest.json.
         file: Option<PathBuf>,
@@ -376,9 +377,7 @@ fn run() -> Result<()> {
             let (manifest, json) = load_manifest(&file, answers.as_deref())?;
             let mut ctx = Ctx::new(dry_run);
             ctx.before_bedrock = before_bedrock;
-            install::run(&manifest, &ctx)?;
-            history::record(&json, &manifest.meta.name, &ctx);
-            Ok(())
+            history::apply(&manifest, &json, Some(install::Mode::Install), &ctx)
         }
         Command::Strata { action } => match action {
             add @ StrataAction::Add { .. } => strata_add(add),
@@ -516,10 +515,7 @@ fn run() -> Result<()> {
             // a fresh install has no meaningful "existing" packages.
             let json = fold_existing_packages(&mut manifest, json);
             let ctx = Ctx::new(dry_run);
-            history::keep_changes("applying a manifest", &ctx)?;
-            install::sync(&manifest, &ctx)?;
-            history::record(&json, &manifest.meta.name, &ctx);
-            Ok(())
+            history::apply(&manifest, &json, Some(install::Mode::Sync), &ctx)
         }
         Command::Reconfigure {
             file,
@@ -529,29 +525,9 @@ fn run() -> Result<()> {
             let (mut manifest, json) = load_manifest(&file, answers.as_deref())?;
             let json = fold_existing_packages(&mut manifest, json);
             let ctx = Ctx::new(dry_run);
-            history::keep_changes("applying a manifest", &ctx)?;
-            // Use the diff against the last-applied manifest to decide: if only
-            // config/variables changed, do the fast targeted re-apply; if the
-            // edit changed packages/desktop/users/services, fall back to a full
-            // sync so nothing new is left uninstalled.
-            // Only fall back to a full sync when there's a recorded baseline AND
-            // it shows a heavy change (packages/desktop/users/services). With no
-            // baseline we can't say packages changed — and `reconfigure` was
-            // explicitly asked for (the Settings app), which is config-only — so
-            // regenerate config without the network-bound pacman steps rather
-            // than treating "everything" as new.
-            let current = history::current();
-            let needs_full = current
-                .as_ref()
-                .is_some_and(|c| diff::requires_full_apply(&manifest, Some(c)));
-            if needs_full {
-                println!("→ this edit changes packages/desktop/services — running a full sync\n");
-                install::sync(&manifest, &ctx)?;
-            } else {
-                install::reconfigure(&manifest, &ctx)?;
-            }
-            history::record(&json, &manifest.meta.name, &ctx);
-            Ok(())
+            // Compared with the last-applied manifest: only what the edit needs is
+            // done, up to a full sync if something has to be installed.
+            history::apply(&manifest, &json, None, &ctx)
         }
         Command::Diff { file, answers } => {
             let Some(file) = file else { return history::show_changes() };

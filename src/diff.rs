@@ -7,8 +7,10 @@
 //! state, this is exactly "what `sync` would change": packages added, whether
 //! the desktop / login manager / theme changes, and so on.
 
-use crate::manifest::{Manifest, Theme, Wallpaper};
+use crate::files;
+use crate::manifest::{FileSpec, Manifest, Theme, UserSpec, Wallpaper};
 use crate::printing::Printing;
+use serde::{Deserialize, Serialize};
 
 /// Whether a change adds something, removes it, or alters a value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
@@ -39,6 +41,20 @@ pub struct Change {
     pub detail: String,
 }
 
+/// Categories that [`crate::leftovers`] knows how to take away.
+pub const SERVICES: &str = "Services";
+pub const USER_SERVICES: &str = "User services";
+pub const ADMINISTRATORS: &str = "Administrators";
+pub const GROUPS: &str = "Groups";
+pub const SWAP: &str = "Compressed swap";
+pub const PRINTING: &str = "Printing";
+pub const BOOT_WAIT: &str = "Boot menu wait";
+pub const KERNEL_OPTIONS: &str = "Kernel options";
+pub const OTHER_SYSTEMS: &str = "Other systems in the boot menu";
+pub const SECURE_BOOT: &str = "Secure Boot";
+/// Stands in for a value that isn't set.
+const NONE: &str = "(none)";
+
 /// The structured difference of `new` against `current` (or `None` for a fresh
 /// system, where everything reads as added). An empty result means the system
 /// already matches `new`.
@@ -48,7 +64,11 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
     let mut out = Vec::new();
 
     list_changes(&mut out, "Apps", &old.packages, &new.packages);
-    let repos = |m: &Manifest| m.repos.custom.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+    let repos = |m: &Manifest| {
+        let arch = [("multilib", m.repos.multilib), ("cachyos", m.repos.cachyos)];
+        let arch = arch.into_iter().filter(|(_, on)| *on).map(|(name, _)| name.to_string());
+        arch.chain(m.repos.custom.iter().map(|r| r.name.clone())).collect::<Vec<_>>()
+    };
     list_changes(&mut out, "Repositories", &repos(old), &repos(new));
     value_change(&mut out, "Desktop", old.desktop.as_deref(), new.desktop.as_deref());
     value_change(&mut out, "System name", old.branding.as_ref().map(|b| b.name.as_str()), new.branding.as_ref().map(|b| b.name.as_str()));
@@ -61,7 +81,7 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
     value_change(&mut out, "Console keymap", old.system.keymap.as_deref(), new.system.keymap.as_deref());
 
     let zram = |m: &Manifest| m.system.zram.map(|on| if on { "on" } else { "off" });
-    value_change(&mut out, "Compressed swap", zram(old), zram(new));
+    value_change(&mut out, SWAP, zram(old), zram(new));
 
     value_change(&mut out, "NVIDIA driver", old.system.nvidia.as_deref(), new.system.nvidia.as_deref());
 
@@ -71,11 +91,12 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
         Some(Printing::Auto(_)) => Some("auto"),
         None => None,
     };
-    value_change(&mut out, "Printing", printing(old), printing(new));
+    value_change(&mut out, PRINTING, printing(old), printing(new));
 
     value_change(&mut out, "Hardware clock", old.system.hardware_clock.as_deref(), new.system.hardware_clock.as_deref());
     let listed = |m: &Manifest| m.boot.as_ref().and_then(|b| b.other_systems).map(|on| if on { "listed" } else { "not listed" });
-    value_change(&mut out, "Other systems in the boot menu", listed(old), listed(new));
+    value_change(&mut out, OTHER_SYSTEMS, listed(old), listed(new));
+    boot_changes(&mut out, old, new);
 
     if old.bedrock != new.bedrock {
         out.push(changed("Bedrock Linux", "settings changed"));
@@ -98,93 +119,225 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
     }
 
     // By name only: what's in a file is nobody's business but root's.
-    let files = |m: &Manifest| m.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
-    list_changes(&mut out, "Files", &files(old), &files(new));
-    for f in &new.files {
-        let was = old.files.iter().find(|o| o.path == f.path);
+    let (files_old, files_new) = (files_of(old), files_of(new));
+    let paths = |files: &[FileSpec]| files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+    list_changes(&mut out, "Files", &paths(&files_old), &paths(&files_new));
+    for f in &files_new {
+        let was = files_old.iter().find(|o| o.path == f.path);
         if was.is_some_and(|o| (&o.content, &o.source, &o.mode, &o.owner) != (&f.content, &f.source, &f.mode, &f.owner)) {
             out.push(changed("Files", &f.path));
         }
     }
     for (what, same) in [
-        ("Config snippets", format!("{:?}", old.snippets) == format!("{:?}", new.snippets)),
-        ("Dotfiles", format!("{:?}", old.dotfiles) == format!("{:?}", new.dotfiles)),
-        ("Touchpad gestures", format!("{:?}", old.gestures) == format!("{:?}", new.gestures)),
+        ("Config snippets", same(&old.snippets, &new.snippets)),
+        ("Dotfiles", same(&old.dotfiles, &new.dotfiles)),
+        ("Touchpad gestures", same(&old.gestures, &new.gestures)),
+        ("Login screen look", same(&old.login, &new.login)),
+        ("Windows apps", same(&old.windows, &new.windows)),
+        ("Setup commands", same(&(&old.pre_install, &old.post_install), &(&new.pre_install, &new.post_install))),
     ] {
         if !same {
             out.push(changed(what, "settings changed"));
         }
     }
 
-    list_changes(&mut out, "Services", &old.services.system, &new.services.system);
-    let old_users: Vec<String> = old.users.iter().map(|u| u.name.clone()).collect();
-    let new_users: Vec<String> = new.users.iter().map(|u| u.name.clone()).collect();
-    list_changes(&mut out, "Users", &old_users, &new_users);
+    list_changes(&mut out, SERVICES, &units(&old.services.system), &units(&new.services.system));
+    list_changes(&mut out, USER_SERVICES, &units(&old.services.user), &units(&new.services.user));
+    user_changes(&mut out, &old.users, &new.users);
 
     out
 }
 
-/// Whether going back from `current` to `old` needs the full pipeline. An apply
-/// never uninstalls or switches off, so an app or a service only `current` has
-/// is no work.
-pub fn requires_full_return(old: &Manifest, mut current: Manifest) -> bool {
-    let keep = |now: &mut Vec<String>, old: &[String]| now.retain(|x| old.contains(x));
-    keep(&mut current.packages, &old.packages);
-    keep(&mut current.services.system, &old.services.system);
-    keep(&mut current.services.user, &old.services.user);
-    requires_full_apply(old, Some(&current))
+/// How much of the pipeline an apply has to go through.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Need {
+    /// Only config is written again: seconds, and no network.
+    Config,
+    /// Users, services, the login screen or the boot loader too. Everything
+    /// they use is installed, so still no network.
+    System,
+    /// Something has to be installed, so the system is updated as well.
+    Everything,
 }
 
-/// Whether applying `new` over `current` needs the **full** pipeline (package
-/// installs, desktop/user/bootloader/service work) rather than just regenerating
-/// config. A settings/variables-only edit touches none of these, so it can take
-/// the fast [`crate::install::reconfigure`] path; anything here forces a sync.
-pub fn requires_full_apply(new: &Manifest, current: Option<&Manifest>) -> bool {
-    let empty = Manifest::from_str(r#"{"schema_version":"1.0.0"}"#).expect("valid empty manifest");
-    let old = current.unwrap_or(&empty);
+/// What applying `new` over `old` needs. An apply never uninstalls, so an app or
+/// a repository only `old` has is no work. What's only in `old` and can be taken
+/// away ([`dropped`]) is, whatever this says.
+///
+/// Every field of a manifest is named here, so that one added later can't be
+/// recorded as applied without anything having been done about it.
+pub fn needs(new: &Manifest, old: &Manifest) -> Need {
+    let Manifest {
+        system,
+        repos,
+        packages,
+        services,
+        dotfiles,
+        desktop,
+        display_manager,
+        boot,
+        users,
+        flatpak,
+        android,
+        windows,
+        strata,
+        login,
+        branding,
+        pre_install,
+        post_install,
+        // Every apply writes these again.
+        files: _,
+        snippets: _,
+        defaults: _,
+        wallpaper: _,
+        keybindings: _,
+        gestures: _, // what they need is among the packages
+        theme: _,
+        display: _,
+        bedrock: _,
+        // These say what's in the others, and don't do anything themselves.
+        schema_version: _,
+        meta: _,
+        variables: _,
+        survey: _,
+        settings: _,
+        conditional_packages: _,
+        conditional: _,
+        detect: _,
+        plugins: _,
+        extensions: _,
+    } = new;
+    let more = |new: &[String], old: &[String]| new.iter().any(|x| !old.contains(x));
+    let on = |new: Option<bool>, old: Option<bool>| new == Some(true) && old != new;
+    let boot_was = old.boot.as_ref();
 
-    let set = |v: &[String]| v.iter().cloned().collect::<std::collections::BTreeSet<_>>();
-    let flatpak_apps =
-        |m: &Manifest| m.flatpak.as_ref().map(|f| set(&f.apps)).unwrap_or_default();
-    let users = |m: &Manifest| m.users.iter().map(|u| u.name.clone()).collect::<std::collections::BTreeSet<_>>();
+    let install = more(packages, &old.packages)
+        || more(pre_install, &old.pre_install)
+        || more(post_install, &old.post_install)
+        || dotfiles.iter().any(|d| !old.dotfiles.iter().any(|o| same(o, d)))
+        || strata.iter().any(|s| !old.strata.iter().any(|o| same(o, s)))
+        || (repos.multilib && !old.repos.multilib)
+        || (repos.cachyos && !old.repos.cachyos)
+        || (repos.cachy_optimized_packages && !old.repos.cachy_optimized_packages)
+        || repos.custom != old.repos.custom
+        || (desktop.is_some() && (desktop, display_manager) != (&old.desktop, &old.display_manager))
+        || system.kernel != old.system.kernel
+        || (system.nvidia.is_some() && system.nvidia != old.system.nvidia)
+        || on(system.zram, old.system.zram)
+        || (system.printing == Some(Printing::Set(true)) && system.printing != old.system.printing)
+        || flatpak.as_ref().is_some_and(|f| {
+            let was = old.flatpak.as_ref();
+            more(&f.apps, was.map_or(&[], |o| &o.apps))
+                || f.remotes.iter().any(|r| !was.is_some_and(|o| o.remotes.iter().any(|x| same(x, r))))
+        })
+        || (android.is_some() && !same(android, &old.android))
+        || (windows.is_some() && !same(windows, &old.windows))
+        || boot.as_ref().is_some_and(|b| {
+            boot_was.map(|o| &o.loader) != Some(&b.loader)
+                || on(b.secure_boot, boot_was.and_then(|o| o.secure_boot))
+                || on(b.other_systems, boot_was.and_then(|o| o.other_systems))
+        });
+    if install {
+        return Need::Everything;
+    }
 
-    let other_systems = |m: &Manifest| m.boot.as_ref().and_then(|b| b.other_systems);
-
-    set(&old.packages) != set(&new.packages)
-        || old.repos.custom != new.repos.custom
-        || old.desktop != new.desktop
-        || old.display_manager != new.display_manager
-        || old.system.kernel != new.system.kernel
-        || old.system.zram != new.system.zram
-        || old.system.nvidia != new.system.nvidia
-        || old.system.printing != new.system.printing
-        || old.boot.is_some() != new.boot.is_some()
-        || other_systems(old) != other_systems(new)
-        || set(&old.services.system) != set(&new.services.system)
-        || set(&old.services.user) != set(&new.services.user)
-        || flatpak_apps(old) != flatpak_apps(new)
-        || users(old) != users(new)
-        || strata_sig(old) != strata_sig(new)
-        || android_sig(old) != android_sig(new)
+    let name = |b: &Option<crate::manifest::Branding>| b.as_ref().map(|b| b.name.clone());
+    let set_up = more(&services.system, &old.services.system)
+        || more(&services.user, &old.services.user)
+        || users.iter().any(|u| !old.users.iter().any(|o| same_user(o, u)))
+        || !same(login, &old.login)
+        || system.printing != old.system.printing
+        || (boot.is_some() && (!same(boot, &old.boot) || name(branding) != name(&old.branding)));
+    if set_up { Need::System } else { Need::Config }
 }
 
-/// A comparable signature of the Android block's install-affecting state — the
-/// image type/channel pins and the declared apps. A change here means Waydroid
-/// setup or an app install must re-run, so it forces a full apply.
-fn android_sig(m: &Manifest) -> String {
-    let Some(a) = &m.android else {
-        return String::new();
+/// Something an earlier manifest set up and this one doesn't name.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Dropped {
+    /// A [`Change`]'s.
+    pub category: String,
+    /// Its name, or the value that was set.
+    pub detail: String,
+    /// It was never in a manifest that was applied: someone did it, and it was
+    /// only saved. So it's theirs to undo.
+    #[serde(default)]
+    pub by_hand: bool,
+}
+
+/// What `old` has and `new` says nothing about.
+pub fn dropped(new: &Manifest, old: &Manifest) -> Vec<Dropped> {
+    compute(new, Some(old))
+        .into_iter()
+        .filter_map(|c| {
+            let detail = match c.kind {
+                ChangeKind::Removed => c.detail,
+                ChangeKind::Changed => c.detail.strip_suffix(&format!(" → {NONE}"))?.to_string(),
+                ChangeKind::Added => return None,
+            };
+            Some(Dropped { category: c.category, detail, by_hand: false })
+        })
+        .collect()
+}
+
+/// `was`, without what `manifest` names after all, or sets to something else.
+pub fn still_dropped(was: Vec<Dropped>, manifest: &Manifest) -> Vec<Dropped> {
+    let named = compute(manifest, None);
+    let again = |d: &Dropped| {
+        named.iter().any(|c| c.category == d.category && (c.kind == ChangeKind::Changed || c.detail == d.detail))
     };
-    let mut apps = a.apps.clone();
-    apps.sort();
-    format!(
-        "{}|{}|{}|{}|{}",
-        a.system.as_deref().unwrap_or(""),
-        a.system_channel.as_deref().unwrap_or(""),
-        a.vendor_channel.as_deref().unwrap_or(""),
-        a.mode.as_deref().unwrap_or(""),
-        apps.join(","),
-    )
+    was.into_iter().filter(|d| !again(d)).collect()
+}
+
+/// Whether two parts of a manifest say the same.
+fn same<T: std::fmt::Debug>(a: &T, b: &T) -> bool {
+    format!("{a:?}") == format!("{b:?}")
+}
+
+/// [`same`], but for the password, which isn't recorded.
+fn same_user(a: &UserSpec, b: &UserSpec) -> bool {
+    let open = |u: &UserSpec| {
+        let UserSpec { name, groups, shell, sudo, password: _, full_name, locked } = u;
+        format!("{:?}", (name, groups, shell, sudo, full_name, locked))
+    };
+    open(a) == open(b)
+}
+
+/// The files a manifest writes, by where they really are.
+fn files_of(m: &Manifest) -> Vec<FileSpec> {
+    files::in_home_of(m.users.first().map(|u| u.name.as_str()), &m.files)
+}
+
+/// Units by one name each: `cups` and `cups.service` are the same.
+fn units(names: &[String]) -> Vec<String> {
+    names.iter().map(|n| n.trim_end_matches(".service").to_string()).collect()
+}
+
+fn boot_changes(out: &mut Vec<Change>, old: &Manifest, new: &Manifest) {
+    let (o, n) = (old.boot.as_ref(), new.boot.as_ref());
+    value_change(out, "Boot loader", o.map(|b| b.loader.as_str()), n.map(|b| b.loader.as_str()));
+    let wait = |b: Option<&crate::manifest::Boot>| b.and_then(|b| b.timeout).map(|t| format!("{t} s"));
+    value_change(out, BOOT_WAIT, wait(o).as_deref(), wait(n).as_deref());
+    let options = |b: Option<&crate::manifest::Boot>| b.map(|b| b.cmdline.join(" ")).filter(|c| !c.is_empty());
+    value_change(out, KERNEL_OPTIONS, options(o).as_deref(), options(n).as_deref());
+    let secure = |b: Option<&crate::manifest::Boot>| b.and_then(|b| b.secure_boot).map(yesno);
+    value_change(out, SECURE_BOOT, secure(o), secure(n));
+}
+
+fn user_changes(out: &mut Vec<Change>, old: &[UserSpec], new: &[UserSpec]) {
+    let names = |users: &[UserSpec]| users.iter().map(|u| u.name.clone()).collect::<Vec<_>>();
+    let admins = |users: &[UserSpec]| users.iter().filter(|u| u.sudo).map(|u| u.name.clone()).collect::<Vec<_>>();
+    let groups = |users: &[UserSpec]| -> Vec<String> {
+        users.iter().flat_map(|u| u.groups.iter().map(move |g| format!("{}: {g}", u.name))).collect()
+    };
+    list_changes(out, "Users", &names(old), &names(new));
+    list_changes(out, ADMINISTRATORS, &admins(old), &admins(new));
+    list_changes(out, GROUPS, &groups(old), &groups(new));
+    for u in new {
+        let was = old.iter().find(|o| o.name == u.name);
+        if was.is_some_and(|o| (&o.shell, &o.full_name, o.locked) != (&u.shell, &u.full_name, u.locked)) {
+            out.push(changed("Users", &u.name));
+        }
+    }
 }
 
 /// Human-readable Android changes for the preview.
@@ -211,31 +364,6 @@ fn android_changes(out: &mut Vec<Change>, old: &Manifest, new: &Manifest) {
     value_change(out, "Android image", old_img.as_deref(), new_img.as_deref());
 }
 
-/// A comparable signature of every stratum's install-affecting state — its name,
-/// distro, suite, snapshot pin, in-stratum packages and exposed binaries. Any
-/// change here means a bootstrap/install/shim step must re-run, so it forces a
-/// full apply. Order-independent (sorted) so a reordered list isn't a change.
-fn strata_sig(m: &Manifest) -> std::collections::BTreeSet<String> {
-    m.strata
-        .iter()
-        .map(|s| {
-            let mut pkgs = s.packages.clone();
-            pkgs.sort();
-            let mut exp = s.expose.clone();
-            exp.sort();
-            format!(
-                "{}|{}|{}|{}|{}|{}",
-                s.name,
-                s.distro,
-                s.suite.as_deref().unwrap_or(""),
-                s.snapshot.as_deref().unwrap_or(""),
-                pkgs.join(","),
-                exp.join(","),
-            )
-        })
-        .collect()
-}
-
 /// Print the diff (CLI `manifest diff`).
 pub fn run(new: &Manifest, current: Option<&Manifest>) {
     match current {
@@ -255,8 +383,8 @@ pub fn run(new: &Manifest, current: Option<&Manifest>) {
         };
         println!("  {sign} {}: {}", c.category, c.detail);
     }
-    println!("\nRun `manifest sync <file>` to apply. Apps are never uninstalled;");
-    println!("removed (-) entries just stop being declared.");
+    println!("\nRun `manifest sync <file>` to apply. Services and administrators (sudo) that are removed (-)");
+    println!("are switched off. Anything else stays, and `manifest diff` lists it from then on.");
 }
 
 // ---------------------------------------------------------------------------
@@ -268,8 +396,8 @@ fn changed(category: &str, detail: &str) -> Change {
 /// A single-value field: emit a `Changed` when old and new differ (`(none)`
 /// stands in for an unset value).
 fn value_change(out: &mut Vec<Change>, category: &str, old: Option<&str>, new: Option<&str>) {
-    let o = old.unwrap_or("(none)");
-    let n = new.unwrap_or("(none)");
+    let o = old.unwrap_or(NONE);
+    let n = new.unwrap_or(NONE);
     if o != n {
         out.push(changed(category, &format!("{o} → {n}")));
     }
@@ -333,7 +461,7 @@ fn flatpak_changes(out: &mut Vec<Change>, old: &Manifest, new: &Manifest) {
 
 /// Strata added/removed (by name), plus an exposed-binary count change for a
 /// stratum present in both. Package/suite/snapshot edits don't get their own row
-/// here (they'd be noisy), but they *do* force a full apply via [`strata_sig`].
+/// here (they'd be noisy), but [`needs`] sees them.
 fn strata_changes(out: &mut Vec<Change>, old: &Manifest, new: &Manifest) {
     let old_names: Vec<String> = old.strata.iter().map(|s| s.name.clone()).collect();
     let new_names: Vec<String> = new.strata.iter().map(|s| s.name.clone()).collect();
@@ -404,9 +532,9 @@ mod tests {
             .map(|c| format!("{}{}", c.kind.sign(), c.detail))
             .collect();
         assert_eq!(told, ["+/etc/b", "-/etc/c", "~/etc/a"]);
-        assert!(!requires_full_return(&old, m(now)));
-        assert!(requires_full_return(&m(r#""packages":["emacs"]"#), m(now)));
-        assert!(requires_full_return(&m(r#""desktop":"sway""#), m(now)));
+        assert!(needs(&old, &m(now)) < Need::Everything);
+        assert!(needs(&m(r#""packages":["emacs"]"#), &m(now)) == Need::Everything);
+        assert!(needs(&m(r#""desktop":"sway""#), &m(now)) == Need::Everything);
     }
 
     #[test]
@@ -456,7 +584,7 @@ mod tests {
         // take the fast reconfigure path.
         let old = parse(r#"{"schema_version":"1.0.0","packages":["git"],"desktop":"niri","theme":{"dark":false}}"#);
         let new = parse(r#"{"schema_version":"1.0.0","packages":["git"],"desktop":"niri","theme":{"dark":true},"variables":{"scale":"1.5"}}"#);
-        assert!(!requires_full_apply(&new, Some(&old)));
+        assert_eq!(needs(&new, &old), Need::Config);
     }
 
     #[test]
@@ -464,13 +592,13 @@ mod tests {
         let old = parse(r#"{"schema_version":"1.0.0","packages":["git"],"desktop":"niri"}"#);
         // added a package
         let more_pkgs = parse(r#"{"schema_version":"1.0.0","packages":["git","firefox"],"desktop":"niri"}"#);
-        assert!(requires_full_apply(&more_pkgs, Some(&old)));
+        assert_eq!(needs(&more_pkgs, &old), Need::Everything);
         // changed the desktop
         let other_de = parse(r#"{"schema_version":"1.0.0","packages":["git"],"desktop":"gnome"}"#);
-        assert!(requires_full_apply(&other_de, Some(&old)));
+        assert_eq!(needs(&other_de, &old), Need::Everything);
         // added a service
         let svc = parse(r#"{"schema_version":"1.0.0","packages":["git"],"desktop":"niri","services":{"system":["sshd"]}}"#);
-        assert!(requires_full_apply(&svc, Some(&old)));
+        assert_eq!(needs(&svc, &old), Need::System);
     }
 
     #[test]
@@ -494,5 +622,87 @@ mod tests {
         assert!(changes.iter().any(|c| c.category == "Flatpak remotes" && c.detail == "flathub"));
         assert!(changes.iter().any(|c| c.category == "Default browser" && c.detail.contains("firefox.desktop")));
         assert!(changes.iter().any(|c| c.category == "Default apps" && c.detail == "0 -> 1 MIME association(s)"));
+    }
+
+    #[test]
+    fn every_change_is_shown_and_applied_as_far_as_it_has_to_be() {
+        use Need::*;
+        let m = |b: &str| parse(&format!(r#"{{"schema_version":"1.0.0"{}{b}}}"#, if b.is_empty() { "" } else { "," }));
+        let grub = r#""boot":{"loader":"grub"}"#;
+        let ada = r#""users":[{"name":"ada"}]"#;
+        // An edit, what applying it needs, and what going back needs.
+        let rows = [
+            (grub, r#""boot":{"loader":"grub","cmdline":["quiet"]}"#, System, System),
+            (grub, r#""boot":{"loader":"grub","timeout":9}"#, System, System),
+            (grub, r#""boot":{"loader":"systemd-boot"}"#, Everything, Everything),
+            (grub, r#""boot":{"loader":"grub","secure_boot":true}"#, Everything, System),
+            (grub, r#""boot":{"loader":"grub","other_systems":true}"#, Everything, System),
+            ("", r#""repos":{"multilib":true}"#, Everything, Config),
+            ("", r#""repos":{"cachyos":true}"#, Everything, Config),
+            ("", r#""windows":{"vm":{}}"#, Everything, Config),
+            ("", r#""android":{"apps":["a.b"]}"#, Everything, Config),
+            ("", r#""flatpak":{"apps":["a.b"]}"#, Everything, Config),
+            ("", r#""flatpak":{"remotes":[{"name":"a","url":"https://b"}]}"#, Everything, Config),
+            ("", r#""post_install":["true"]"#, Everything, Config),
+            ("", r#""dotfiles":[{"source":"https://x.y/z.git"}]"#, Everything, Config),
+            ("", r#""strata":[{"name":"debian","distro":"debian"}]"#, Everything, Config),
+            ("", r#""system":{"zram":true}"#, Everything, Config),
+            ("", r#""system":{"kernel":"linux-zen"}"#, Everything, Everything),
+            ("", r#""system":{"printing":true}"#, Everything, System),
+            ("", r#""system":{"hostname":"box"}"#, Config, Config),
+            (ada, r#""users":[{"name":"ada","groups":["video"]}]"#, System, System),
+            (ada, r#""users":[{"name":"ada","sudo":true}]"#, System, System),
+            (ada, r#""users":[{"name":"ada","shell":"/bin/zsh"}]"#, System, System),
+            (ada, r#""users":[{"name":"ada","locked":true}]"#, System, System),
+            ("", ada, System, Config),
+            ("", r#""services":{"user":["x"]}"#, System, Config),
+            ("", r#""services":{"system":["x"]}"#, System, Config),
+            ("", r#""login":{"theme":"x"}"#, System, System),
+            ("", r#""files":[{"path":"/etc/x"}]"#, Config, Config),
+        ];
+        for (old, new, there, back) in rows {
+            let (o, n) = (m(old), m(new));
+            assert_eq!((needs(&n, &o), needs(&o, &n)), (there, back), "{new}");
+            assert_eq!(needs(&n, &n), Config, "{new}");
+            assert!(!compute(&n, Some(&o)).is_empty(), "not shown: {new}");
+        }
+        // The recorded one has no passwords in it.
+        let typed = m(r#""users":[{"name":"ada","password":"x"}]"#);
+        assert_eq!(needs(&typed, &m(ada)), Config);
+    }
+
+    #[test]
+    fn what_was_dropped_is_known_until_its_named_again() {
+        let m = |b: &str| parse(&format!(r#"{{"schema_version":"1.0.0",{b}}}"#));
+        let old = m(
+            r#""packages":["vim","tree"],"services":{"system":["sshd.service","cups"]},"files":[{"path":"~/x"}],
+               "system":{"hostname":"box","zram":true},"boot":{"loader":"grub","timeout":9},
+               "users":[{"name":"ada","sudo":true},{"name":"eve","sudo":true,"groups":["video"]}]"#,
+        );
+        let new = m(
+            r#""packages":["vim"],"services":{"system":["cups.service"]},"boot":{"loader":"grub"},"system":{"hostname":"tin"},
+               "users":[{"name":"ada","sudo":true}]"#,
+        );
+        let left = dropped(&new, &old);
+        let mut told: Vec<_> = left.iter().map(|d| format!("{}: {}", d.category, d.detail)).collect();
+        told.sort();
+        assert_eq!(
+            told,
+            [
+                "Administrators: eve",
+                "Apps: tree",
+                "Boot menu wait: 9 s",
+                "Compressed swap: on",
+                "Files: /home/ada/x",
+                "Groups: eve: video",
+                "Services: sshd",
+                "Users: eve"
+            ]
+        );
+        assert_eq!(still_dropped(left.clone(), &new), left);
+        assert!(still_dropped(left, &old).is_empty());
+        // A value that's set to something else isn't left over either.
+        let wait = vec![Dropped { category: BOOT_WAIT.into(), detail: "9 s".into(), by_hand: false }];
+        assert!(still_dropped(wait, &m(r#""boot":{"loader":"grub","timeout":2}"#)).is_empty());
     }
 }
