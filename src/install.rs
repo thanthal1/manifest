@@ -161,6 +161,11 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         }
     }
 
+    // The manifest's primary account — user-level config files (theme,
+    // keybindings) are written into *its* home, since the install itself runs
+    // as a throwaway bootstrap user.
+    let primary_user = manifest.users.first().map(|u| u.name.as_str());
+
     // Resolve kernel + desktop up front so bad names fail before we touch the
     // system. The kernel defaults to stock Arch `linux` when unset.
     // `resolve_bootable`, not `resolve`: a manifest asking for a CPU-optimized
@@ -197,6 +202,13 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         }
         pacman::install_packages(manifest, kernel, &desktop_pkgs, ctx)?;
 
+        // Now that the groups and shells they name are there, and before
+        // anything that's set up for one of them.
+        if !manifest.users.is_empty() {
+            step("Creating users");
+            users::apply(&manifest.users, ctx)?;
+        }
+
         if let Some(fp) = &manifest.flatpak {
             step("Installing Flatpak apps");
             flatpak::apply(fp, ctx)?;
@@ -218,7 +230,7 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         if let Some(w) = &manifest.windows {
             if !w.is_empty() {
                 step("Setting up Windows apps (Wine)");
-                winapps::apply(w, ctx)?;
+                winapps::apply(w, primary_user, ctx)?;
             }
         }
 
@@ -269,11 +281,6 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         kernel::ensure_headers(kernel, ctx)?;
     }
 
-    if full && !manifest.users.is_empty() {
-        step("Creating users");
-        users::apply(&manifest.users, ctx)?;
-    }
-
     if full {
         if let Some(boot_cfg) = &manifest.boot {
             step("Configuring bootloader");
@@ -296,11 +303,6 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
             }
         }
     }
-
-    // The manifest's primary account — user-level config files (theme,
-    // keybindings) are written into *its* home, since the install itself runs
-    // as a throwaway bootstrap user.
-    let primary_user = manifest.users.first().map(|u| u.name.as_str());
 
     if let Some(w) = &manifest.wallpaper {
         step("Setting the wallpaper");

@@ -26,7 +26,8 @@ const PREFIX_ROOT: &str = "$HOME/.local/share/manifest-os/wine";
 const LAUNCHER: &str = "/usr/local/bin/windows-app";
 const APPLICATIONS_DIR: &str = "/usr/share/applications";
 
-pub fn apply(w: &Windows, ctx: &Ctx) -> Result<()> {
+/// The apps are the main user's, whoever runs this.
+pub fn apply(w: &Windows, primary_user: Option<&str>, ctx: &Ctx) -> Result<()> {
     if w.is_empty() {
         return Ok(());
     }
@@ -64,7 +65,7 @@ pub fn apply(w: &Windows, ctx: &Ctx) -> Result<()> {
     ctx.sudo("chmod", &["0755", LAUNCHER])?;
 
     for app in installable {
-        install_app(app, w, ctx)?;
+        install_app(app, w, primary_user, ctx)?;
     }
     Ok(())
 }
@@ -121,7 +122,7 @@ fn ensure_wine(ctx: &Ctx) -> Result<()> {
 
 /// Create the app's prefix, run its installer, apply winetricks, and drop a
 /// menu launcher.
-fn install_app(app: &WindowsApp, w: &Windows, ctx: &Ctx) -> Result<()> {
+fn install_app(app: &WindowsApp, w: &Windows, primary_user: Option<&str>, ctx: &Ctx) -> Result<()> {
     if app.name.trim().is_empty() {
         bail!("a windows app has no `name`");
     }
@@ -134,14 +135,14 @@ fn install_app(app: &WindowsApp, w: &Windows, ctx: &Ctx) -> Result<()> {
 
     // Prefix creation is idempotent: wineboot on an existing prefix just updates.
     let ver = app.windows_version.as_deref().unwrap_or("win10");
-    ctx.shell(
+    ctx.shell_as(
+        primary_user,
         &format!(
             "mkdir -p {p} && WINEPREFIX={p} WINEARCH=win64 wineboot -u >/dev/null 2>&1 && \
              WINEPREFIX={p} winetricks -q {ver} >/dev/null 2>&1 || true",
             p = pq,
             ver = ver
         ),
-        false,
     )?;
 
     // winetricks verbs: the manifest's globals, the app's own, and anything the
@@ -153,13 +154,13 @@ fn install_app(app: &WindowsApp, w: &Windows, ctx: &Ctx) -> Result<()> {
     verbs.dedup();
     if !verbs.is_empty() {
         println!("    winetricks: {}", verbs.join(" "));
-        ctx.shell(
+        ctx.shell_as(
+            primary_user,
             &format!(
                 "WINEPREFIX={p} winetricks -q {v} || echo '    · some winetricks verbs failed (continuing)' >&2",
                 p = pq,
                 v = verbs.iter().map(|v| shq(v)).collect::<Vec<_>>().join(" ")
             ),
-            false,
         )?;
     }
 
@@ -176,7 +177,10 @@ fn install_app(app: &WindowsApp, w: &Windows, ctx: &Ctx) -> Result<()> {
             format!("WINEPREFIX={p} wine {f}", p = pq, f = shq(src))
         };
         println!("    running the installer (it may open a setup window)");
-        ctx.shell(&run, false)?;
+        // It needs a screen, which there is none of while a disk is installed to.
+        if let Err(e) = ctx.shell_as(primary_user, &run) {
+            println!("  · warning: '{}' couldn't be installed ({e:#}). Open its installer once you're logged in.", app.name);
+        }
     }
 
     // A menu launcher, when we know what to launch.
