@@ -30,7 +30,7 @@
 use crate::exec::Ctx;
 use crate::install::{self, Mode};
 use crate::manifest::Manifest;
-use crate::{conditions, diff, drift, export, leftovers, pacman};
+use crate::{conditions, diff, drift, export, leftovers, load, pacman, placement};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
@@ -85,7 +85,10 @@ fn carry_out(
     ctx: &Ctx,
 ) -> Result<()> {
     let state = drift::remembered().unwrap_or_default();
-    let dropped = all_dropped(manifest, applied, current().as_ref(), state.left);
+    // A system that never had a manifest has apps and services too. On one that's
+    // being installed, what's there is what the installer put there.
+    let now = current().or_else(|| (mode != Mode::Install).then(found));
+    let dropped = all_dropped(manifest, applied, now.as_ref(), state.left);
 
     if ctx.dry_run {
         install::apply(manifest, mode, &dropped, ctx)?;
@@ -134,8 +137,47 @@ fn all_dropped(
             all.push(d);
         }
     }
+    // Something it has brings these, or they're this program, so they aren't left over.
+    let brought = install::packages(manifest).map(|(packages, _)| packages).unwrap_or_default();
+    all.retain(|d| d.category != diff::APPS || !(brought.contains(&d.detail) || d.detail == export::ENGINE));
     all.sort();
     all
+}
+
+/// The apps and services of a system no manifest was applied to.
+fn found() -> Manifest {
+    let seen = export::capture_value();
+    let mut services = seen["services"]["system"].as_array().cloned().unwrap_or_default();
+    services.retain(|s| !s.as_str().is_some_and(drift::ours));
+    let some = serde_json::json!({
+        "schema_version": "1.0.0",
+        "packages": seen["packages"].as_array().cloned().unwrap_or_default(),
+        "services": { "system": services },
+    });
+    Manifest::from_str(&some.to_string()).expect("a list of names is a valid manifest")
+}
+
+/// Write the apps this system has and `manifest` doesn't name into it and into
+/// `json`, the text of it that gets recorded: those of the last manifest, those
+/// installed by hand, and what's left of earlier ones.
+pub fn keep_apps(manifest: &mut Manifest, json: String) -> Result<String> {
+    let now = Manifest::from_str(&with_changes()?.0)?;
+    let left = drift::remembered().unwrap_or_default().left;
+    let places = placement::strata(manifest)?;
+    let apps = all_dropped(manifest, None, Some(&now), left).into_iter().filter(|d| d.category == diff::APPS).collect();
+    // A stratum it doesn't have would have to be made for one of its apps.
+    let fits = |app: &str| match app.split_once(':') {
+        Some((place, _)) => place == placement::HOST || places.iter().any(|s| s.name == place),
+        None => true,
+    };
+    let apps: Vec<String> = leftovers::still_there(apps).into_iter().map(|d| d.detail).filter(|app| fits(app)).collect();
+    if apps.is_empty() {
+        return Ok(json);
+    }
+    println!("Adding the apps this system has to the manifest: {}\n", apps.join(", "));
+    let json = load::add_packages(&json, &apps)?;
+    manifest.packages.extend(apps);
+    Ok(json)
 }
 
 /// Record that `json` is being applied.
@@ -295,7 +337,7 @@ pub fn show_changes() -> Result<()> {
         println!("Nothing was changed by hand.");
     }
     if !left.is_empty() {
-        println!("\nLeft from an earlier manifest, and not in this one:");
+        println!("\nOn this system, but not in its manifest:");
         for d in &left {
             println!("  - {}: {}", d.category, d.detail);
         }
@@ -565,6 +607,15 @@ mod tests {
         let told: Vec<_> = all.iter().map(|d| (d.detail.as_str(), d.by_hand)).collect();
         assert_eq!(told, [("b", false), ("docker", true), ("sshd", true), ("eve", false)]);
         assert!(all_dropped(&m(r#""a""#), None, None, vec![]).is_empty());
+    }
+
+    #[test]
+    fn what_the_manifest_brings_itself_isnt_left_over() {
+        let m = |rest: &str| Manifest::from_str(&format!(r#"{{"schema_version":"1.0.0",{rest}}}"#)).unwrap();
+        let old = m(r#""packages":["git","htop","manifest","libinput-gestures","waybar","zram-generator"]"#);
+        let new = m(r#""desktop":"i3","system":{"zram":true},"gestures":[{"direction":"left","command":"x"}]"#);
+        let left: Vec<_> = all_dropped(&new, Some(&old), None, vec![]).into_iter().map(|d| d.detail).collect();
+        assert_eq!(left, ["htop", "waybar"]);
     }
 
     #[test]

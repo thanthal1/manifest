@@ -58,6 +58,8 @@ pub const CODE: &str = "/var/lib/manifest-os/secure-boot/code";
 
 const KEY: &str = "/var/lib/sbctl/keys/db/db.pem";
 const SIGN: &str = "/usr/local/bin/manifest-sign-kernels";
+/// What signs the kernels, and hands the key to the firmware.
+pub const TOOLS: [&str; 2] = ["sbctl", "mokutil"];
 const HOOK: &str = "/etc/pacman.d/hooks/zz-manifest-sign-kernels.hook";
 const SERVICE: &str = "/etc/systemd/system/manifest-sign-kernels.service";
 const WATCH: &str = "/etc/systemd/system/manifest-sign-kernels.path";
@@ -72,10 +74,15 @@ const GRUB_MODULES: &str = "all_video bli boot btrfs cat chain configfile cpuid 
     part_gpt part_msdos password_pbkdf2 play png probe raid5rec raid6rec reboot regexp search search_fs_file search_fs_uuid \
     search_label serial sleep smbios test tga tpm true video xfs zstd";
 
+/// Whether this system's kernels are signed by this.
+pub fn set_up() -> bool {
+    std::path::Path::new(HOOK).exists()
+}
+
 /// Before the boot loader is installed: sbctl and its key.
 pub fn prepare(ctx: &Ctx) -> Result<()> {
     println!("  · Secure Boot: starting through shim, signed with this computer's own key");
-    crate::pacman::ensure(&["sbctl", "mokutil"], ctx)?;
+    crate::pacman::ensure(&TOOLS, ctx)?;
     ctx.shell(&format!("[ -s {KEY} ] || sbctl create-keys"), true)
 }
 

@@ -143,7 +143,7 @@ pub fn still_there(dropped: Vec<Dropped>) -> Vec<Dropped> {
 fn there(d: &Dropped) -> bool {
     let what = d.detail.as_str();
     match d.category.as_str() {
-        "Apps" => match what.split_once(':') {
+        diff::APPS => match what.split_once(':') {
             Some((place, _)) if place.trim() != placement::HOST => true,
             _ => ok("pacman", &["-Q", what.rsplit(':').next().unwrap_or(what).trim()]),
         },

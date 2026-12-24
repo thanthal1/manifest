@@ -110,7 +110,7 @@ impl State {
 }
 
 /// Units the engine or Bedrock switches on and off itself.
-fn ours(service: &str) -> bool {
+pub(crate) fn ours(service: &str) -> bool {
     service.starts_with("manifest-") || service.starts_with("bedrock")
 }
 

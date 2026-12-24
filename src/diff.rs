@@ -8,6 +8,7 @@
 //! the desktop / login manager / theme changes, and so on.
 
 use crate::files;
+use crate::gestures::required_packages;
 use crate::manifest::{FileSpec, Manifest, Theme, UserSpec, Wallpaper};
 use crate::printing::Printing;
 use serde::{Deserialize, Serialize};
@@ -41,6 +42,7 @@ pub struct Change {
     pub detail: String,
 }
 
+pub const APPS: &str = "Apps";
 /// Categories that [`crate::leftovers`] knows how to take away.
 pub const SERVICES: &str = "Services";
 pub const USER_SERVICES: &str = "User services";
@@ -63,7 +65,7 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
     let old = current.unwrap_or(&empty);
     let mut out = Vec::new();
 
-    list_changes(&mut out, "Apps", &old.packages, &new.packages);
+    list_changes(&mut out, APPS, &old.packages, &new.packages);
     let repos = |m: &Manifest| {
         let arch = [("multilib", m.repos.multilib), ("cachyos", m.repos.cachyos)];
         let arch = arch.into_iter().filter(|(_, on)| *on).map(|(name, _)| name.to_string());
@@ -175,6 +177,7 @@ pub fn needs(new: &Manifest, old: &Manifest) -> Need {
         dotfiles,
         desktop,
         display_manager,
+        gestures,
         boot,
         users,
         flatpak,
@@ -191,7 +194,6 @@ pub fn needs(new: &Manifest, old: &Manifest) -> Need {
         defaults: _,
         wallpaper: _,
         keybindings: _,
-        gestures: _, // what they need is among the packages
         theme: _,
         display: _,
         bedrock: _,
@@ -212,6 +214,10 @@ pub fn needs(new: &Manifest, old: &Manifest) -> Need {
     let boot_was = old.boot.as_ref();
 
     let install = more(packages, &old.packages)
+        || more(
+            &required_packages(gestures, desktop.as_deref()),
+            &required_packages(&old.gestures, old.desktop.as_deref()),
+        )
         || more(pre_install, &old.pre_install)
         || more(post_install, &old.post_install)
         || dotfiles.iter().any(|d| !old.dotfiles.iter().any(|o| same(o, d)))
@@ -647,6 +653,8 @@ mod tests {
             ("", r#""dotfiles":[{"source":"https://x.y/z.git"}]"#, Everything, Config),
             ("", r#""strata":[{"name":"debian","distro":"debian"}]"#, Everything, Config),
             ("", r#""system":{"zram":true}"#, Everything, Config),
+            (r#""desktop":"i3""#, r#""desktop":"i3","gestures":[{"direction":"left","command":"x"}]"#, Everything, Config),
+            (r#""desktop":"hyprland""#, r#""desktop":"hyprland","gestures":[{"action":"workspace"}]"#, Config, Config),
             ("", r#""system":{"kernel":"linux-zen"}"#, Everything, Everything),
             ("", r#""system":{"printing":true}"#, Everything, System),
             ("", r#""system":{"hostname":"box"}"#, Config, Config),

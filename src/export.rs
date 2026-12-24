@@ -208,6 +208,10 @@ fn capture() -> Value {
     if printing.is_some() {
         system.insert("printing".into(), json!(true));
     }
+    let zram = crate::system::has_zram();
+    if zram {
+        system.insert("zram".into(), json!(true));
+    }
     if !system.is_empty() {
         m.insert("system".into(), Value::Object(system));
     }
@@ -248,8 +252,21 @@ fn capture() -> Value {
         }
     }
 
-    // packages: explicit installs minus base + desktop-implied + kernel.
+    // foreign-distro strata (Bedrock-style) under /strata.
+    let strata = capture_strata();
+    if !strata.is_empty() {
+        m.insert("strata".into(), json!(strata));
+    }
+
+    // packages: explicit installs minus base + desktop-implied + kernel, and minus
+    // what the engine installs to do what the other blocks say.
     let mut skip = base_packages();
+    skip.extend(crate::boot::brought(&installed).into_iter().map(String::from));
+    if zram {
+        skip.push("zram-generator".into());
+    }
+    let strata: Vec<crate::manifest::Stratum> = serde_json::from_value(json!(strata)).unwrap_or_default();
+    skip.extend(crate::strata::host_tools(&strata).into_iter().map(String::from));
     skip.extend(nvidia.into_iter().flat_map(|(_, brought)| brought));
     let prints = printing.is_some();
     skip.extend(printing.into_iter().flatten());
@@ -292,12 +309,6 @@ fn capture() -> Value {
     // Android apps via Waydroid (docs/strata-design.md §13).
     if let Some(android) = capture_android() {
         m.insert("android".into(), android);
-    }
-
-    // foreign-distro strata (Bedrock-style) under /strata.
-    let strata = capture_strata();
-    if !strata.is_empty() {
-        m.insert("strata".into(), json!(strata));
     }
 
     Value::Object(m)
@@ -561,12 +572,15 @@ fn installed_explicit() -> Vec<String> {
     v
 }
 
+/// The package this program is in.
+pub(crate) const ENGINE: &str = "manifest";
+
 /// Packages the installer/base system provides implicitly — the members of the
 /// `base` and `base-devel` groups plus the fixed extras pacstrap/paru add. The
 /// user didn't "choose" these, so they're excluded from the exported list.
 fn base_packages() -> Vec<String> {
     let mut v = lines_of(&pacman(&["-Sqg", "base", "base-devel"]));
-    for p in ["base", "base-devel", "linux-firmware", "mkinitcpio", "sudo", "git", "paru"] {
+    for p in ["base", "base-devel", "linux-firmware", "mkinitcpio", "sudo", "git", "curl", "paru", ENGINE] {
         v.push(p.to_string());
     }
     v

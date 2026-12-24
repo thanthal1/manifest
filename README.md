@@ -524,9 +524,8 @@ A `workspace` swipe uses each compositor's native support (Hyprland's
 `workspace_swipe`, niri's built-in swipes) — no extra packages. Anything else
 (custom `command`s, or any gesture on Sway/i3/…) is wired through the
 **`libinput-gestures`** daemon, which the engine installs, configures
-(`~/.config/libinput-gestures.conf` + `input` group + autostart), **and adds to
-the manifest's package list automatically** so the setup reproduces on the next
-install/rollback.
+(`~/.config/libinput-gestures.conf` + `input` group + autostart). You don't have
+to name it in `packages`.
 
 ## Plugins (new blocks without bloating the core)
 
@@ -938,6 +937,10 @@ from undone:
     strata on Bedrock Linux), services, the `system` block, and the files a
     manifest manages. It doesn't see users, themes, Flatpak or Android apps, a
     managed file that was deleted, or anyone's own files.
+- **The manifest is recorded as you wrote it.** `sync` and `reconfigure` never add
+  anything to its lists. Nothing is uninstalled either: apps on the system that it
+  doesn't name stay, and `manifest diff` lists them. To have them in the manifest,
+  as when trying a setup someone shared, apply it with `--keep-apps`.
 - **What's no longer in the manifest.** Taking something out, by an edit or a
   rollback, takes it away where it gives access or runs by itself: a user's
   `sudo` (and the `wheel` group), services, printing, `zram`, and the boot menu's
@@ -999,7 +1002,7 @@ manifest packages <file.json> --check       # look every one up, without changin
 manifest export  [-o out.json] [--install-hook]   # capture the running system into a manifest
 manifest diff    [<file.json>]             # preview what applying would change, or how this system differs
 manifest snapshot [<name>] [--dry-run]     # save what was changed by hand into this system's manifest
-manifest sync    <file.json>               # re-apply an edited manifest (full)
+manifest sync    <file.json> [--keep-apps]  # re-apply an edited manifest (full)
 manifest reconfigure <file.json>           # the same, doing no more than the edit needs
 manifest current                           # print this system's manifest: the last one applied
 manifest history [--versions]              # applied manifests, or package-version snapshots

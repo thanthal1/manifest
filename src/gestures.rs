@@ -61,8 +61,7 @@ fn native_config(desktop: &str, fingers: u8) -> (&'static str, String) {
 
 /// Packages the gestures need beyond what's installed: the libinput-gestures
 /// daemon (+ `xdotool` on X11) when any gesture falls back to it. Empty when
-/// every gesture is native, or there are none. The caller adds these to the
-/// manifest's package set and the recorded JSON so the setup is reproducible.
+/// every gesture is native, or there are none.
 pub fn required_packages(gestures: &[Gesture], desktop: Option<&str>) -> Vec<String> {
     if gestures.is_empty() {
         return Vec::new();

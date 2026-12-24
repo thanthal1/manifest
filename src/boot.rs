@@ -182,6 +182,21 @@ fn root_param(ctx: &Ctx) -> Result<String> {
     })
 }
 
+/// The packages on this system that starting it brought, of those `installed`.
+/// The `boot` block stands for them.
+pub fn brought(installed: &[String]) -> Vec<&'static str> {
+    let has = |p: &str| installed.iter().any(|i| i == p);
+    let mut brought = vec!["grub", "efibootmgr", "os-prober"];
+    if has("os-prober") {
+        brought.push("fuse3");
+    }
+    if crate::secureboot::set_up() {
+        brought.extend(crate::secureboot::TOOLS);
+    }
+    brought.retain(|p| has(p));
+    brought
+}
+
 // ---------------------------------------------------------------------------
 // GRUB
 // ---------------------------------------------------------------------------

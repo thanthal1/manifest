@@ -7,7 +7,7 @@
 //! `manifest install` does before it starts changing things.
 
 use crate::manifest::Manifest;
-use crate::{conditions, gestures, plugins, survey};
+use crate::{conditions, plugins, survey};
 use anyhow::{Context, Result};
 
 pub struct Loaded {
@@ -69,22 +69,6 @@ pub fn load(
         if let Ok(text) = serde_json::to_string_pretty(&v) {
             recorded = text + "\n";
         }
-    }
-
-    // Touchpad gestures on a desktop without native support pull in the
-    // libinput-gestures daemon — fold those packages into the manifest AND the
-    // recorded JSON so they install now and a rollback/export reproduces them.
-    // (Done after `resolve`, so the desktop a `conditional` overlay might set is
-    // already final.)
-    let gesture_pkgs: Vec<String> =
-        gestures::required_packages(&manifest.gestures, manifest.desktop.as_deref())
-            .into_iter()
-            .filter(|p| !manifest.packages.contains(p))
-            .collect();
-    if !gesture_pkgs.is_empty() {
-        println!("gestures: +{} package(s) (libinput-gestures)", gesture_pkgs.len());
-        manifest.packages.extend(gesture_pkgs.iter().cloned());
-        recorded = add_packages(&recorded, &gesture_pkgs).unwrap_or(recorded);
     }
 
     Ok(Loaded { manifest, recorded })

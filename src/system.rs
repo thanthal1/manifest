@@ -67,6 +67,11 @@ pub(crate) fn set_zram(on: bool, ctx: &Ctx) -> Result<()> {
     )
 }
 
+/// Whether [`set_zram`] turned it on here.
+pub fn has_zram() -> bool {
+    std::fs::read_to_string(ZRAM_CONF).is_ok_and(|c| c.lines().any(|l| l == ZRAM_MARK))
+}
+
 /// What's wrong with these settings, as far as can be told without changing
 /// anything. The time zone is looked up on this machine, if it has a list.
 pub fn check(system: &System) -> Result<()> {

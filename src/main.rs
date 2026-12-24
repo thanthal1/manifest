@@ -177,10 +177,15 @@ enum Command {
     /// Re-apply an edited manifest to the running system. Installs whatever the
     /// edit added — packages, a desktop, a theme, keybindings — and switches the
     /// default desktop if `desktop` changed. Services and `sudo` the edit took out
-    /// are switched off. Idempotent; safe to re-run.
+    /// are switched off. Nothing is uninstalled, and the manifest is recorded as
+    /// it's written. Idempotent; safe to re-run.
     Sync {
         /// Path to a manifest.json.
         file: PathBuf,
+        /// Also write the apps this system has into the manifest, if it doesn't
+        /// name them. Without this they stay installed, and `manifest diff` lists them.
+        #[arg(long)]
+        keep_apps: bool,
         /// Print every step without executing anything.
         #[arg(long)]
         dry_run: bool,
@@ -196,6 +201,10 @@ enum Command {
     Reconfigure {
         /// Path to a manifest.json.
         file: PathBuf,
+        /// Also write the apps this system has into the manifest, if it doesn't
+        /// name them. Without this they stay installed, and `manifest diff` lists them.
+        #[arg(long)]
+        keep_apps: bool,
         /// Print every step without executing anything.
         #[arg(long)]
         dry_run: bool,
@@ -505,25 +514,26 @@ fn run() -> Result<()> {
         Command::Sync {
             file,
             dry_run,
+            keep_apps,
             answers,
         } => {
-            let (mut manifest, json) = load_manifest(&file, answers.as_deref())?;
-            // Applying a manifest (incl. a shared setup, via the desktop app)
-            // should never drop what you already have: fold this system's
-            // explicitly-installed packages into the manifest so it stays a
-            // complete record and a future prune won't remove them. Sync-only —
-            // a fresh install has no meaningful "existing" packages.
-            let json = fold_existing_packages(&mut manifest, json);
+            let (mut manifest, mut json) = load_manifest(&file, answers.as_deref())?;
+            if keep_apps {
+                json = history::keep_apps(&mut manifest, json)?;
+            }
             let ctx = Ctx::new(dry_run);
             history::apply(&manifest, &json, Some(install::Mode::Sync), &ctx)
         }
         Command::Reconfigure {
             file,
             dry_run,
+            keep_apps,
             answers,
         } => {
-            let (mut manifest, json) = load_manifest(&file, answers.as_deref())?;
-            let json = fold_existing_packages(&mut manifest, json);
+            let (mut manifest, mut json) = load_manifest(&file, answers.as_deref())?;
+            if keep_apps {
+                json = history::keep_apps(&mut manifest, json)?;
+            }
             let ctx = Ctx::new(dry_run);
             // Compared with the last-applied manifest: only what the edit needs is
             // done, up to a full sync if something has to be installed.
@@ -828,33 +838,4 @@ fn load_manifest(
 /// it, so recording one over a real manifest would lose them.
 fn system_manifest() -> Result<serde_json::Value> {
     Ok(serde_json::from_str(&history::with_changes()?.0)?)
-}
-
-/// Fold the packages already explicitly installed on this system into the
-/// manifest (and the JSON that gets recorded), so a sync never forgets what's
-/// already here. Uses the same capture as `manifest export` — explicit installs
-/// minus the base system, the desktop recipe's own packages and the kernel — so
-/// only *your* chosen apps are added, not recipe-implied ones. On a non-Arch box
-/// (no pacman) capture yields nothing, so this is a no-op.
-fn fold_existing_packages(manifest: &mut Manifest, json: String) -> String {
-    let existing = export::capture_manifest().packages;
-    let mut extra: Vec<String> = existing
-        .into_iter()
-        .filter(|p| !manifest.packages.contains(p))
-        .collect();
-    // The other distros' too, where the manifest has that stratum.
-    let strata = manifest::placement::strata(manifest).unwrap_or_default();
-    let by_hand = history::with_changes().map(|(_, changes)| changes).unwrap_or_default();
-    extra.extend(by_hand.into_iter().filter(|c| c.kind == diff::ChangeKind::Added && c.category == "Apps").map(|c| c.detail).filter(
-        |p| {
-            let place = p.split_once(':').map(|(place, _)| place);
-            place.is_some_and(|place| strata.iter().any(|s| s.name == place)) && !manifest.packages.contains(p)
-        },
-    ));
-    if extra.is_empty() {
-        return json;
-    }
-    println!("sync: keeping {} package(s) already installed on this system", extra.len());
-    manifest.packages.extend(extra.iter().cloned());
-    load::add_packages(&json, &extra).unwrap_or(json)
 }
