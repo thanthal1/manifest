@@ -220,13 +220,13 @@ fn add_cachyos_repo(ctx: &Ctx) -> Result<()> {
     let script = "\
         KEY=F3B607488DB35A47; imported=0; \
         for ks in keyserver.ubuntu.com keys.openpgp.org pgp.mit.edu; do \
-          if curl -fsSL \"https://$ks/pks/lookup?op=get&search=0x$KEY\" 2>/dev/null | sudo pacman-key --add - >/dev/null 2>&1; then \
+          if curl -fsSL --max-time 20 \"https://$ks/pks/lookup?op=get&search=0x$KEY\" 2>/dev/null | sudo pacman-key --add - >/dev/null 2>&1; then \
             sudo pacman-key --lsign-key $KEY >/dev/null 2>&1 && { imported=1; echo \"  · imported CachyOS key over HTTPS ($ks)\"; break; }; \
           fi; \
         done; \
         for attempt in 1 2 3; do \
           d=$(mktemp -d) && cd \"$d\" && \
-          curl -fsSL https://mirror.cachyos.org/cachyos-repo.tar.xz -o c.tar.xz && \
+          curl -fsSL --connect-timeout 20 --speed-limit 1 --speed-time 60 https://mirror.cachyos.org/cachyos-repo.tar.xz -o c.tar.xz && \
           tar xf c.tar.xz && cd cachyos-repo && \
           { [ \"$imported\" = 1 ] && sed -i '/pacman-key --recv-keys/s/.*/true/; /pacman-key --lsign-key/s/.*/true/' cachyos-repo.sh; true; } && \
           yes | sudo ./cachyos-repo.sh && exit 0; \

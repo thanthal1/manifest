@@ -19,7 +19,7 @@
 //! command) is factored into pure functions, unit-tested on any host.
 
 use crate::brl;
-use crate::exec::Ctx;
+use crate::exec::{Ctx, GET};
 use crate::manifest::Stratum;
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
@@ -71,7 +71,7 @@ const FEDORA_DEFAULT_RELEASE: &str = "44";
 /// Fedora's newest release that there's a key for: each one is only looked after
 /// for about a year, so a number written down here is soon an old one.
 fn newest_fedora(ctx: &Ctx) -> Option<String> {
-    let listed = ctx.output(false, "curl", &["-fsSL", "--retry", "3", "--connect-timeout", "15", FEDORA_RELEASES]).ok()?;
+    let listed = ctx.output(false, "curl", &["-fsSL", "--retry", "3", "--connect-timeout", "15", "--max-time", "60", FEDORA_RELEASES]).ok()?;
     fedora_releases(&listed).into_iter().rev().map(|n| n.to_string()).find(|n| ctx.check("test", &["-f", &fedora_key_path(n)]))
 }
 
@@ -1252,7 +1252,7 @@ pub struct PackageList {
 /// A stratum's [`PackageList`], for the distros the engine builds itself.
 pub fn package_list(s: &Stratum) -> Option<PackageList> {
     let backend = backend_for(&s.distro)?;
-    let get = "curl -fsSL --retry 3 --connect-timeout 20 --speed-limit 1 --speed-time 60";
+    let get = format!("{GET} --retry 3");
     let suite = s.suite.as_deref().unwrap_or(default_suite(&s.distro));
     let mirror = resolve_mirror(s, backend);
     let mirror = mirror.trim_end_matches('/');
@@ -1422,12 +1422,12 @@ fn apk_bootstrap_cmd(s: &Stratum, root: &str) -> String {
          d=\"$(mktemp -d)\"; trap 'rm -rf \"$d\"' EXIT\n\
          M={mirror_q}; BR={branch_q}; ROOT={root_q}; A=\"$M/$BR/main/x86_64\"\n\
          mkdir -p \"$ROOT\"\n\
-         curl -fsS \"$A/APKINDEX.tar.gz\" | tar -xziO APKINDEX > \"$d/idx\"\n\
+         {GET} \"$A/APKINDEX.tar.gz\" | tar -xziO APKINDEX > \"$d/idx\"\n\
          av=$(awk '/^P:apk-tools-static$/{{f=1}} f&&/^V:/{{print substr($0,3); exit}}' \"$d/idx\")\n\
          kv=$(awk '/^P:alpine-keys$/{{f=1}} f&&/^V:/{{print substr($0,3); exit}}' \"$d/idx\")\n\
          [ -n \"$av\" ] && [ -n \"$kv\" ] || {{ echo 'strata: could not resolve apk-tools-static/alpine-keys from the Alpine APKINDEX' >&2; exit 1; }}\n\
-         curl -fsS \"$A/apk-tools-static-$av.apk\" | tar -xzi -C \"$d\" 2>/dev/null\n\
-         curl -fsS \"$A/alpine-keys-$kv.apk\" | tar -xzi -C \"$d\" 2>/dev/null\n\
+         {GET} \"$A/apk-tools-static-$av.apk\" | tar -xzi -C \"$d\" 2>/dev/null\n\
+         {GET} \"$A/alpine-keys-$kv.apk\" | tar -xzi -C \"$d\" 2>/dev/null\n\
          kd=\"$d/usr/share/apk/keys/x86_64\"; [ -d \"$kd\" ] || kd=\"$d/usr/share/apk/keys\"\n\
          \"$d/sbin/apk.static\" --keys-dir \"$kd\" --arch x86_64 -X \"$M/$BR/main\" -X \"$M/$BR/community\" --root \"$ROOT\" --initdb --no-cache add alpine-base\n\
          mkdir -p \"$ROOT/etc/apk\"; printf '%s\\n%s\\n' \"$M/$BR/main\" \"$M/$BR/community\" > \"$ROOT/etc/apk/repositories\"",

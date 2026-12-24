@@ -46,6 +46,11 @@ fn as_root(program: &str) -> Command {
     c
 }
 
+/// curl, giving up on a connection that has died. By itself it waits for ever
+/// when nothing more arrives, and so does whatever would have tried again. A
+/// slow download is left alone.
+pub const GET: &str = "curl -fsSL --connect-timeout 20 --speed-limit 1 --speed-time 60";
+
 /// `s` as one word of a shell command, whatever is in it.
 pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))

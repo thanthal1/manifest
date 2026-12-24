@@ -419,7 +419,7 @@ fn resolve_package_file(name: &str, version: &str, ctx: &Ctx) -> Option<String> 
             let dest = format!("{CACHE_DIR}/{file}");
             // -f fails on 404 so a miss doesn't leave a 0-byte/HTML file behind.
             if ctx
-                .sudo("curl", &["-fsSL", "-o", &dest, &url])
+                .sudo("curl", &["-fsSL", "--connect-timeout", "20", "--speed-limit", "1", "--speed-time", "60", "--remove-on-error", "-o", &dest, &url])
                 .is_ok()
                 && std::path::Path::new(&dest).exists()
             {

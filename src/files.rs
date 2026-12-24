@@ -5,7 +5,7 @@
 //! the parent directories and writes it, as the user for `~/...` paths or as
 //! root for absolute system paths.
 
-use crate::exec::{quote, Ctx};
+use crate::exec::{quote, Ctx, GET};
 use crate::manifest::FileSpec;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
@@ -91,7 +91,7 @@ pub fn apply(files: &[FileSpec], ctx: &Ctx) -> Result<()> {
 fn fetch_file(path: &str, source: &str, root: bool, ctx: &Ctx) -> Result<()> {
     let (to, from) = (quote(path), quote(source));
     let get = if source.starts_with("http://") || source.starts_with("https://") {
-        format!("curl -fsSL --retry 2 -o {to} {from}")
+        format!("{GET} --retry 3 -o {to} {from}")
     } else {
         format!("cp -f {from} {to}")
     };

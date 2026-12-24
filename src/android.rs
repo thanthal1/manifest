@@ -370,7 +370,7 @@ else
 fi
 install_fdroid() {
   app="$1"
-  vc=$(curl -fsSL "https://f-droid.org/api/v1/packages/$app" | sed -n 's/.*"suggestedVersionCode"[: ]*\([0-9]*\).*/\1/p' | head -n1)
+  vc=$(curl -fsSL --max-time 60 "https://f-droid.org/api/v1/packages/$app" | sed -n 's/.*"suggestedVersionCode"[: ]*\([0-9]*\).*/\1/p' | head -n1)
   [ -n "$vc" ] || { echo "android-install: '$app' not found on F-Droid" >&2; return 1; }
   tmp=$(mktemp --suffix=.apk)
   curl -fsSL -o "$tmp" "https://f-droid.org/repo/${app}_${vc}.apk"

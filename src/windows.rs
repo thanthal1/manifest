@@ -15,7 +15,7 @@
 //! one app's winetricks/DLL overrides can't break another — the Bottles/Lutris
 //! lesson, and the reason a single shared `~/.wine` ages badly.
 
-use crate::exec::Ctx;
+use crate::exec::{Ctx, GET};
 use crate::manifest::{Windows, WindowsApp};
 use crate::wincompat::{self, Verdict};
 use anyhow::{bail, Result};
@@ -168,7 +168,7 @@ fn install_app(app: &WindowsApp, w: &Windows, primary_user: Option<&str>, ctx: &
     if let Some(src) = &app.installer {
         let run = if src.starts_with("http") {
             format!(
-                "tmp=$(mktemp --suffix=.exe) && curl -fsSL -o \"$tmp\" {u} && \
+                "tmp=$(mktemp --suffix=.exe) && {GET} --retry 3 -o \"$tmp\" {u} && \
                  WINEPREFIX={p} wine \"$tmp\"; rm -f \"$tmp\"",
                 u = shq(src),
                 p = pq
