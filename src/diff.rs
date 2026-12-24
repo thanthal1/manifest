@@ -49,6 +49,7 @@ pub const USER_SERVICES: &str = "User services";
 pub const ADMINISTRATORS: &str = "Administrators";
 pub const GROUPS: &str = "Groups";
 pub const SWAP: &str = "Compressed swap";
+pub const RESTORE_POINTS: &str = "Restore points";
 pub const PRINTING: &str = "Printing";
 pub const BOOT_WAIT: &str = "Boot menu wait";
 pub const KERNEL_OPTIONS: &str = "Kernel options";
@@ -88,6 +89,9 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
 
     let zram = |m: &Manifest| m.system.zram.map(|on| if on { "on" } else { "off" });
     value_change(&mut out, SWAP, zram(old), zram(new));
+
+    let points = |m: &Manifest| m.system.restore_points.filter(|n| *n > 0).map(|n| format!("the last {n}"));
+    value_change(&mut out, RESTORE_POINTS, points(old).as_deref(), points(new).as_deref());
 
     value_change(&mut out, "NVIDIA driver", old.system.nvidia.as_deref(), new.system.nvidia.as_deref());
 
@@ -236,6 +240,7 @@ pub fn needs(new: &Manifest, old: &Manifest) -> Need {
         || system.kernel != old.system.kernel
         || (system.nvidia.is_some() && system.nvidia != old.system.nvidia)
         || on(system.zram, old.system.zram)
+        || (system.restore_points > Some(0) && old.system.restore_points.unwrap_or(0) == 0)
         || (system.printing == Some(Printing::Set(true)) && system.printing != old.system.printing)
         || flatpak.as_ref().is_some_and(|f| {
             let was = old.flatpak.as_ref();
@@ -259,6 +264,7 @@ pub fn needs(new: &Manifest, old: &Manifest) -> Need {
         || users.iter().any(|u| !old.users.iter().any(|o| same_user(o, u)))
         || !same(login, &old.login)
         || system.printing != old.system.printing
+        || system.restore_points != old.system.restore_points
         || (boot.is_some() && (!same(boot, &old.boot) || name(branding) != name(&old.branding)));
     if set_up { Need::System } else { Need::Config }
 }
@@ -662,6 +668,8 @@ mod tests {
             ("", r#""dotfiles":[{"source":"https://x.y/z.git"}]"#, Everything, Config),
             ("", r#""strata":[{"name":"debian","distro":"debian"}]"#, Everything, Config),
             ("", r#""system":{"zram":true}"#, Everything, Config),
+            ("", r#""system":{"restore_points":5}"#, Everything, System),
+            (r#""system":{"restore_points":5}"#, r#""system":{"restore_points":3}"#, System, System),
             (r#""desktop":"i3""#, r#""desktop":"i3","gestures":[{"direction":"left","command":"x"}]"#, Everything, Config),
             (r#""desktop":"hyprland""#, r#""desktop":"hyprland","gestures":[{"action":"workspace"}]"#, Config, Config),
             ("", r#""system":{"kernel":"linux-zen"}"#, Everything, Everything),

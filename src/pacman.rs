@@ -513,6 +513,9 @@ pub fn wanted_packages(manifest: &Manifest, kernel: &Kernel, extra: &[String]) -
     if manifest.system.zram == Some(true) {
         needed.push("zram-generator".to_string());
     }
+    if manifest.system.restore_points > Some(0) {
+        needed.push("btrfs-progs".to_string());
+    }
     needed.extend(crate::gestures::required_packages(&manifest.gestures, manifest.desktop.as_deref()));
     needed.extend(crate::printing::packages(manifest).into_iter().map(String::from));
     for p in extra.iter().chain(&placement::on_host(manifest)).chain(&needed) {

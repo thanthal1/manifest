@@ -212,6 +212,10 @@ fn capture() -> Value {
     if zram {
         system.insert("zram".into(), json!(true));
     }
+    let restore = crate::restore::kept();
+    if let Some(n) = restore {
+        system.insert("restore_points".into(), json!(n));
+    }
     if !system.is_empty() {
         m.insert("system".into(), Value::Object(system));
     }
@@ -271,6 +275,9 @@ fn capture() -> Value {
     skip.extend(crate::boot::brought(&installed).into_iter().map(String::from));
     if zram {
         skip.push("zram-generator".into());
+    }
+    if restore.is_some() {
+        skip.push("btrfs-progs".into());
     }
     let strata: Vec<crate::manifest::Stratum> = serde_json::from_value(json!(strata)).unwrap_or_default();
     skip.extend(crate::strata::host_tools(&strata).into_iter().map(String::from));

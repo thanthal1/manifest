@@ -269,7 +269,7 @@ pub fn enable_hook(ctx: &Ctx) -> Result<()> {
 /// `/usr/bin/manifest`, and then **every** pacman transaction ends in
 /// `call to execv failed (No such file or directory)`. So prefer the packaged
 /// location whenever it exists.
-fn hook_exe() -> String {
+pub(crate) fn hook_exe() -> String {
     const PACKAGED: &str = "/usr/bin/manifest";
     if std::path::Path::new(PACKAGED).exists() {
         return PACKAGED.to_string();

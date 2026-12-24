@@ -1064,6 +1064,10 @@ pub struct System {
     /// Swap into compressed memory (zram). `false` turns it off again; unset
     /// leaves it as it is.
     pub zram: Option<bool>,
+    /// How many restore points to keep in the boot menu: the system as it was
+    /// before each update or apply. 0 or unset makes none. They need btrfs and
+    /// systemd-boot; on anything else this does nothing. See [`crate::restore`].
+    pub restore_points: Option<u32>,
     /// NVIDIA's driver: "auto" for the one this machine's card takes (on a
     /// setup with a desktop, and nothing without a card), or "open", "580xx"
     /// or "nouveau". See [`crate::graphics`].

@@ -33,6 +33,7 @@ use crate::manifest::Manifest;
 use crate::pacman;
 use crate::placement;
 use crate::printing;
+use crate::restore;
 use crate::scaling;
 use crate::snippets;
 use crate::strata;
@@ -81,6 +82,7 @@ pub fn check(manifest: &Manifest) -> Result<()> {
     kernel::resolve(manifest.system.kernel.as_deref())?;
     desktop::resolve(manifest)?;
     system::check(&manifest.system)?;
+    restore::check(manifest)?;
     graphics::check(manifest.system.nvidia.as_deref())?;
     pacman::check_repos(&manifest.repos)?;
     users::check(&manifest.users)?;
@@ -288,6 +290,10 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
             step("Configuring bootloader");
             boot::forget(dropped, ctx)?;
             boot::apply(boot_cfg, kernel, manifest.branding.as_ref().map(|b| b.name.as_str()), ctx)?;
+        }
+        if let Some(keep) = manifest.system.restore_points {
+            step("Setting up restore points");
+            restore::set_up(keep, manifest.boot.as_ref().map_or("/boot", |b| &b.esp), ctx)?;
         }
     }
 

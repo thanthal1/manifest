@@ -1,11 +1,11 @@
 //! What an earlier manifest set up and the current one doesn't name.
 //!
 //! An apply takes away what gives access or runs by itself: a user's `sudo`,
-//! services, printing, compressed swap, and the boot menu's settings. The rest
-//! stays, because removing it could lose someone's work: accounts, apps, files,
-//! the values of settings. `manifest diff` lists that until it's gone, or named
-//! again. The list is kept with what the engine remembers of the system
-//! ([`crate::drift`]). What someone set up by hand, a service say, is listed the
+//! services, printing, compressed swap, making restore points, and the boot
+//! menu's settings. The rest stays, because removing it could lose someone's
+//! work: accounts, apps, files, the values of settings. `manifest diff` lists
+//! that until it's gone, or named again. The list is kept with what the engine
+//! remembers of the system ([`crate::drift`]). What someone set up by hand, a service say, is listed the
 //! same way and never taken away: no manifest put it there.
 //!
 //! Two things are never taken away, whatever the manifest says, since a setup
@@ -74,6 +74,7 @@ fn gone(manifest: &Manifest, d: &Dropped, ctx: &Ctx) -> bool {
         diff::ADMINISTRATORS => take_sudo(manifest, unit, ctx),
         diff::GROUPS => unit.split_once(": ").is_some_and(|(user, group)| group == WHEEL && take_sudo(manifest, user, ctx)),
         diff::SWAP => system::set_zram(false, ctx).is_ok(),
+        diff::RESTORE_POINTS => crate::restore::set_up(0, "", ctx).is_ok(),
         diff::ROLLING => true, // the same
         diff::SNAPSHOT => true, // `snapshot::apply` did, as this takes a sync
         diff::PRINTING if manifest.services.system.iter().any(|s| s.starts_with("cups")) => true,

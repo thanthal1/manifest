@@ -125,8 +125,9 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, name: &str, fw: Firmware, ctx: &Ct
         options.push_str(c);
     }
 
+    // The sort key keeps it above the restore points, which have a longer one.
     let mut entry = format!(
-        "title   {name} ({})\nlinux   /vmlinuz-{}\n",
+        "title   {name} ({})\nsort-key manifest\nlinux   /vmlinuz-{}\n",
         kernel.display, kernel.package
     );
     // Microcode initrd must precede the main initramfs.
@@ -158,7 +159,7 @@ fn root_device(ctx: &Ctx) -> Result<String> {
 
 /// The btrfs subvolume in a mount's options, if it isn't the top one, which is
 /// what the kernel mounts by itself.
-fn btrfs_subvolume(options: &str) -> Option<&str> {
+pub(crate) fn btrfs_subvolume(options: &str) -> Option<&str> {
     options.trim().split(',').find_map(|o| o.strip_prefix("subvol=/")).filter(|s| !s.is_empty())
 }
 

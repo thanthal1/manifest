@@ -274,8 +274,10 @@ esp={esp}
 exec 9>/run/manifest-sign-kernels.lock
 flock 9
 failed=0
-for kernel in /boot/vmlinuz* /boot/*/*/linux "$esp"/vmlinuz* "$esp"/*/*/linux "$esp"/EFI/Linux/*.efi; do
+for kernel in /boot/vmlinuz* /boot/*/*/linux "$esp"/vmlinuz* "$esp"/*/*/linux "$esp"/EFI/Linux/*.efi "$esp"/restore/*; do
     [ -f "$kernel" ] && [ ! -L "$kernel" ] || continue
+    # The restore points keep more than kernels there.
+    case "$kernel" in "$esp"/restore/*) [ "$(head -c 2 "$kernel")" = MZ ] || continue ;; esac
     while [ "${{1:-}}" = --wait ] && [ $(($(date +%s) - $(stat -c %Y "$kernel"))) -lt 4 ] && [ $(($(date +%s) - $(stat -c %Y "$kernel"))) -ge 0 ]; do
         sleep 1
     done

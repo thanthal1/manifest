@@ -96,6 +96,12 @@ fn carry_out(
         return Ok(());
     }
 
+    // An edit of config alone can't keep the system from starting, and
+    // `rollback` undoes it in seconds.
+    if matches!(mode, Mode::Sync | Mode::System) {
+        let what = if always { "going back to an earlier manifest".into() } else { format!("applying {}", manifest.meta.name) };
+        crate::restore::before(&what, ctx);
+    }
     let before = state.unfinished.unwrap_or_else(|| head().unwrap_or_default());
     let begun = begin(json, title, always, &dropped, &before, ctx);
     if let Err(e) = &begun {
@@ -499,6 +505,7 @@ pub fn view(id: Option<&str>) -> Result<Value> {
         "held": crate::pkglock::pin_status(),
         "snapshot": snapshot::current(),
         "rolling": snapshot::rolling(),
+        "restore_points": crate::restore::kept(),
     }))
 }
 

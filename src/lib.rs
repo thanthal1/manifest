@@ -41,6 +41,7 @@ pub mod placement;
 pub mod plugins;
 pub mod printing;
 pub mod repos;
+pub mod restore;
 pub mod scaling;
 pub mod secureboot;
 pub mod segment;

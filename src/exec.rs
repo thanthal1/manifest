@@ -34,11 +34,15 @@ fn sudo_command() -> Command {
     c
 }
 
+pub(crate) fn is_root() -> bool {
+    static ROOT: OnceLock<bool> = OnceLock::new();
+    *ROOT.get_or_init(|| std::fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0))
+}
+
 /// `program` as root. Someone who is root already doesn't go through `sudo`, which
 /// takes longer to start than most of what it runs.
 pub(crate) fn as_root(program: &str) -> Command {
-    static ROOT: OnceLock<bool> = OnceLock::new();
-    if *ROOT.get_or_init(|| std::fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0)) {
+    if is_root() {
         return Command::new(program);
     }
     let mut c = sudo_command();

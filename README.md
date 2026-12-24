@@ -776,6 +776,7 @@ with file operations (so they also work inside `arch-chroot`):
 | `keymap` | the console's own keymap, written to `/etc/vconsole.conf`. Only needed when it differs from what `keyboard` picks. On a system whose initramfs asks for a disk passphrase, a new keymap rebuilds it, so it asks with that layout. |
 | `kernel` | see below |
 | `zram` | `true` swaps into compressed memory, up to 8 GB of it, before any swap on disk (installs `zram-generator`; from the next boot). `false` turns it off again. |
+| `restore_points` | how many copies of the system as it was before an update to keep in the boot menu, up to 20. Needs btrfs and systemd-boot, and does nothing without. `0` makes no more. See [Restore points](#restore-points) |
 | `hardware_clock` | what the computer's own clock keeps: `"utc"`, as Linux has it, or `"local"`, as Windows does (`/etc/adjtime`). Beside Windows, use `"local"`, or each system shows the wrong time after the other ran. |
 | `nvidia` | `"auto"` sets up the driver this machine's NVIDIA card takes. See [NVIDIA cards](#nvidia-cards) |
 | `printing` | `true` sets up CUPS so that it finds printers by itself, on the network and on USB, with an app to see them in (`cups`, `nss-mdns`, `ipp-usb`, and Plasma's `print-manager` or `system-config-printer`). `"auto"` does that on a setup with a desktop. `false` stops it from starting. Printers that take AirPrint or IPP Everywhere, most since about 2010, need no driver; for an older one add its driver to `packages` (`gutenprint`, `hplip`, `brlaser`). |
@@ -995,8 +996,8 @@ from undone:
   as when trying a setup someone shared, apply it with `--keep-apps`.
 - **What's no longer in the manifest.** Taking something out, by an edit or a
   rollback, takes it away where it gives access or runs by itself: a user's
-  `sudo` (and the `wheel` group), services, printing, `zram`, and the boot menu's
-  settings, which go back to Arch's own.
+  `sudo` (and the `wheel` group), services, printing, `zram`, making restore
+  points, and the boot menu's settings, which go back to Arch's own.
   - The rest stays, since removing it could lose someone's work: accounts, apps,
     files, the values of settings. `manifest diff` lists what stayed until it's
     gone or in the manifest again. Something you switched on yourself is listed
@@ -1031,6 +1032,46 @@ from undone:
   can't see files, themes or keybindings, so it's never what the system is
   rebuilt from.
 
+### Restore points
+
+`manifest rollback` needs a system that starts. For one that doesn't:
+
+```json
+"system": { "restore_points": 5 }
+```
+
+Before every `sync`, `rollback` and `manifest update`, and before pacman
+upgrades or removes something by itself, the engine takes a btrfs snapshot of
+the system and adds it to the boot menu, with a copy of its kernel. That takes a
+few seconds, and room only for what changes afterwards.
+
+To go back, pick one in the boot menu. **It becomes the system**: it starts by
+default from then on, and the one you left is in the menu as "until you went
+back", so this can be undone the same way. One that doesn't start changes
+nothing.
+
+- **What goes back.** Everything outside `/home`: packages, `/etc`, every
+  stratum, the manifest and its history, and btrfs subvolumes inside the system. **That includes data in `/var`**, such as
+  a database, Docker's volumes or a virtual machine's disk. What was added there
+  since is in the system you left, so copy it out before that one is deleted.
+- **What stays.** `/home`, and any other partition.
+- **How many.** The newest `restore_points` of them, and the system you last left.
+  When less than a tenth of the disk is free, the oldest goes first.
+- **What it needs.** `/` on btrfs in a subvolume, `/home` outside that subvolume,
+  no `subvol=` for `/` in `/etc/fstab`, and systemd-boot, with room on the EFI
+  partition: about 50 MB for every different kernel. Manifest OS sets a disk up
+  this way when btrfs is chosen. On anything else the engine says what's missing
+  and makes none.
+- If one can't be made, the engine says so and carries on.
+- **It isn't a backup.** It's on the same disk.
+
+```bash
+manifest restore-points             # list them
+manifest restore-points use 2       # go back to one at the next start
+manifest restore-points make        # make one now
+manifest restore-points delete 3
+```
+
 ## Try it (safely, anywhere)
 
 The `--dry-run` flag prints every step without touching the system, so it works
@@ -1061,6 +1102,7 @@ manifest current                           # print this system's manifest: the l
 manifest history [--versions]              # applied manifests, or package-version snapshots
 manifest rollback [<ref> | N] [--dry-run]  # go back to an earlier manifest
 manifest restore-versions [<ref>]          # put back the package versions from a snapshot
+manifest restore-points [use N | make | delete N]   # the whole system as it was, in the boot menu
 manifest pin-versions [on | off]           # hold every package at its version, or resume
 manifest update [--dry-run]                # update Arch, strata, Bedrock Linux, Flatpak, Waydroid
 manifest bedrock [--dry-run]               # after converting to Bedrock Linux: apply what had to wait for it

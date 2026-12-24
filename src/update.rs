@@ -20,6 +20,7 @@ const BEDROCK_RELEASE: &str = "/bedrock/etc/bedrock-release";
 /// doesn't keep the security fixes of the others away. The error at the end
 /// names those that failed.
 pub fn run(ctx: &Ctx) -> Result<()> {
+    crate::restore::before("updating", ctx);
     let mut failed = Vec::new();
     let mut part = |name: &str, result: Result<()>| {
         if result.is_err() {

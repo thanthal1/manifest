@@ -12,7 +12,7 @@ use clap::{Parser, Subcommand};
 use manifest::exec::Ctx;
 use manifest::manifest::Manifest;
 use manifest::{
-    android, brl, desktop, diff, export, history, install, kernel, load, lookup, pacman, pkglock, secureboot, strata, system,
+    android, brl, desktop, diff, export, history, install, kernel, load, lookup, pacman, pkglock, restore, secureboot, strata, system,
     survey, update, winapps, wincompat, windows as winapps_wine,
 };
 use std::path::PathBuf;
@@ -279,6 +279,13 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// The restore points in the boot menu (`system.restore_points`): the whole
+    /// system as it was before an update or an apply. Lists them, or with an
+    /// action goes back to one, makes one or deletes one.
+    RestorePoints {
+        #[command(subcommand)]
+        action: Option<RestoreAction>,
+    },
     /// Snapshot the current package versions into the rollback history if they
     /// changed. Run automatically by a pacman hook after every transaction.
     #[command(hide = true)]
@@ -300,6 +307,30 @@ enum Command {
     Desktops,
     /// List the kernels a manifest can install.
     Kernels,
+}
+
+#[derive(Subcommand)]
+enum RestoreAction {
+    /// Start this one the next time: its number in the list, or its id.
+    Use { which: String },
+    /// Make one of the system as it is now.
+    Make {
+        /// What's about to happen, for its name: "before ...".
+        #[arg(long)]
+        before: Option<String>,
+        #[arg(long, hide = true)]
+        holder: Option<u32>,
+    },
+    /// Delete one.
+    Delete { which: String },
+    /// The list as JSON, for front-ends.
+    List,
+    /// What pacman's hook runs.
+    #[command(hide = true)]
+    BeforePackages,
+    /// What runs at each start.
+    #[command(hide = true)]
+    Started,
 }
 
 #[derive(Subcommand)]
@@ -579,6 +610,23 @@ fn run() -> Result<()> {
             pkglock::restore(reference.as_deref(), &Ctx::new(false))
         }
         Command::Bedrock { dry_run } => manifest::bedrock::after_conversion(&Ctx::new(dry_run)),
+        Command::RestorePoints { action } => {
+            if let Some(done) = restore::as_root_again() {
+                return done;
+            }
+            match action {
+                None => restore::show(),
+                Some(RestoreAction::Use { which }) => restore::go_back_to(&which),
+                Some(RestoreAction::Make { before, holder }) => restore::make(before.as_deref(), holder),
+                Some(RestoreAction::Delete { which }) => restore::delete(&which),
+                Some(RestoreAction::List) => {
+                    println!("{}", serde_json::to_string_pretty(&restore::list())?);
+                    Ok(())
+                }
+                Some(RestoreAction::BeforePackages) => restore::before_packages(),
+                Some(RestoreAction::Started) => restore::started(),
+            }
+        }
         Command::SnapshotPackages => pkglock::snapshot(&Ctx::new(false)),
         Command::SecureBoot { action } => {
             let ctx = Ctx::new(false);
