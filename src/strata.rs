@@ -1667,7 +1667,15 @@ __manifest_cnf() {
     apt|apt-get|apt-cache|dpkg|dpkg-query|add-apt-repository) distro=debian ;;
     dnf|dnf5|yum|rpm|rpm2cpio) distro=fedora ;;
     apk) distro=alpine ;;
-    *) return 127 ;;
+    *)
+      # Having this hook turns off the shell's own message, so give it here.
+      if [ -n "${ZSH_VERSION-}" ]; then
+        printf 'zsh: command not found: %s\n' "$cmd" >&2
+      else
+        printf 'bash: %s: command not found\n' "$cmd" >&2
+      fi
+      return 127
+      ;;
   esac
   printf '\n%s is not installed — it comes from %s.\n' "$cmd" "$distro" >&2
   if [ -t 0 ] && [ -t 2 ]; then
@@ -2310,6 +2318,22 @@ mod tests {
         );
         // No Exec at all.
         assert_eq!(desktop_exec_bin("[Desktop Entry]\nName=X\n"), None);
+    }
+
+    #[test]
+    fn a_mistyped_command_still_says_it_was_not_found() {
+        let run = |shell: &str, cmd: &str| {
+            let script = format!("{}\n{cmd}", cnf_handler_script());
+            std::process::Command::new(shell).args(["-c", &script]).output()
+        };
+        let out = run("bash", "no-such-program --flag").unwrap();
+        assert_eq!(out.status.code(), Some(127));
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "bash: no-such-program: command not found\n");
+        // Not every machine that builds this has zsh.
+        if let Ok(out) = run("zsh", "no-such-program") {
+            assert_eq!(out.status.code(), Some(127));
+            assert_eq!(String::from_utf8_lossy(&out.stderr), "zsh: command not found: no-such-program\n");
+        }
     }
 
     #[test]
