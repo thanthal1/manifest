@@ -224,7 +224,8 @@ otherwise be `post_install` commands have first-class blocks the CLI executes:
 
 - **`users`** — creates accounts (idempotent), sets groups/shell, drops a
   validated `/etc/sudoers.d` file for `sudo: true`, and sets `password` via
-  `chpasswd` over stdin (never logged; prefer a survey `secret`).
+  `chpasswd` over stdin (never logged; prefer a survey `secret`). It's a first
+  password: an account that has one keeps it.
   `full_name` is shown on the login screen. `locked: true` locks the
   password instead (`usermod -L`). `{ "name": "root", "locked": true }`
   needs a `sudo` user beside it, and lets rescue and emergency mode open a

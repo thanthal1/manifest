@@ -32,6 +32,9 @@ pub fn apply(users: &[UserSpec], ctx: &Ctx) -> Result<()> {
             if let Some(full) = &u.full_name {
                 ctx.sudo("usermod", &["-c", full, "--", &u.name])?;
             }
+            if let Some(shell) = &u.shell {
+                ctx.sudo("usermod", &["-s", shell, "--", &u.name])?;
+            }
         } else {
             create(u, ctx)?;
         }
@@ -47,7 +50,12 @@ pub fn apply(users: &[UserSpec], ctx: &Ctx) -> Result<()> {
             continue;
         }
         if let Some(pw) = &u.password {
-            ctx.set_password(&u.name, pw)?;
+            // Only a first one: someone may have changed theirs since.
+            if existed && has_password(&u.name, ctx) {
+                println!("  · {} has a password already: leaving it. Change it with `passwd`", u.name);
+            } else {
+                ctx.set_password(&u.name, pw)?;
+            }
         } else if !existed {
             // Created fresh with no password → the account can't log in until
             // one is set. The graphical installer sets it via its account page
@@ -60,6 +68,11 @@ pub fn apply(users: &[UserSpec], ctx: &Ctx) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether someone can log in as `user` with a password.
+fn has_password(user: &str, ctx: &Ctx) -> bool {
+    ctx.output(true, "passwd", &["-S", "--", user]).is_ok_and(|s| s.split_whitespace().nth(1) == Some("P"))
 }
 
 fn create(u: &UserSpec, ctx: &Ctx) -> Result<()> {
@@ -123,7 +136,9 @@ fn missing_groups(declared: &[String], current: &str) -> Vec<String> {
 /// /etc/sudoers.d (the safe, non-clobbering way) with the required 0440 mode.
 fn grant_sudo(name: &str, ctx: &Ctx) -> Result<()> {
     println!("  · granting sudo to {name}");
-    let path = format!("/etc/sudoers.d/10-{name}");
+    // sudo skips files with a dot in their name, so one for `ada.l` would do
+    // nothing.
+    let path = format!("/etc/sudoers.d/10-{}", name.replace('.', "_"));
     // Stage under a dot-suffixed name first — sudo ignores files whose name
     // contains a '.', so a file that fails validation never becomes live
     // sudoers config (a broken live drop-in disables sudo system-wide).

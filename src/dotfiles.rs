@@ -11,110 +11,80 @@
 //!     the repo updates the live config. The clone therefore lives in a
 //!     **persistent** location (never `/tmp`, which is wiped on reboot).
 //!   * `copy` — copy each file into `$HOME`; the clone is then disposable.
+//!
+//! `$HOME` is the main user's, and everything here is done as them.
 
-use crate::exec::Ctx;
+use crate::exec::{is_me, quote, Ctx};
 use crate::manifest::Dotfiles;
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
-use std::fs;
-use std::path::Path;
-use std::process::Command;
-
-enum Method {
-    Symlink,
-    Copy,
-}
 
 /// Apply every dotfiles entry: clone each unique repo once (so one repo mapped
 /// to several targets isn't fetched repeatedly), then place each entry's
 /// `subdir` → `into`.
-pub fn install(entries: &[Dotfiles], ctx: &Ctx) -> Result<()> {
-    let home = if ctx.dry_run {
-        "$HOME".to_string()
-    } else {
-        std::env::var("HOME").context("HOME is not set")?
+pub fn install(entries: &[Dotfiles], primary_user: Option<&str>, ctx: &Ctx) -> Result<()> {
+    let home = match primary_user.filter(|u| !is_me(u)) {
+        Some(user) => format!("/home/{user}"),
+        None if ctx.dry_run => "$HOME".to_string(),
+        None => std::env::var("HOME").context("HOME is not set")?,
     };
     let base = format!("{home}/.local/share/manifest/dotfiles");
     let mut cloned: HashSet<String> = HashSet::new();
     for df in entries {
-        apply_one(df, &home, &base, &mut cloned, ctx)?;
+        // The bundled examples ship a "point this at your own repo" placeholder;
+        // installing one unedited must not kill the whole install at this stage.
+        // A real (non-placeholder) URL that fails to clone is still fatal below —
+        // dotfiles are load-bearing for a rice, silently skipping one would be worse.
+        if df.source.contains("github.com/you/") {
+            println!(
+                "  · dotfiles source {} is a placeholder — edit the manifest to point at your own repo; skipping",
+                df.source
+            );
+            continue;
+        }
+        // A persistent clone dir per source (so symlinks survive a reboot and two
+        // entries can share one repo). Clone each source+branch only once per run.
+        let dest = format!("{base}/{}", slug(&df.source));
+        if cloned.insert(format!("{}#{}", df.source, df.branch)) {
+            let clone = format!(
+                "rm -rf {to} && mkdir -p {base} && git clone --branch {branch} --depth 1 -- {from} {to}",
+                to = quote(&dest),
+                base = quote(&base),
+                branch = quote(&df.branch),
+                from = quote(&df.source),
+            );
+            ctx.shell_as(primary_user, &clone).with_context(|| format!("couldn't fetch the dotfiles from {}", df.source))?;
+        }
+        ctx.shell_as(primary_user, &place(df, &dest, &home)?).with_context(|| format!("couldn't place the dotfiles from {}", df.source))?;
     }
     Ok(())
 }
 
-fn apply_one(
-    df: &Dotfiles,
-    home: &str,
-    base: &str,
-    cloned: &mut HashSet<String>,
-    ctx: &Ctx,
-) -> Result<()> {
-    // The bundled examples ship a "point this at your own repo" placeholder;
-    // installing one unedited must not kill the whole install at this stage.
-    // A real (non-placeholder) URL that fails to clone is still fatal below —
-    // dotfiles are load-bearing for a rice, silently skipping one would be worse.
-    if df.source.contains("github.com/you/") {
-        println!(
-            "  · dotfiles source {} is a placeholder — edit the manifest to point at your own repo; skipping",
-            df.source
-        );
-        return Ok(());
-    }
-    let method = match df.method.as_str() {
-        "" | "symlink" => Method::Symlink,
-        "copy" => Method::Copy,
-        other => anyhow::bail!("unknown dotfiles method `{other}` (expected symlink|copy)"),
+/// The script that puts an entry's files where they go, from the clone in
+/// `dest`: per file, making folders as needed, without the repo's own files
+/// (`.git`, README, LICENSE) at its root.
+fn place(df: &Dotfiles, dest: &str, home: &str) -> Result<String> {
+    let put = match df.method.as_str() {
+        // -f overwrite, -n don't dereference an existing dir symlink at dst.
+        "" | "symlink" => "ln -sfn",
+        "copy" => "cp -f",
+        other => bail!("unknown dotfiles method `{other}` (expected symlink|copy)"),
     };
-
-    // A persistent clone dir per source (so symlinks survive a reboot and two
-    // entries can share one repo). Clone each source+branch only once per run.
-    let dest = format!("{base}/{}", slug(&df.source));
-    let key = format!("{}#{}", df.source, df.branch);
-    if cloned.insert(key) {
-        ctx.run("rm", &["-rf", &dest])?;
-        ctx.run("mkdir", &["-p", base])?;
-        ctx.run(
-            "git",
-            &["clone", "--branch", &df.branch, "--depth", "1", &df.source, &dest],
-        )?;
-    }
-
-    let verb = match method {
-        Method::Symlink => "symlink",
-        Method::Copy => "copy",
-    };
-
+    let given = |field: &Option<String>| field.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     // Where in the repo to read from, and where in the filesystem to write to.
     // `subdir` handles repos that keep configs under e.g. `config/` instead of
     // mirroring `$HOME`; `into` retargets the base (default `$HOME`), so
     // `subdir:"config", into:"~/.config"` maps `<repo>/config/*` → `~/.config/*`.
-    let source_root = match df.subdir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(sub) => format!("{dest}/{}", sub.trim_start_matches('/')),
-        None => dest.clone(),
-    };
-    let target = match df.into.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(into) => resolve_into(into, home),
-        None => home.to_string(),
-    };
-
-    if ctx.dry_run {
-        println!("  · would {verb} {source_root}/* into {target}");
-        return Ok(());
-    }
-
-    let src = Path::new(&source_root);
-    if !src.is_dir() {
-        anyhow::bail!(
-            "dotfiles subdir `{}` not found in the repo (looked for {source_root})",
-            df.subdir.as_deref().unwrap_or("")
-        );
-    }
-    let target_path = Path::new(&target);
-    std::fs::create_dir_all(target_path)?;
-    let mut count = 0usize;
-    place_tree(src, src, target_path, &method, &mut count)?;
-    println!("  · {verb}ed {count} file(s) into {target}");
-    Ok(())
+    let from = given(&df.subdir).map_or(dest.to_string(), |sub| format!("{dest}/{}", sub.trim_start_matches('/')));
+    let to = given(&df.into).map_or(home.to_string(), |into| resolve_into(&into, home));
+    let (from, to) = (quote(&from), quote(&to));
+    Ok(format!(
+        "set -e; [ -d {from} ] || {{ echo {from}': no such folder in the dotfiles repo' >&2; exit 1; }}; \
+         mkdir -p {to}; cd {from}; \
+         find . \\( -path ./.git -o -path ./.github -o -path ./.gitignore -o -path './README*' -o -path './LICENSE*' \\) -prune \
+         -o ! -type d -exec sh -c 'from=$1 to=$2; shift 2; \
+         for f; do f=${{f#./}}; mkdir -p \"$(dirname \"$to/$f\")\" && {put} \"$from/$f\" \"$to/$f\" || exit 1; done' sh {from} {to} {{}} +"
+    ))
 }
 
 /// A filesystem-safe directory name for a repo source (so distinct repos get
@@ -137,63 +107,37 @@ fn resolve_into(into: &str, home: &str) -> String {
     }
 }
 
-/// Recursively place every regular file under `dir` into `$HOME`, preserving
-/// its path relative to the repo root.
-fn place_tree(
-    repo_root: &Path,
-    dir: &Path,
-    home: &Path,
-    method: &Method,
-    count: &mut usize,
-) -> Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        // At the repo root, skip VCS internals and project meta files.
-        if dir == repo_root
-            && (name == ".git"
-                || name == ".github"
-                || name == ".gitignore"
-                || name.starts_with("README")
-                || name.starts_with("LICENSE"))
-        {
-            continue;
+    #[test]
+    fn a_repos_files_land_one_by_one() {
+        let dir = std::env::temp_dir().join(format!("manifest-dot's {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (repo, home) = (dir.join("repo"), dir.join("home"));
+        for f in [".git/config", "README.md", "config/foot/foot.ini", "config/foot/README", "config/a b", ".zshrc"] {
+            std::fs::create_dir_all(repo.join(f).parent().unwrap()).unwrap();
+            std::fs::write(repo.join(f), f).unwrap();
         }
+        std::fs::create_dir_all(home.join(".config/foot")).unwrap();
+        std::fs::write(home.join(".config/foot/mine"), "kept").unwrap();
+        let run = |json: &str| {
+            let df: Dotfiles = serde_json::from_str(json).unwrap();
+            let script = place(&df, repo.to_str().unwrap(), home.to_str().unwrap()).unwrap();
+            std::process::Command::new("sh").args(["-c", &script]).stderr(std::process::Stdio::null()).status().unwrap().success()
+        };
+        assert!(run(r#"{"source":"x","subdir":"config","into":"~/.config"}"#));
+        let foot = home.join(".config/foot/foot.ini");
+        assert_eq!(std::fs::read_link(&foot).unwrap(), repo.join("config/foot/foot.ini"));
+        assert!(home.join(".config/foot/README").exists() && home.join(".config/a b").exists());
+        assert_eq!(std::fs::read_to_string(home.join(".config/foot/mine")).unwrap(), "kept");
 
-        if path.is_dir() {
-            place_tree(repo_root, &path, home, method, count)?;
-        } else {
-            let rel = path.strip_prefix(repo_root)?;
-            let target = home.join(rel);
-            if let Some(p) = target.parent() {
-                fs::create_dir_all(p)?;
-            }
-            place_file(method, &path, &target)?;
-            *count += 1;
-        }
-    }
-    Ok(())
-}
+        assert!(run(r#"{"source":"x","method":"copy"}"#));
+        assert!(home.join(".zshrc").symlink_metadata().unwrap().is_file());
+        assert!(!home.join("README.md").exists() && !home.join(".git").exists());
 
-fn place_file(method: &Method, src: &Path, dst: &Path) -> Result<()> {
-    let (src, dst) = (
-        src.to_str().context("non-UTF-8 source path")?,
-        dst.to_str().context("non-UTF-8 target path")?,
-    );
-    let (prog, args): (&str, [&str; 3]) = match method {
-        // -f overwrite, -n don't dereference an existing dir symlink at dst.
-        Method::Symlink => ("ln", ["-sfn", src, dst]),
-        Method::Copy => ("cp", ["-f", src, dst]),
-    };
-    let status = Command::new(prog)
-        .args(args)
-        .status()
-        .map_err(|e| anyhow::anyhow!("failed to run {prog}: {e}"))?;
-    if !status.success() {
-        anyhow::bail!("{prog} failed placing {dst}");
+        assert!(!run(r#"{"source":"x","subdir":"nope"}"#));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
-    Ok(())
 }

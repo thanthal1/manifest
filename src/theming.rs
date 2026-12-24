@@ -27,7 +27,7 @@
 //! theme, fonts) belong in the manifest's `packages` list — this block only
 //! selects them by name.
 
-use crate::exec::Ctx;
+use crate::exec::{quote as sh_quote, Ctx};
 use crate::files;
 use crate::manifest::Theme;
 use anyhow::Result;
@@ -289,12 +289,6 @@ Exec=/usr/local/bin/manifest-theme\n\
 NoDisplay=true\n\
 X-GNOME-Autostart-enabled=true\n\
 OnlyShowIn=GNOME;KDE;XFCE;Cinnamon;X-Cinnamon;MATE;Budgie;LXQt;Unity;Deepin;COSMIC;\n";
-
-/// Single-quote `s` for safe embedding in a POSIX shell command line.
-/// (Same helper as keybindings.rs — small enough to keep local.)
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
 
 /// "Family Size" → (family, size). "JetBrains Mono 11" → ("JetBrains Mono", 11).
 /// A missing/unparsable size falls back to 10 (Qt/KDE need an explicit one).

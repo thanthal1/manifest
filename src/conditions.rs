@@ -392,13 +392,11 @@ fn detect_cpu() -> String {
     "unknown".into()
 }
 
-/// A sensible default display scale from the connected panels' pixel width:
-/// `2` for 4K-class (≥3840), `1.5` for QHD-class (≥2560), else `1`. A coarse
-/// heuristic (it doesn't read physical size), but it's right for the common
-/// case a HiDPI laptop hits — and a manifest's `display.scale` overrides it.
-/// Exposed as the `scale` fact so `{{scale}}` and `when` can use it.
+/// A sensible default display scale: the largest any connected screen needs
+/// ([`scale_for`]). A manifest's `display.scale` overrides it. Exposed as the
+/// `scale` fact so `{{scale}}` and `when` can use it.
 fn detect_scale() -> String {
-    let mut widest = 0u32;
+    let mut scale = 1.0f64;
     if let Ok(cards) = std::fs::read_dir("/sys/class/drm") {
         for c in cards.flatten() {
             let dir = c.path();
@@ -416,12 +414,34 @@ fn detect_scale() -> String {
                     .and_then(|m| m.split_once('x'))
                     .and_then(|(w, _)| w.trim().parse::<u32>().ok())
                 {
-                    widest = widest.max(w);
+                    let edid = std::fs::read(dir.join("edid")).unwrap_or_default();
+                    scale = scale.max(scale_for(w, width_cm(&edid)));
                 }
             }
         }
     }
-    scale_for_width(widest)
+    scale.to_string()
+}
+
+/// How wide a screen says it is, in cm (byte 21 of its EDID). A projector says 0.
+fn width_cm(edid: &[u8]) -> Option<u32> {
+    edid.get(21).map(|cm| u32::from(*cm)).filter(|cm| *cm > 0)
+}
+
+/// The scale for a screen this many pixels wide: `2` for a 4K laptop, `1.5` for
+/// a QHD one or a 4K monitor, and `1` where the pixels aren't small: QHD at 27
+/// inches, an ultrawide, a TV. Without its size, go by the pixels alone.
+fn scale_for(pixels: u32, cm: Option<u32>) -> f64 {
+    let by_pixels = match pixels {
+        3840.. => 2.0,
+        2560.. => 1.5,
+        _ => 1.0,
+    };
+    match cm.map(|cm| f64::from(pixels) * 2.54 / f64::from(cm)) {
+        Some(per_inch) if per_inch < 130.0 => 1.0,
+        Some(per_inch) if per_inch < 200.0 => f64::min(by_pixels, 1.5),
+        _ => by_pixels,
+    }
 }
 
 /// The auto-detected default display scale as a number (1.0 when unknown or
@@ -429,15 +449,6 @@ fn detect_scale() -> String {
 /// explicit `display.scale`.
 pub fn default_scale() -> f64 {
     detect_scale().parse().unwrap_or(1.0)
-}
-
-fn scale_for_width(width: u32) -> String {
-    match width {
-        w if w >= 3840 => "2",
-        w if w >= 2560 => "1.5",
-        _ => "1",
-    }
-    .to_string()
 }
 
 /// Virtualization technology, or `none` on bare metal (`systemd-detect-virt`).
@@ -547,10 +558,20 @@ mod tests {
 
     #[test]
     fn scale_heuristic_matches_panel_class() {
-        assert_eq!(scale_for_width(3840), "2"); // 4K
-        assert_eq!(scale_for_width(2560), "1.5"); // QHD
-        assert_eq!(scale_for_width(1920), "1"); // FHD
-        assert_eq!(scale_for_width(0), "1"); // nothing detected
+        for (what, pixels, cm, scale) in [
+            ("a 4K laptop", 3840, Some(34), 2.0),
+            ("a QHD laptop", 2560, Some(31), 1.5),
+            ("a full HD laptop", 1920, Some(31), 1.0),
+            ("a 27-inch 4K monitor", 3840, Some(60), 1.5),
+            ("a 27-inch QHD monitor", 2560, Some(60), 1.0),
+            ("an ultrawide", 5120, Some(119), 1.0),
+            ("a 4K TV", 3840, Some(121), 1.0),
+            ("4K, size unknown", 3840, None, 2.0),
+            ("nothing", 0, None, 1.0),
+        ] {
+            assert_eq!(scale_for(pixels, cm), scale, "{what}");
+        }
+        assert_eq!(1.0f64.to_string(), "1");
     }
 
     #[test]

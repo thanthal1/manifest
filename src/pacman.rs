@@ -3,7 +3,7 @@
 //! Everything here is idempotent: each step checks whether it's already done
 //! before acting, so `manifest install` is safe to re-run on the same VM.
 
-use crate::exec::Ctx;
+use crate::exec::{quote as shell_quote, Ctx};
 use crate::kernel::Kernel;
 use crate::manifest::Manifest;
 use crate::placement;
@@ -506,10 +506,6 @@ fn installed_packages(ctx: &Ctx) -> HashSet<String> {
 /// still goes to paru to resolve.
 fn drop_installed(pkgs: Vec<String>, installed: &HashSet<String>) -> (Vec<String>, Vec<String>) {
     pkgs.into_iter().partition(|p| !installed.contains(p))
-}
-
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 #[cfg(test)]

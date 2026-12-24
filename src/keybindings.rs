@@ -36,7 +36,7 @@
 //! environments; only the modifier syntax differs, which is what the
 //! per-environment formatters below handle.
 
-use crate::exec::Ctx;
+use crate::exec::{quote as sh_quote, Ctx};
 use crate::files;
 use crate::manifest::Keybinding;
 use anyhow::Result;
@@ -320,11 +320,6 @@ fn action_command(action: &str, desktop: &str) -> Option<String> {
         }),
         _ => None,
     }
-}
-
-/// Single-quote `s` for safe embedding in a POSIX shell command line.
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 // ---------------------------------------------------------------------------

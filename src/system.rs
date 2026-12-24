@@ -220,21 +220,50 @@ fn rebuild_initramfs_for_keymap(ctx: &Ctx) -> Result<()> {
     )
 }
 
-/// Write /etc/hostname and the canonical /etc/hosts loopback block.
+/// Write /etc/hostname and the names for this computer in /etc/hosts, whose
+/// other lines are kept.
 fn set_hostname(hostname: &str, ctx: &Ctx) -> Result<()> {
     println!("  · hostname: {hostname}");
     ctx.write_root("/etc/hostname", &format!("{hostname}\n"))?;
-    let hosts = format!(
-        "127.0.0.1\tlocalhost\n\
-         ::1\t\tlocalhost\n\
-         127.0.1.1\t{hostname}.localdomain {hostname}\n"
-    );
-    ctx.write_root("/etc/hosts", &hosts)
+    let hosts = std::fs::read_to_string("/etc/hosts").unwrap_or_default();
+    ctx.write_root("/etc/hosts", &hosts_naming(hostname, &hosts))
+}
+
+fn hosts_naming(hostname: &str, hosts: &str) -> String {
+    let ours = |line: &&str| {
+        let mut words = line.split('#').next().unwrap_or_default().split_whitespace();
+        match words.next() {
+            Some("127.0.1.1") => true,
+            Some("127.0.0.1" | "::1") => words.all(|w| w.starts_with("localhost") || w.starts_with("ip6-")),
+            _ => false,
+        }
+    };
+    let rest: Vec<&str> = hosts.lines().filter(|l| !ours(l)).collect();
+    let rest = rest.join("\n");
+    let names = format!("127.0.0.1\tlocalhost\n::1\t\tlocalhost\n127.0.1.1\t{hostname}.localdomain {hostname}\n");
+    if rest.trim().is_empty() {
+        names
+    } else {
+        format!("{names}\n{}\n", rest.trim())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn naming_the_computer_keeps_the_other_hosts() {
+        let old = "# Static table\n127.0.0.1 localhost\n::1 localhost ip6-localhost\n127.0.1.1 old.localdomain old\n\n\
+                   192.168.1.5 nas\n127.0.0.1 ads.example\n";
+        let new = hosts_naming("box", old);
+        assert_eq!(
+            new,
+            "127.0.0.1\tlocalhost\n::1\t\tlocalhost\n127.0.1.1\tbox.localdomain box\n\n# Static table\n\n192.168.1.5 nas\n127.0.0.1 ads.example\n"
+        );
+        assert_eq!(hosts_naming("box", &new), new);
+        assert_eq!(hosts_naming("box", "").lines().count(), 3);
+    }
 
     #[test]
     fn a_layout_finds_its_console_keymap() {

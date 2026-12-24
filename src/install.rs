@@ -277,7 +277,7 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
     if full {
         if let Some(boot_cfg) = &manifest.boot {
             step("Configuring bootloader");
-            boot::apply(boot_cfg, kernel, ctx)?;
+            boot::apply(boot_cfg, kernel, manifest.branding.as_ref().map(|b| b.name.as_str()), ctx)?;
         }
     }
 
@@ -341,7 +341,7 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
 
     if full && !manifest.dotfiles.is_empty() {
         step("Installing dotfiles");
-        dotfiles::install(&manifest.dotfiles, ctx)?;
+        dotfiles::install(&manifest.dotfiles, primary_user, ctx)?;
     }
 
     // After dotfiles, so an explicit `files` entry can override a dotfile.
@@ -368,7 +368,7 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
     }
 
     if full {
-        enable_services(manifest, ctx)?;
+        enable_services(manifest, primary_user, ctx)?;
         run_hooks("post_install", &manifest.post_install, ctx)?;
         if let Some(d) = &desktop {
             desktop::check_greeter(d, ctx)?;
@@ -397,10 +397,13 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
 
 /// Step 8 — enable systemd units, system and user scope.
 ///
-/// Best-effort: a service whose package wasn't installed (or a user unit that
-/// can't be enabled without a session, common at install time) only warns — it
-/// must not abort an otherwise-complete install at the very last step.
-fn enable_services(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
+/// A user's services are switched on for whoever runs this if they're the main
+/// user, and otherwise for everyone (`--global`): a disk install runs as an
+/// account that's deleted afterwards, and the main user has no session yet.
+///
+/// Best-effort: a service whose package wasn't installed only warns — it must
+/// not abort an otherwise-complete install at the very last step.
+fn enable_services(manifest: &Manifest, primary_user: Option<&str>, ctx: &Ctx) -> Result<()> {
     let svc = &manifest.services;
     let mut system: Vec<&str> = svc.system.iter().map(String::as_str).collect();
     if printing::wanted(manifest) {
@@ -417,8 +420,12 @@ fn enable_services(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
         }
     }
     for unit in &svc.user {
-        if ctx.run("systemctl", &["--user", "enable", unit]).is_err() {
-            println!("  · warning: couldn't enable user unit {unit} (no session at install time?). Skipping.");
+        let done = match primary_user.filter(|u| !crate::exec::is_me(u)) {
+            Some(_) => ctx.sudo("systemctl", &["--global", "enable", unit]),
+            None => ctx.run("systemctl", &["--user", "enable", unit]),
+        };
+        if done.is_err() {
+            println!("  · warning: couldn't enable user unit {unit} — is its package in `packages`? Skipping.");
         }
     }
     Ok(())

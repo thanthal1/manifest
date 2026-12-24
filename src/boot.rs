@@ -37,12 +37,14 @@ impl Firmware {
     }
 }
 
-pub fn apply(boot: &Boot, kernel: &Kernel, ctx: &Ctx) -> Result<()> {
+/// `name` is what the menu calls the system (`branding.name`).
+pub fn apply(boot: &Boot, kernel: &Kernel, name: Option<&str>, ctx: &Ctx) -> Result<()> {
+    let name = name.unwrap_or("Manifest OS");
     let fw = detect_firmware(ctx);
     println!("  · firmware: {}", fw.label());
     match boot.loader.as_str() {
-        "systemd-boot" => systemd_boot(boot, kernel, fw, ctx),
-        "grub" => grub(boot, fw, ctx),
+        "systemd-boot" => systemd_boot(boot, kernel, name, fw, ctx),
+        "grub" => grub(boot, name, fw, ctx),
         other => bail!("unknown bootloader `{other}` (systemd-boot|grub)"),
     }
 }
@@ -64,13 +66,13 @@ fn detect_firmware(ctx: &Ctx) -> Firmware {
 // systemd-boot
 // ---------------------------------------------------------------------------
 
-fn systemd_boot(boot: &Boot, kernel: &Kernel, fw: Firmware, ctx: &Ctx) -> Result<()> {
+fn systemd_boot(boot: &Boot, kernel: &Kernel, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
     // systemd-boot is UEFI-only. Rather than abort an otherwise-finished install
     // (leaving an unbootable disk), fall back to GRUB on BIOS — it boots the same
     // kernel and works on both firmwares.
     if let Firmware::Bios = fw {
         println!("  · note: systemd-boot needs UEFI but this is BIOS — installing GRUB instead");
-        return grub(boot, fw, ctx);
+        return grub(boot, name, fw, ctx);
     }
     println!("  · bootloader: systemd-boot");
     if boot.other_systems == Some(true) {
@@ -103,7 +105,7 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, fw: Firmware, ctx: &Ctx) -> Result
     }
 
     let mut entry = format!(
-        "title   Manifest OS ({})\nlinux   /vmlinuz-{}\n",
+        "title   {name} ({})\nlinux   /vmlinuz-{}\n",
         kernel.display, kernel.package
     );
     // Microcode initrd must precede the main initramfs.
@@ -159,7 +161,7 @@ fn root_param(ctx: &Ctx) -> Result<String> {
 // GRUB
 // ---------------------------------------------------------------------------
 
-fn grub(boot: &Boot, fw: Firmware, ctx: &Ctx) -> Result<()> {
+fn grub(boot: &Boot, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
     println!("  · bootloader: grub");
     let mut pkgs = vec!["grub"];
     if let Firmware::Uefi = fw {
@@ -171,14 +173,7 @@ fn grub(boot: &Boot, fw: Firmware, ctx: &Ctx) -> Result<()> {
     crate::pacman::ensure(&pkgs, ctx)?;
 
     // Brand the boot menu — the grub package ships GRUB_DISTRIBUTOR="Arch".
-    ctx.sudo(
-        "sed",
-        &[
-            "-i",
-            "s|^GRUB_DISTRIBUTOR=.*|GRUB_DISTRIBUTOR=\"Manifest OS\"|",
-            "/etc/default/grub",
-        ],
-    )?;
+    ctx.sudo("sed", &["-i", &set_quoted("GRUB_DISTRIBUTOR", name), "/etc/default/grub"])?;
 
     if let Some(t) = menu_wait(boot) {
         if Some(t) != boot.timeout {
@@ -191,15 +186,7 @@ fn grub(boot: &Boot, fw: Firmware, ctx: &Ctx) -> Result<()> {
         ctx.shell(&grub_setting("GRUB_DISABLE_OS_PROBER", if list { "false" } else { "true" }), true)?;
     }
     if !boot.cmdline.is_empty() {
-        let line = boot.cmdline.join(" ");
-        ctx.sudo(
-            "sed",
-            &[
-                "-i",
-                &format!("s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"{line}\"|"),
-                "/etc/default/grub",
-            ],
-        )?;
+        ctx.sudo("sed", &["-i", &set_quoted("GRUB_CMDLINE_LINUX_DEFAULT", &boot.cmdline.join(" ")), "/etc/default/grub"])?;
     }
 
     match fw {
@@ -227,6 +214,15 @@ fn grub(boot: &Boot, fw: Firmware, ctx: &Ctx) -> Result<()> {
     }
     ctx.sudo("grub-mkconfig", &["-o", "/boot/grub/grub.cfg"])?;
     Ok(())
+}
+
+/// sed's script for a line of /etc/default/grub with text in it. A kernel
+/// parameter can have a quote in it (`dyndbg="file x +p"`), or something that
+/// means more to sed.
+fn set_quoted(key: &str, text: &str) -> String {
+    let quoted = text.replace('\\', "\\\\").replace('"', "\\\"");
+    let escaped = quoted.replace('\\', "\\\\").replace('&', "\\&").replace('|', "\\|");
+    format!("s|^{key}=.*|{key}=\"{escaped}\"|")
 }
 
 /// How long the menu waits. One that never shows can't start another system.
@@ -347,6 +343,18 @@ mod tests {
         assert_eq!(run("A=1\n#GRUB_X=true\n"), "A=1\nGRUB_X=false\n");
         assert_eq!(run("GRUB_X=true\nGRUB_XY=1\n"), "GRUB_X=false\nGRUB_XY=1\n");
         assert_eq!(run("A=1\n"), "A=1\nGRUB_X=false\n");
+        std::fs::remove_file(&conf).unwrap();
+    }
+
+    #[test]
+    fn a_kernel_parameter_comes_through_whole() {
+        let conf = std::env::temp_dir().join(format!("manifest-cmdline-{}", std::process::id()));
+        let line = r#"quiet dyndbg="file a|b +p" x=a&b c:\d"#;
+        std::fs::write(&conf, "X=\"old\"\n").unwrap();
+        assert!(std::process::Command::new("sed").args(["-i", &set_quoted("X", line)]).arg(&conf).status().unwrap().success());
+        // Read the way grub-mkconfig does.
+        let out = std::process::Command::new("sh").args(["-c", ". \"$1\"; printf %s \"$X\"", "sh"]).arg(&conf).output().unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), line);
         std::fs::remove_file(&conf).unwrap();
     }
 

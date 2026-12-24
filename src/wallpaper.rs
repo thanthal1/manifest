@@ -19,7 +19,7 @@
 //! This is where the OS's cross-system promise lives: one manifest field,
 //! `wallpaper`, that works whatever desktop the same manifest sets up.
 
-use crate::exec::Ctx;
+use crate::exec::{quote, Ctx};
 use crate::manifest::Wallpaper;
 use anyhow::Result;
 
@@ -44,9 +44,9 @@ pub fn apply(w: &Wallpaper, desktop: Option<&str>, ctx: &Ctx) -> Result<()> {
     //    point `current` at it so configs/scripts have one fixed path.
     println!("  · source: {src}  (mode: {mode})");
     let fetch = if src.starts_with("http://") || src.starts_with("https://") {
-        format!("curl -fsSL --retry 2 -o '{dest}' '{src}'")
+        format!("curl -fsSL --retry 2 -o '{dest}' {}", quote(src))
     } else {
-        format!("cp -f '{src}' '{dest}'")
+        format!("cp -f {} '{dest}'", quote(src))
     };
     ctx.shell(
         &format!(

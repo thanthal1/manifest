@@ -5,7 +5,7 @@
 //! the parent directories and writes it, as the user for `~/...` paths or as
 //! root for absolute system paths.
 
-use crate::exec::Ctx;
+use crate::exec::{quote, Ctx};
 use crate::manifest::FileSpec;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
@@ -52,6 +52,16 @@ pub fn apply(files: &[FileSpec], ctx: &Ctx) -> Result<()> {
             None
         };
 
+        // One that isn't for everyone's eyes never is, not even while it's
+        // being written.
+        if let Some(mode) = f.mode.as_deref().filter(|m| m.bytes().all(|b| b.is_ascii_digit())) {
+            let p = quote(&path);
+            let first = format!("[ -e {p} ] || install -D -m {mode} /dev/null {p}");
+            if !ctx.dry_run {
+                ctx.shell(&first, root)?;
+            }
+        }
+
         // Write the content: fetched from `source` if set, else inline.
         match &f.source {
             Some(src) => fetch_file(&path, src, root, ctx)?,
@@ -79,12 +89,13 @@ pub fn apply(files: &[FileSpec], ctx: &Ctx) -> Result<()> {
 /// Fetch a file's content from `source` — an `http(s)://` URL (curl) or a local
 /// path (copy) — to `path`, creating parent dirs. `root` runs it via sudo.
 fn fetch_file(path: &str, source: &str, root: bool, ctx: &Ctx) -> Result<()> {
+    let (to, from) = (quote(path), quote(source));
     let get = if source.starts_with("http://") || source.starts_with("https://") {
-        format!("curl -fsSL --retry 2 -o '{path}' '{source}'")
+        format!("curl -fsSL --retry 2 -o {to} {from}")
     } else {
-        format!("cp -f '{source}' '{path}'")
+        format!("cp -f {from} {to}")
     };
-    ctx.shell(&format!("mkdir -p \"$(dirname '{path}')\" && {get}"), root)
+    ctx.shell(&format!("mkdir -p \"$(dirname {to})\" && {get}"), root)
 }
 
 /// The highest ancestor directory that does not yet exist — i.e. the topmost

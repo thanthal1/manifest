@@ -46,6 +46,16 @@ fn as_root(program: &str) -> Command {
     c
 }
 
+/// `s` as one word of a shell command, whatever is in it.
+pub fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Whether `user` is who's running this.
+pub fn is_me(user: &str) -> bool {
+    std::env::var("USER").is_ok_and(|me| me == user)
+}
+
 /// Shared execution context threaded through the install pipeline.
 pub struct Ctx {
     /// When true, commands are printed but never run.
@@ -130,6 +140,16 @@ impl Ctx {
             Ok(s) if s.success() => Ok(()),
             Ok(s) => bail!("command exited with status {s}: {line}"),
             Err(e) => bail!("failed to run via sh: {e}"),
+        }
+    }
+
+    /// Run a shell command line as `user`, in their home, or as whoever is
+    /// running this if that's them or `None`. A disk install runs as an account
+    /// that's deleted afterwards, and System Snapshots as root.
+    pub fn shell_as(&self, user: Option<&str>, line: &str) -> Result<()> {
+        match user.filter(|u| !is_me(u)) {
+            Some(user) => self.exec("sudo", &["-H", "-u", user, "--", "sh", "-c", line], false),
+            None => self.shell(line, false),
         }
     }
 

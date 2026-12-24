@@ -383,6 +383,9 @@ pub fn check_survey(questions: &[Question]) -> Result<()> {
         if is_standard(&q.id) {
             bail!("`{}`: ids starting with `system.` are the questions every install asks; set `system` in the manifest instead", q.id);
         }
+        if let Some(o) = q.options.iter().find(|o| q.qtype == "multiselect" && o.contains(char::is_whitespace)) {
+            bail!("`{}`: an option of a multiselect can't have a space in it (`{o}`), since the picked ones are joined with spaces", q.id);
+        }
         let section = q.section.as_deref();
         if section != current {
             if let Some(title) = section {
@@ -522,13 +525,28 @@ pub fn check_answers(
 }
 
 /// Replace every `{{id}}` in the raw manifest with its (JSON-escaped) answer.
+///
+/// In one pass, so what someone typed is never itself taken for a token.
 pub fn substitute(raw: &str, answers: &Answers) -> String {
-    let mut out = raw.to_string();
-    for (id, val) in &answers.values {
-        let token = format!("{{{{{id}}}}}");
-        out = out.replace(&token, &json_escape_inner(val));
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(at) = rest.find("{{") {
+        let (before, token) = rest.split_at(at);
+        out.push_str(before);
+        let known = token[2..].split_once("}}").and_then(|(id, after)| Some((answers.values.get(id)?, after)));
+        match known {
+            Some((val, after)) => {
+                out.push_str(&json_escape_inner(val));
+                rest = after;
+            }
+            // Not one of ours. The next brace may still start one (`{{{user}}`).
+            None => {
+                out.push('{');
+                rest = &token[1..];
+            }
+        }
     }
-    out
+    out + rest
 }
 
 /// Packages contributed by conditions that hold given the answers.
