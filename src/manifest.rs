@@ -1068,6 +1068,10 @@ pub struct System {
     /// setup with a desktop, and nothing without a card), or "open", "580xx"
     /// or "nouveau". See [`crate::graphics`].
     pub nvidia: Option<String>,
+    /// What the computer's own clock keeps: "utc", as Linux has it, or
+    /// "local", as Windows does. Two systems that disagree each show the wrong
+    /// time after the other ran. Unset leaves it as it is.
+    pub hardware_clock: Option<String>,
 }
 
 impl System {
@@ -1079,6 +1083,7 @@ impl System {
             && self.keymap.is_none()
             && self.keyboard.is_none()
             && self.zram.is_none()
+            && self.hardware_clock.is_none()
     }
 }
 
@@ -1165,6 +1170,10 @@ pub struct Boot {
     pub cmdline: Vec<String>,
     /// Boot menu timeout in seconds.
     pub timeout: Option<u32>,
+    /// List the other systems on this computer (Windows, another Linux) in the
+    /// boot menu. GRUB only: systemd-boot lists what shares its EFI partition,
+    /// and has no way to start anything else.
+    pub other_systems: Option<bool>,
     /// EFI system partition mount point. Standard Arch layout mounts it at /boot.
     #[serde(default = "default_esp")]
     pub esp: String,

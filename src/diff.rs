@@ -64,6 +64,10 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
 
     value_change(&mut out, "NVIDIA driver", old.system.nvidia.as_deref(), new.system.nvidia.as_deref());
 
+    value_change(&mut out, "Hardware clock", old.system.hardware_clock.as_deref(), new.system.hardware_clock.as_deref());
+    let listed = |m: &Manifest| m.boot.as_ref().and_then(|b| b.other_systems).map(|on| if on { "listed" } else { "not listed" });
+    value_change(&mut out, "Other systems in the boot menu", listed(old), listed(new));
+
     if old.bedrock != new.bedrock {
         out.push(changed("Bedrock Linux", "settings changed"));
     }
@@ -135,6 +139,8 @@ pub fn requires_full_apply(new: &Manifest, current: Option<&Manifest>) -> bool {
         |m: &Manifest| m.flatpak.as_ref().map(|f| set(&f.apps)).unwrap_or_default();
     let users = |m: &Manifest| m.users.iter().map(|u| u.name.clone()).collect::<std::collections::BTreeSet<_>>();
 
+    let other_systems = |m: &Manifest| m.boot.as_ref().and_then(|b| b.other_systems);
+
     set(&old.packages) != set(&new.packages)
         || old.repos.custom != new.repos.custom
         || old.desktop != new.desktop
@@ -143,6 +149,7 @@ pub fn requires_full_apply(new: &Manifest, current: Option<&Manifest>) -> bool {
         || old.system.zram != new.system.zram
         || old.system.nvidia != new.system.nvidia
         || old.boot.is_some() != new.boot.is_some()
+        || other_systems(old) != other_systems(new)
         || set(&old.services.system) != set(&new.services.system)
         || set(&old.services.user) != set(&new.services.user)
         || flatpak_apps(old) != flatpak_apps(new)

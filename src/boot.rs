@@ -73,6 +73,9 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, fw: Firmware, ctx: &Ctx) -> Result
         return grub(boot, fw, ctx);
     }
     println!("  · bootloader: systemd-boot");
+    if boot.other_systems == Some(true) {
+        println!("  · note: systemd-boot lists only systems on its own EFI partition. Start any other from the computer's own boot menu");
+    }
     // Asked for outright: in a chroot, which is how an installer runs this,
     // bootctl otherwise leaves the firmware without a boot entry.
     ctx.sudo("bootctl", &["--variables=yes", "--graceful", "install"])?;
@@ -162,6 +165,9 @@ fn grub(boot: &Boot, fw: Firmware, ctx: &Ctx) -> Result<()> {
     if let Firmware::Uefi = fw {
         pkgs.push("efibootmgr");
     }
+    if boot.other_systems == Some(true) {
+        pkgs.push("os-prober");
+    }
     crate::pacman::ensure(&pkgs, ctx)?;
 
     // Brand the boot menu — the grub package ships GRUB_DISTRIBUTOR="Arch".
@@ -174,15 +180,15 @@ fn grub(boot: &Boot, fw: Firmware, ctx: &Ctx) -> Result<()> {
         ],
     )?;
 
-    if let Some(t) = boot.timeout {
-        ctx.sudo(
-            "sed",
-            &[
-                "-i",
-                &format!("s|^GRUB_TIMEOUT=.*|GRUB_TIMEOUT={t}|"),
-                "/etc/default/grub",
-            ],
-        )?;
+    if let Some(t) = menu_wait(boot) {
+        if Some(t) != boot.timeout {
+            println!("  · the boot menu waits {t} seconds, so there's time to pick another system");
+        }
+        ctx.shell(&grub_setting("GRUB_TIMEOUT", &t.to_string()), true)?;
+    }
+    if let Some(list) = boot.other_systems {
+        // grub-mkconfig leaves other systems out unless told otherwise.
+        ctx.shell(&grub_setting("GRUB_DISABLE_OS_PROBER", if list { "false" } else { "true" }), true)?;
     }
     if !boot.cmdline.is_empty() {
         let line = boot.cmdline.join(" ");
@@ -221,6 +227,23 @@ fn grub(boot: &Boot, fw: Firmware, ctx: &Ctx) -> Result<()> {
     }
     ctx.sudo("grub-mkconfig", &["-o", "/boot/grub/grub.cfg"])?;
     Ok(())
+}
+
+/// How long the menu waits. One that never shows can't start another system.
+fn menu_wait(boot: &Boot) -> Option<u32> {
+    match boot.timeout {
+        Some(t) if t < 5 && boot.other_systems == Some(true) => Some(5),
+        t => t,
+    }
+}
+
+/// Set `key` in /etc/default/grub, where it may be missing or commented out.
+fn grub_setting(key: &str, value: &str) -> String {
+    let conf = "/etc/default/grub";
+    format!(
+        "if grep -q '^#*{key}=' {conf}; then sed -i 's|^#*{key}=.*|{key}={value}|' {conf}; \
+         else echo '{key}={value}' >> {conf}; fi"
+    )
 }
 
 /// Copy GRUB to `EFI/BOOT/BOOTX64.EFI` as well, the path firmware tries when it
@@ -299,6 +322,32 @@ mod tests {
         assert_eq!(disk_below("sda2 part\nsda  disk\n"), Some("sda"));
         assert_eq!(disk_below("vg-root lvm\ncryptroot crypt\nnvme0n1p2 part\nnvme0n1 disk\n"), Some("nvme0n1"));
         assert_eq!(disk_below(""), None);
+    }
+
+    #[test]
+    fn a_menu_with_other_systems_can_be_seen() {
+        let wait = |json: &str| menu_wait(&serde_json::from_str(json).unwrap());
+        assert_eq!(wait(r#"{"loader":"grub","timeout":0}"#), Some(0));
+        assert_eq!(wait(r#"{"loader":"grub","timeout":0,"other_systems":true}"#), Some(5));
+        assert_eq!(wait(r#"{"loader":"grub","timeout":9,"other_systems":true}"#), Some(9));
+        assert_eq!(wait(r#"{"loader":"grub","other_systems":true}"#), None);
+    }
+
+    #[test]
+    fn a_grub_setting_is_set_once_wherever_it_was() {
+        let conf = std::env::temp_dir().join(format!("manifest-grub-{}", std::process::id()));
+        let run = |before: &str| {
+            std::fs::write(&conf, before).unwrap();
+            let script = grub_setting("GRUB_X", "false").replace("/etc/default/grub", conf.to_str().unwrap());
+            for _ in 0..2 {
+                assert!(std::process::Command::new("sh").args(["-c", &script]).status().unwrap().success());
+            }
+            std::fs::read_to_string(&conf).unwrap()
+        };
+        assert_eq!(run("A=1\n#GRUB_X=true\n"), "A=1\nGRUB_X=false\n");
+        assert_eq!(run("GRUB_X=true\nGRUB_XY=1\n"), "GRUB_X=false\nGRUB_XY=1\n");
+        assert_eq!(run("A=1\n"), "A=1\nGRUB_X=false\n");
+        std::fs::remove_file(&conf).unwrap();
     }
 
     #[test]

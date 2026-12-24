@@ -144,7 +144,8 @@ are resolved automatically.
 "boot": {
   "loader": "systemd-boot",      // or "grub"
   "cmdline": ["quiet", "splash"],
-  "timeout": 4
+  "timeout": 4,
+  "other_systems": true          // GRUB: list Windows and other Linuxes too
 }
 ```
 
@@ -155,6 +156,14 @@ are resolved automatically.
   loader (`EFI/BOOT/BOOTX64.EFI`), so the disk boots in another computer or
   after the firmware loses its settings. Another system's fallback on a shared
   EFI partition is left alone.
+- **`other_systems`** (grub): finds the other systems on this computer with
+  `os-prober` and lists them in the menu, which then waits at least 5 seconds.
+  `false` stops listing them. systemd-boot lists only what shares its own EFI
+  partition, so there it's noted and does nothing. With Windows, see
+  `hardware_clock` under [System basics](#system-basics). On UEFI, GRUB 2.16
+  also lists the firmware's own entries as “(EFI BootNext)”: starting Windows
+  that way leaves GRUB out of what BitLocker measures, so it's the one to use
+  if BitLocker asks for its recovery key.
 
 Opt-in by presence — omit `boot` and the installer leaves the bootloader alone.
 This step is designed for the ISO's chroot context and must be tested in a VM.
@@ -724,6 +733,7 @@ with file operations (so they also work inside `arch-chroot`):
 | `keymap` | the console's own keymap, written to `/etc/vconsole.conf`. Only needed when it differs from what `keyboard` picks. On a system whose initramfs asks for a disk passphrase, a new keymap rebuilds it, so it asks with that layout. |
 | `kernel` | see below |
 | `zram` | `true` swaps into compressed memory, up to 8 GB of it, before any swap on disk (installs `zram-generator`; from the next boot). `false` turns it off again. |
+| `hardware_clock` | what the computer's own clock keeps: `"utc"`, as Linux has it, or `"local"`, as Windows does (`/etc/adjtime`). Beside Windows, use `"local"`, or each system shows the wrong time after the other ran. |
 | `nvidia` | `"auto"` sets up the driver this machine's NVIDIA card takes. See [NVIDIA cards](#nvidia-cards) |
 
 Every field is optional and idempotent.

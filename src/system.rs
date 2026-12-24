@@ -16,8 +16,14 @@ use crate::manifest::System;
 use anyhow::{bail, Result};
 
 pub fn apply(system: &System, ctx: &Ctx) -> Result<()> {
+    // Before the time zone, which sets the hardware clock too.
+    if let Some(keeps) = &system.hardware_clock {
+        set_hardware_clock(keeps, ctx)?;
+    }
     if let Some(tz) = &system.timezone {
         set_timezone(tz, ctx)?;
+    } else if system.hardware_clock.is_some() {
+        sync_hardware_clock(ctx);
     }
     if let Some(locale) = &system.locale {
         set_locale(locale, ctx)?;
@@ -67,6 +73,9 @@ pub fn check(system: &System) -> Result<()> {
     if let Some(layout) = &system.keyboard {
         check_keyboard(layout)?;
     }
+    if let Some(keeps) = &system.hardware_clock {
+        check_hardware_clock(keeps)?;
+    }
     if let Some(tz) = &system.timezone {
         let zones = std::path::Path::new("/usr/share/zoneinfo");
         if zones.is_dir() && !zones.join(tz).is_file() {
@@ -96,10 +105,30 @@ fn set_timezone(tz: &str, ctx: &Ctx) -> Result<()> {
     if !crate::brl::running() {
         ctx.sudo("ln", &["-sf", &target, "/etc/localtime"])?;
     }
-    // RTC sync — best-effort. Fails where there is no hardware clock (some
-    // containers/chroots); that must not abort the install.
+    sync_hardware_clock(ctx);
+    Ok(())
+}
+
+/// Best-effort. It fails where there is no hardware clock (some containers and
+/// chroots), which must not abort the install.
+fn sync_hardware_clock(ctx: &Ctx) {
     if let Err(e) = ctx.sudo("hwclock", &["--systohc"]) {
         println!("  ! hwclock skipped (no hardware clock?): {e}");
+    }
+}
+
+/// Say in `/etc/adjtime`, which hwclock and systemd both read, what the
+/// hardware clock keeps. The file's other lines are hwclock's own: how far the
+/// clock drifts, which starts over with a clock that was just reset.
+fn set_hardware_clock(keeps: &str, ctx: &Ctx) -> Result<()> {
+    check_hardware_clock(keeps)?;
+    println!("  · hardware clock: {}", if keeps == "local" { "local time, as Windows keeps it" } else { "UTC" });
+    ctx.write_root("/etc/adjtime", &format!("0.0 0 0.0\n0\n{}\n", keeps.to_uppercase()))
+}
+
+fn check_hardware_clock(keeps: &str) -> Result<()> {
+    if !matches!(keeps, "utc" | "local") {
+        bail!("`system.hardware_clock` is `{keeps}`: it's \"utc\" or \"local\"");
     }
     Ok(())
 }
