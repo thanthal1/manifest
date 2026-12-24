@@ -161,6 +161,15 @@ pub fn needs_multilib(manifest: &Manifest, kernel: &Kernel) -> bool {
     manifest.system.nvidia.as_deref() == Some(Driver::Branch580.key()) && cachyos(manifest, kernel)
 }
 
+fn multilib(manifest: &Manifest, kernel: &Kernel) -> bool {
+    manifest.repos.multilib || needs_multilib(manifest, kernel)
+}
+
+/// nouveau's Vulkan driver.
+fn nouveau(multilib: bool) -> &'static [&'static str] {
+    if multilib { &["vulkan-nouveau", "lib32-vulkan-nouveau"] } else { &["vulkan-nouveau"] }
+}
+
 /// The packages for the driver a manifest has settled on.
 pub fn packages(manifest: &Manifest, kernel: &Kernel) -> Vec<String> {
     let others = crate::conditions::gpu_vendors().iter().any(|v| matches!(*v, "intel" | "amd"));
@@ -170,15 +179,10 @@ pub fn packages(manifest: &Manifest, kernel: &Kernel) -> Vec<String> {
 /// `hybrid`: another GPU draws the desktop, and this one is asked for by app.
 fn packages_for(manifest: &Manifest, kernel: &Kernel, hybrid: bool) -> Vec<String> {
     let Some(driver) = manifest.system.nvidia.as_deref().and_then(Driver::named) else { return Vec::new() };
-    let multilib = manifest.repos.multilib || needs_multilib(manifest, kernel);
+    let multilib = multilib(manifest, kernel);
     let mut out: Vec<&str> = Vec::new();
     match driver {
-        Driver::Nouveau => {
-            out.push("vulkan-nouveau");
-            if multilib {
-                out.push("lib32-vulkan-nouveau");
-            }
-        }
+        Driver::Nouveau => out.extend(nouveau(multilib)),
         Driver::Open | Driver::Branch580 => {
             let module = module(driver, manifest, kernel);
             // The kernel with it, so a module for it is there to build against.
@@ -231,7 +235,7 @@ pub fn apply(manifest: &Manifest, kernel: &Kernel, ctx: &Ctx) -> Result<()> {
     remove(&nvidias, ctx)?;
     ctx.sudo("rm", &["-f", MODPROBE_CONF, LOAD_CONF])?;
     // Without it, Vulkan runs on the CPU: slow, not broken.
-    if let Err(e) = pacman::ensure(&["vulkan-nouveau"], ctx) {
+    if let Err(e) = pacman::ensure(nouveau(multilib(manifest, kernel)), ctx) {
         println!("  · warning: couldn't install nouveau's Vulkan driver ({e:#}). Skipping.");
     }
     Ok(())
@@ -451,6 +455,8 @@ mod tests {
         assert!(pk(open, "linux", true).contains(&"nvidia-prime".into()));
         assert!(pk(r#""system":{"nvidia":"open"},"repos":{"multilib":true}"#, "linux", false).contains(&"lib32-nvidia-utils".into()));
         assert_eq!(pk(r#""system":{"nvidia":"nouveau"}"#, "linux", true), names(&["vulkan-nouveau"]));
+        let both = pk(r#""system":{"nvidia":"nouveau"},"repos":{"multilib":true}"#, "linux", false);
+        assert_eq!(both, names(&["vulkan-nouveau", "lib32-vulkan-nouveau"]));
         assert!(pk(r#""desktop":"sway""#, "linux", true).is_empty());
     }
 
