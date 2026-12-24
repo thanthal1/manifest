@@ -145,7 +145,8 @@ are resolved automatically.
   "loader": "systemd-boot",      // or "grub"
   "cmdline": ["quiet", "splash"],
   "timeout": 4,
-  "other_systems": true          // GRUB: list Windows and other Linuxes too
+  "other_systems": true,         // GRUB: list Windows and other Linuxes too
+  "secure_boot": true            // start with Secure Boot on
 }
 ```
 
@@ -164,6 +165,36 @@ are resolved automatically.
   also lists the firmware's own entries as “(EFI BootNext)”: starting Windows
   that way leaves GRUB out of what BitLocker measures, so it's the one to use
   if BitLocker asks for its recovery key.
+
+- **`secure_boot`** (UEFI, either loader): the system starts with Secure Boot on,
+  beside Windows or alone. See [Secure Boot](#secure-boot).
+
+### Secure Boot
+
+`"secure_boot": true` works with Secure Boot on or off, so it can be set first
+and Secure Boot switched on later. It changes none of the firmware's own keys.
+
+At the next start a blue screen asks, once, whether to trust this system's key.
+Choose “Enroll MOK”, “Continue”, “Yes”, and type the code the install or sync
+showed. `manifest secure-boot` shows it again and says how things stand;
+`manifest secure-boot enroll` asks again. If the computer ever says
+“Verification failed”, choose “Enroll key from disk”, then `EFI`, `ManifestOS`,
+`secure-boot.cer`.
+
+How it works: the firmware starts **shim**, a small loader signed by Microsoft,
+which starts what's signed with the key you approved. The key is made on your
+computer by [sbctl](https://github.com/Foxboron/sbctl), which signs the boot
+loader and the kernels. Shim is Debian's build, pinned by checksum: Arch has no
+signed one, and it needs nothing else from Debian. New kernels are signed as they
+arrive: pacman's by a hook, those of any other distribution (a Bedrock stratum's
+too) by a service that watches `/boot`.
+
+- Some computers have a firmware setting for this: “Allow Microsoft 3rd party
+  UEFI CA”. It has to be on, or shim itself doesn't start.
+- The initramfs and the boot menu's settings aren't checked, as in most
+  distributions. Encrypt the disk if someone else can get at the computer.
+- A GRUB update doesn't change the signed copy. Run `manifest sync` after one:
+  Windows updates can stop old versions of GRUB from starting.
 
 Opt-in by presence — omit `boot` and the installer leaves the bootloader alone.
 This step is designed for the ISO's chroot context and must be tested in a VM.

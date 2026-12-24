@@ -38,9 +38,13 @@ pkgver="${MANIFEST_PKGVER:-$version.r$(as_owner git -C "$src" rev-list --count "
 work="$(as_owner mktemp -d)"
 trap 'rm -rf "${work:?}"' EXIT
 as_owner cp "$src/packaging/PKGBUILD" "$work/"
+# The loader for Secure Boot, so that an install doesn't need to download it. The
+# engine knows which files, and checks them. Kept for the next build.
+shim="${XDG_CACHE_HOME:-$(as_owner sh -c 'echo ~')/.cache}/manifest-shim"
+as_owner "$bin" secure-boot fetch "$shim" >&2
 # PACMAN=true: makepkg asks it what's installed, to list all of this computer's
 # packages in the one it makes, which is for anyone to download.
-(cd "$work" && as_owner env PACMAN=true MANIFEST_SRC="$src" MANIFEST_BIN="$bin" MANIFEST_PKGVER="$pkgver" PKGEXT=.pkg.tar.zst \
+(cd "$work" && as_owner env PACMAN=true MANIFEST_SRC="$src" MANIFEST_BIN="$bin" MANIFEST_SHIM="$shim" MANIFEST_PKGVER="$pkgver" PKGEXT=.pkg.tar.zst \
     PKGDEST="$work" SRCDEST="$work" BUILDDIR="$work" makepkg --nodeps --force) >&2
 install -m644 -t "$out" "$work"/*.pkg.tar.zst
 echo "$out/manifest-$pkgver-1-x86_64.pkg.tar.zst"

@@ -40,6 +40,7 @@ pub mod plugins;
 pub mod printing;
 pub mod repos;
 pub mod scaling;
+pub mod secureboot;
 pub mod segment;
 pub mod session;
 pub mod snippets;

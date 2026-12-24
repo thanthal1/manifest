@@ -22,4 +22,5 @@ package() {
     install -Dm644 -t "$pkgdir/usr/share/libalpm/hooks" data/alpm-hooks/*.hook
     install -Dm644 -t "$pkgdir/usr/share/manifest-os/plugins" plugins/*.json
     install -Dm644 -t "$pkgdir/usr/share/polkit-1/actions" data/polkit/*.policy
+    install -Dm644 -t "$pkgdir/usr/share/manifest-os/shim" "${MANIFEST_SHIM:?run packaging/build.sh}"/*.deb
 }

@@ -19,6 +19,7 @@
 use crate::exec::Ctx;
 use crate::kernel::Kernel;
 use crate::manifest::Boot;
+use crate::secureboot;
 use anyhow::{bail, Result};
 use std::path::Path;
 
@@ -42,11 +43,23 @@ pub fn apply(boot: &Boot, kernel: &Kernel, name: Option<&str>, ctx: &Ctx) -> Res
     let name = name.unwrap_or("Manifest OS");
     let fw = detect_firmware(ctx);
     println!("  · firmware: {}", fw.label());
+    if boot.secure_boot == Some(true) && !secure(boot, fw) {
+        println!("  · note: Secure Boot is part of UEFI, and this computer started without it");
+    }
     match boot.loader.as_str() {
-        "systemd-boot" => systemd_boot(boot, kernel, name, fw, ctx),
-        "grub" => grub(boot, name, fw, ctx),
+        "systemd-boot" => systemd_boot(boot, kernel, name, fw, ctx)?,
+        "grub" => grub(boot, name, fw, ctx)?,
         other => bail!("unknown bootloader `{other}` (systemd-boot|grub)"),
     }
+    if !secure(boot, fw) {
+        secureboot::undo(ctx)?;
+    }
+    Ok(())
+}
+
+/// Whether to set the system up for Secure Boot.
+fn secure(boot: &Boot, fw: Firmware) -> bool {
+    boot.secure_boot == Some(true) && matches!(fw, Firmware::Uefi)
 }
 
 /// UEFI systems expose `/sys/firmware/efi`. In dry-run we assume UEFI, which is
@@ -66,6 +79,9 @@ fn detect_firmware(ctx: &Ctx) -> Firmware {
 // systemd-boot
 // ---------------------------------------------------------------------------
 
+/// Where `bootctl install` puts it.
+const SYSTEMD_BOOT: &str = "EFI/systemd/systemd-bootx64.efi";
+
 fn systemd_boot(boot: &Boot, kernel: &Kernel, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
     // systemd-boot is UEFI-only. Rather than abort an otherwise-finished install
     // (leaving an unbootable disk), fall back to GRUB on BIOS — it boots the same
@@ -78,9 +94,14 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, name: &str, fw: Firmware, ctx: &Ct
     if boot.other_systems == Some(true) {
         println!("  · note: systemd-boot lists only systems on its own EFI partition. Start any other from the computer's own boot menu");
     }
+    if secure(boot, fw) {
+        secureboot::prepare(ctx)?;
+    }
     // Asked for outright: in a chroot, which is how an installer runs this,
-    // bootctl otherwise leaves the firmware without a boot entry.
-    ctx.sudo("bootctl", &["--variables=yes", "--graceful", "install"])?;
+    // bootctl otherwise leaves the firmware without a boot entry. For Secure
+    // Boot the entry is shim's.
+    let variables = if secure(boot, fw) { "--variables=no" } else { "--variables=yes" };
+    ctx.sudo("bootctl", &[variables, "--graceful", "install"])?;
 
     let ucode = detect_ucode();
     if let Some(u) = ucode {
@@ -121,6 +142,10 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, name: &str, fw: Firmware, ctx: &Ct
         &entry,
     )?;
     println!("  · wrote loader entry `{entry_id}` (root={root})");
+    if secure(boot, fw) {
+        secureboot::finish(&boot.esp, SYSTEMD_BOOT, ctx)?;
+        fallback_note(fallback(&boot.esp, true, true, ctx));
+    }
     Ok(())
 }
 
@@ -197,18 +222,23 @@ fn grub(boot: &Boot, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
         // so installing alongside another distro never overwrites *its* GRUB EFI
         // binary — both keep their own firmware entry.
         Firmware::Uefi => {
-            ctx.sudo(
-                "grub-install",
-                &[
-                    "--target=x86_64-efi",
-                    &format!("--efi-directory={}", boot.esp),
-                    "--bootloader-id=ManifestOS",
-                ],
-            )?;
-            // The system boots without it, so a failure here isn't fatal.
-            if let Err(e) = grub_fallback(&boot.esp, true, ctx) {
-                println!("  · note: no fallback boot loader was written: {e:#}");
+            let esp = format!("--efi-directory={}", boot.esp);
+            let mut args = vec!["--target=x86_64-efi", &esp];
+            if secure(boot, fw) {
+                secureboot::prepare(ctx)?;
+                // Into a folder of its own: the one that starts the computer
+                // is only ever replaced by a signed one.
+                args.extend(["--bootloader-id=ManifestOS.unsigned", "--no-nvram"]);
+                ctx.sudo("grub-install", &args)?;
+                let file = "EFI/ManifestOS.unsigned/grubx64.efi";
+                secureboot::build_grub(&format!("{}/{file}", boot.esp.trim_end_matches('/')), ctx)?;
+                secureboot::finish(&boot.esp, file, ctx)?;
+                ctx.sudo("rm", &["-r", &format!("{}/EFI/ManifestOS.unsigned", boot.esp.trim_end_matches('/'))])?;
+            } else {
+                args.push("--bootloader-id=ManifestOS");
+                ctx.sudo("grub-install", &args)?;
             }
+            fallback_note(fallback(&boot.esp, secure(boot, fw), true, ctx));
         }
         Firmware::Bios => {
             let disk = root_disk(ctx)?;
@@ -245,7 +275,14 @@ fn grub_setting(key: &str, value: &str) -> String {
     )
 }
 
-/// Copy GRUB to `EFI/BOOT/BOOTX64.EFI` as well, the path firmware tries when it
+/// The system boots without it, so a failure isn't fatal.
+fn fallback_note(result: Result<()>) {
+    if let Err(e) = result {
+        println!("  · note: no fallback boot loader was written: {e:#}");
+    }
+}
+
+/// Copy our loader to `EFI/BOOT/BOOTX64.EFI` as well, the path firmware tries when it
 /// has no boot entry: a disk moved to another computer, or firmware that lost
 /// its settings. (`bootctl install` does this itself for systemd-boot.)
 ///
@@ -253,20 +290,29 @@ fn grub_setting(key: &str, value: &str) -> String {
 /// it's written only when there's none, or when it's the one written here
 /// before, known by the checksum kept beside our loader. That also refreshes it
 /// after a GRUB update: an old copy can't load the new modules.
-fn grub_fallback(esp: &str, root: bool, ctx: &Ctx) -> Result<()> {
+///
+/// With Secure Boot (`shim`) it's shim, and what shim starts goes beside it.
+fn fallback(esp: &str, shim: bool, root: bool, ctx: &Ctx) -> Result<()> {
+    let loader = if shim { "shimx64.efi" } else { "grubx64.efi" };
+    let beside = if shim { "grubx64.efi mmx64.efi" } else { "" };
     let esp = esp.trim_end_matches('/').replace('\'', r"'\''");
     let script = format!(
         r#"set -e
 efi='{esp}/EFI'
-ours="$efi/ManifestOS/grubx64.efi" mark="$efi/ManifestOS/fallback.sha256"
+ours="$efi/ManifestOS/{loader}" mark="$efi/ManifestOS/fallback.sha256"
 fallback="$efi/BOOT/BOOTX64.EFI"
-if [ -e "$fallback" ] && ! cmp -s "$ours" "$fallback" &&
+if [ -e "$fallback" ] && ! cmp -s "$ours" "$fallback" && ! cmp -s "$efi/systemd/systemd-bootx64.efi" "$fallback" &&
     [ "$(sha256sum < "$fallback")" != "$(cat "$mark" 2>/dev/null)" ]; then
     echo "  · left the fallback boot loader alone: it's another system's"
     exit 0
 fi
 mkdir -p "$efi/BOOT"
 trap 'rm -f "$fallback.new"' EXIT
+[ -f "$ours" ]
+for f in {beside}; do
+    cp "$efi/ManifestOS/$f" "$fallback.new"
+    mv -f "$fallback.new" "$efi/BOOT/$f"
+done
 cp "$ours" "$fallback.new"
 mv -f "$fallback.new" "$fallback"
 sha256sum < "$fallback" > "$mark"
@@ -372,26 +418,37 @@ mod tests {
     fn the_fallback_loader_is_ours_or_left_alone() {
         let esp = std::env::temp_dir().join(format!("manifest-esp it's-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&esp);
-        let (ours, fallback) = (esp.join("EFI/ManifestOS/grubx64.efi"), esp.join("EFI/BOOT/BOOTX64.EFI"));
+        let (ours, copy) = (esp.join("EFI/ManifestOS/grubx64.efi"), esp.join("EFI/BOOT/BOOTX64.EFI"));
         std::fs::create_dir_all(ours.parent().unwrap()).unwrap();
         let ctx = Ctx::new(false);
         let run = |loader: &str| {
             std::fs::write(&ours, loader).unwrap();
-            grub_fallback(esp.to_str().unwrap(), false, &ctx).unwrap();
-            std::fs::read_to_string(&fallback).unwrap()
+            fallback(esp.to_str().unwrap(), false, false, &ctx).unwrap();
+            std::fs::read_to_string(&copy).unwrap()
         };
         // None yet: written. Then ours: it follows a GRUB update.
         assert_eq!(run("grub 1"), "grub 1");
         assert_eq!(run("grub 2"), "grub 2");
         // Another system replaced it: kept, now and later.
-        std::fs::write(&fallback, "windows").unwrap();
+        std::fs::write(&copy, "windows").unwrap();
         assert_eq!(run("grub 2"), "windows");
         assert_eq!(run("grub 3"), "windows");
         // No loader of ours to copy: an error, and nothing left behind.
         std::fs::remove_file(&ours).unwrap();
-        std::fs::remove_file(&fallback).unwrap();
-        assert!(grub_fallback(esp.to_str().unwrap(), false, &ctx).is_err());
+        std::fs::remove_file(&copy).unwrap();
+        assert!(fallback(esp.to_str().unwrap(), false, false, &ctx).is_err());
         assert_eq!(std::fs::read_dir(esp.join("EFI/BOOT")).unwrap().count(), 0);
+        // Turned on for Secure Boot, over the plain one: shim, with what it starts.
+        run("grub 4");
+        for f in ["shimx64.efi", "mmx64.efi"] {
+            std::fs::write(esp.join("EFI/ManifestOS").join(f), f).unwrap();
+        }
+        fallback(esp.to_str().unwrap(), true, false, &ctx).unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "shimx64.efi");
+        assert_eq!(std::fs::read_to_string(esp.join("EFI/BOOT/grubx64.efi")).unwrap(), "grub 4");
+        assert_eq!(std::fs::read_to_string(esp.join("EFI/BOOT/mmx64.efi")).unwrap(), "mmx64.efi");
+        // And off again.
+        assert_eq!(run("grub 5"), "grub 5");
         std::fs::remove_dir_all(&esp).unwrap();
     }
 }

@@ -1177,6 +1177,10 @@ pub struct Boot {
     /// boot menu. GRUB only: systemd-boot lists what shares its EFI partition,
     /// and has no way to start anything else.
     pub other_systems: Option<bool>,
+    /// Start with Secure Boot on: through a loader Microsoft signed, with the
+    /// boot loader and every kernel signed by a key made on this computer. The
+    /// person approves that key once, at the next start. UEFI only.
+    pub secure_boot: Option<bool>,
     /// EFI system partition mount point. Standard Arch layout mounts it at /boot.
     #[serde(default = "default_esp")]
     pub esp: String,

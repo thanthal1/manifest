@@ -12,7 +12,7 @@ use clap::{Parser, Subcommand};
 use manifest::exec::Ctx;
 use manifest::manifest::Manifest;
 use manifest::{
-    android, brl, desktop, diff, export, history, install, kernel, load, lookup, pacman, pkglock, strata, system,
+    android, brl, desktop, diff, export, history, install, kernel, load, lookup, pacman, pkglock, secureboot, strata, system,
     survey, update, winapps, wincompat, windows as winapps_wine,
 };
 use std::path::PathBuf;
@@ -273,6 +273,12 @@ enum Command {
     /// changed. Run automatically by a pacman hook after every transaction.
     #[command(hide = true)]
     SnapshotPackages,
+    /// Whether this computer starts this system with Secure Boot on. `enroll` has
+    /// it ask again, at the next start, whether to trust this system's key.
+    SecureBoot {
+        #[command(subcommand)]
+        action: Option<SecureBootAction>,
+    },
     /// Hold every package at its current version, or resume newest updates. With
     /// no argument, prints the current state. Newest-by-default is the secure
     /// default; pinning trades that for stability ("use exact versions").
@@ -284,6 +290,15 @@ enum Command {
     Desktops,
     /// List the kernels a manifest can install.
     Kernels,
+}
+
+#[derive(Subcommand)]
+enum SecureBootAction {
+    /// Ask at the next start whether to trust this system's key.
+    Enroll,
+    /// Put the signed loader's packages in a folder, for a package or an ISO.
+    #[command(hide = true)]
+    Fetch { dir: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -579,6 +594,14 @@ fn run() -> Result<()> {
         }
         Command::Bedrock { dry_run } => manifest::bedrock::after_conversion(&Ctx::new(dry_run)),
         Command::SnapshotPackages => pkglock::snapshot(&Ctx::new(false)),
+        Command::SecureBoot { action } => {
+            let ctx = Ctx::new(false);
+            match action {
+                None => secureboot::status(&ctx),
+                Some(SecureBootAction::Enroll) => secureboot::enroll(&ctx),
+                Some(SecureBootAction::Fetch { dir }) => secureboot::fetch(&dir.to_string_lossy(), false, &ctx),
+            }
+        }
         Command::PinVersions { state } => match state.as_deref() {
             Some("on") | Some("true") => pkglock::set_pin(true, &Ctx::new(false)),
             Some("off") | Some("false") => pkglock::set_pin(false, &Ctx::new(false)),
