@@ -329,8 +329,11 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         .unwrap_or_else(crate::conditions::default_scale);
     if native_scaling {
         println!("  · display.native_scaling — leaving HiDPI scaling to the desktop");
-    } else if scale > 1.0 {
-        step("Setting display scale");
+        scaling::off(ctx)?;
+    } else {
+        if scale > 1.0 {
+            step("Setting display scale");
+        }
         scaling::apply(scale, ctx)?;
     }
 

@@ -94,8 +94,8 @@ fn extension_of(src: &str) -> String {
 }
 
 /// Runs at first login (DEs) or from a WM config (WMs). Detects the desktop and
-/// sets the wallpaper via its native mechanism; the DE setters run once (a
-/// marker file) so the user can change it later, while the WM daemon path runs
+/// sets the wallpaper via its native mechanism; the DE setters run once per
+/// account, and again when the picture changes, so people can pick another, while the WM daemon path runs
 /// every session. `__MODE__` is substituted with the manifest's fit mode.
 const SCRIPT: &str = r#"#!/bin/sh
 # Managed by Manifest OS — set the desktop wallpaper for whatever is running.
@@ -115,7 +115,11 @@ case "$MODE" in
 esac
 
 marker="${XDG_CONFIG_HOME:-$HOME/.config}/manifest-wallpaper.set"
-once() { [ -e "$marker" ] && exit 0; mkdir -p "$(dirname "$marker")"; : > "$marker"; }
+once() {
+  this=$(cat "$0" "$IMG" | cksum)
+  [ "$(cat "$marker" 2>/dev/null)" = "$this" ] && exit 0
+  mkdir -p "$(dirname "$marker")"; printf '%s\n' "$this" > "$marker"
+}
 
 case "$de" in
   *gnome*|*budgie*|*unity*|*ubuntu*)

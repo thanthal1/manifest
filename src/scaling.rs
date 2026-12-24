@@ -11,7 +11,7 @@
 //!      daemons ignore the raw env: it detects the running desktop (same pattern
 //!      as [`crate::wallpaper`]) and sets the native scale — gsettings
 //!      text-scaling (GNOME/Cinnamon/MATE), forceFontDPI (KDE), Xft/DPI (Xfce).
-//!      Runs once per user (a marker file) so they can still change it.
+//!      Runs once per account, and again when the scale changes.
 //!
 //! A Wayland compositor's own per-output scale lives in *its* config, not an
 //! env var — so a WM rice sets `monitor …, <scale>` (Hyprland) / `scale <n>`
@@ -19,8 +19,9 @@
 //! `scale` fact) so it tracks the panel. Layer 1 still enlarges every GTK/Qt
 //! app on top of that.
 
-use crate::exec::Ctx;
+use crate::exec::{once_per_account, Ctx, ONCE_DONE};
 use anyhow::Result;
+use std::path::Path;
 
 // `zz-` so it sources AFTER manifest-theme.sh / manifest-desktop.sh — otherwise
 // the theme's fixed cursor_size (XCURSOR_SIZE) would clobber the scaled cursor.
@@ -29,8 +30,12 @@ const SCRIPT_PATH: &str = "/usr/local/bin/manifest-scale";
 const AUTOSTART_PATH: &str = "/etc/xdg/autostart/manifest-scale.desktop";
 
 pub fn apply(scale: f64, ctx: &Ctx) -> Result<()> {
-    // 100% (or anything invalid) is a no-op — nothing to scale.
     if !(scale.is_finite() && scale > 1.0) {
+        // Nothing to scale, unless it was: then desktops go back to 100%.
+        if !ctx.dry_run && Path::new(ENV_PATH).exists() {
+            ctx.sudo("rm", &["-f", ENV_PATH])?;
+            ctx.write_root(SCRIPT_PATH, &runtime_script(1.0))?;
+        }
         return Ok(());
     }
     println!("  · display scale: {}×", fmt(scale));
@@ -39,6 +44,14 @@ pub fn apply(scale: f64, ctx: &Ctx) -> Result<()> {
     ctx.sudo("chmod", &["755", SCRIPT_PATH])?;
     ctx.write_root(AUTOSTART_PATH, AUTOSTART)?;
     Ok(())
+}
+
+/// Leave it to the desktop, whatever an earlier manifest set.
+pub fn off(ctx: &Ctx) -> Result<()> {
+    if ctx.dry_run || !Path::new(SCRIPT_PATH).exists() {
+        return Ok(());
+    }
+    ctx.sudo("rm", &["-f", ENV_PATH, SCRIPT_PATH, AUTOSTART_PATH])
 }
 
 // ---------------------------------------------------------------------------
@@ -85,8 +98,7 @@ fn runtime_script(scale: f64) -> String {
     format!(
         "#!/bin/sh\n\
          # Managed by Manifest OS — apply the display scale for the running desktop.\n\
-         marker=\"${{XDG_CONFIG_HOME:-$HOME/.config}}/manifest-scale.set\"\n\
-         [ -e \"$marker\" ] && exit 0\n\
+         {once}\
          de=$(printf '%s' \"${{XDG_CURRENT_DESKTOP:-}}${{DESKTOP_SESSION:-}}\" | tr 'A-Z' 'a-z')\n\n\
          case \"$de\" in\n\
          \x20 *gnome*|*budgie*|*unity*)\n\
@@ -109,8 +121,8 @@ fn runtime_script(scale: f64) -> String {
          \x20   xfconf-query -c xsettings -p /Xft/DPI -n -t int -s {dpi} 2>/dev/null ;;\n\
          \x20 *) exit 0 ;;\n\
          esac\n\n\
-         mkdir -p \"$(dirname \"$marker\")\"\n\
-         : > \"$marker\"\n",
+         {ONCE_DONE}",
+        once = once_per_account("scale"),
         sc = sc,
         int_scale = int_scale,
         dpi = dpi,

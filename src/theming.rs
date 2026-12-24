@@ -17,8 +17,8 @@
 //!      daemons ignore the raw files: it detects the running desktop (same
 //!      pattern as [`crate::wallpaper`]) and applies the theme via its native
 //!      mechanism — gsettings (GNOME/Budgie/Cinnamon/MATE), xfconf (Xfce), or
-//!      kwriteconfig/plasma-apply-* (KDE). Runs once per user (a marker file)
-//!      so the user can still change things afterwards.
+//!      kwriteconfig/plasma-apply-* (KDE). Runs once per account, and
+//!      again when the theme changes, so people can still change things.
 //!
 //! LXQt additionally gets its `~/.config/lxqt/lxqt.conf` icon-theme entry
 //! written at install time (it's file-based, no session needed).
@@ -27,7 +27,7 @@
 //! theme, fonts) belong in the manifest's `packages` list — this block only
 //! selects them by name.
 
-use crate::exec::{quote as sh_quote, Ctx};
+use crate::exec::{once_per_account, quote as sh_quote, Ctx, ONCE_DONE};
 use crate::files;
 use crate::manifest::Theme;
 use anyhow::Result;
@@ -305,9 +305,11 @@ fn runtime_script(t: &Theme) -> String {
     let mut s = String::from(
         "#!/bin/sh\n\
          # Managed by Manifest OS — apply the declared theme for the running desktop.\n\
-         marker=\"${XDG_CONFIG_HOME:-$HOME/.config}/manifest-theme.set\"\n\
-         [ -e \"$marker\" ] && exit 0\n\
-         de=$(printf '%s' \"${XDG_CURRENT_DESKTOP:-}${DESKTOP_SESSION:-}\" | tr 'A-Z' 'a-z')\n\n\
+",
+    );
+    s.push_str(&once_per_account("theme"));
+    s.push_str(
+        "de=$(printf '%s' \"${XDG_CURRENT_DESKTOP:-}${DESKTOP_SESSION:-}\" | tr 'A-Z' 'a-z')\n\n\
          case \"$de\" in\n",
     );
 
@@ -437,7 +439,8 @@ fn runtime_script(t: &Theme) -> String {
     s.push_str("  *)\n");
     push_gsettings(&mut s, t, "org.gnome.desktop.interface");
     push_color_scheme(&mut s, t);
-    s.push_str("    exit 0 ;;\nesac\n\nmkdir -p \"$(dirname \"$marker\")\"\n: > \"$marker\"\n");
+    s.push_str("    exit 0 ;;\nesac\n\n");
+    s.push_str(ONCE_DONE);
     s
 }
 
@@ -641,7 +644,7 @@ name=Example-dark
         // applies, but not before GTK 4 apps and browsers are told it's dark.
         let wm = script.split("  *)\n").nth(1).unwrap();
         assert!(wm.find("color-scheme 'prefer-dark'").unwrap() < wm.find("exit 0 ;;").unwrap());
-        assert!(script.trim_end().ends_with(": > \"$marker\""));
+        assert!(script.ends_with(ONCE_DONE));
     }
 
     #[test]

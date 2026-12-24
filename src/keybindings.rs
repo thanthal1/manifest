@@ -36,7 +36,7 @@
 //! environments; only the modifier syntax differs, which is what the
 //! per-environment formatters below handle.
 
-use crate::exec::{quote as sh_quote, Ctx};
+use crate::exec::{once_per_account, quote as sh_quote, Ctx, ONCE_DONE};
 use crate::files;
 use crate::manifest::Keybinding;
 use anyhow::Result;
@@ -517,7 +517,7 @@ fn lxqt_config(bindings: &[Resolved]) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// GNOME / Cinnamon / MATE / Xfce — dconf/xfconf, applied once at first login
+// GNOME / Cinnamon / MATE / Xfce — dconf/xfconf, applied once per account
 // ---------------------------------------------------------------------------
 
 const RUNTIME_SCRIPT_PATH: &str = "/usr/local/bin/manifest-keybindings";
@@ -562,10 +562,8 @@ fn gtk_accel(k: &Keys) -> String {
 /// Common header for the once-only runtime scripts below.
 fn once_header(comment: &str) -> String {
     format!(
-        "#!/bin/sh\n# Managed by Manifest OS — {comment}\n\
-         marker=\"${{XDG_CONFIG_HOME:-$HOME/.config}}/manifest-keybindings.set\"\n\
-         [ -e \"$marker\" ] && exit 0\n\
-         mkdir -p \"$(dirname \"$marker\")\"\n\n"
+        "#!/bin/sh\n# Managed by Manifest OS — {comment}\n{}\n",
+        once_per_account("keybindings")
     )
 }
 
@@ -596,7 +594,7 @@ fn gnome_script(bindings: &[Resolved]) -> String {
         "gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings \"[{}]\"\n",
         paths.join(", ")
     ));
-    out.push_str(": > \"$marker\"\n");
+    out.push_str(ONCE_DONE);
     out
 }
 
@@ -620,7 +618,7 @@ fn cinnamon_script(bindings: &[Resolved]) -> String {
         "gsettings set org.cinnamon.desktop.keybindings custom-list \"[{}]\"\n",
         names.join(", ")
     ));
-    out.push_str(": > \"$marker\"\n");
+    out.push_str(ONCE_DONE);
     out
 }
 
@@ -646,7 +644,7 @@ fn mate_script(bindings: &[Resolved]) -> String {
         "gsettings set org.mate.control-center.keybindings custom-keybindings \"[{}]\"\n",
         paths.join(", ")
     ));
-    out.push_str(": > \"$marker\"\n");
+    out.push_str(ONCE_DONE);
     out
 }
 
@@ -659,7 +657,7 @@ fn xfce_script(bindings: &[Resolved]) -> String {
             sh_quote(&format!("sh -c {}", sh_quote(cmd))),
         ));
     }
-    out.push_str(": > \"$marker\"\n");
+    out.push_str(ONCE_DONE);
     out
 }
 

@@ -51,6 +51,19 @@ pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// The start of a script that sets a desktop up at login: once per account, so
+/// what someone changes afterwards stays, and again when a manifest changed the
+/// script. `$marker` keeps the checksum of the one that ran. [`ONCE_DONE`] ends it.
+pub fn once_per_account(name: &str) -> String {
+    format!(
+        "marker=\"${{XDG_CONFIG_HOME:-$HOME/.config}}/manifest-{name}.set\"\n\
+         this=$(cksum < \"$0\")\n\
+         [ \"$(cat \"$marker\" 2>/dev/null)\" = \"$this\" ] && exit 0\n"
+    )
+}
+
+pub const ONCE_DONE: &str = "mkdir -p \"$(dirname \"$marker\")\"\nprintf '%s\\n' \"$this\" > \"$marker\"\n";
+
 /// Whether `user` is who's running this.
 pub fn is_me(user: &str) -> bool {
     std::env::var("USER").is_ok_and(|me| me == user)
@@ -336,5 +349,26 @@ impl Ctx {
             .status()
             .map(|s| s.success())
             .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_login_script_runs_again_when_it_changed() {
+        let dir = std::env::temp_dir().join(format!("manifest-once-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (script, runs) = (dir.join("script"), dir.join("runs"));
+        let login = |line: &str| {
+            let text = format!("{}{line}\necho x >> \"$HOME/runs\"\n{ONCE_DONE}", once_per_account("test"));
+            std::fs::write(&script, text).unwrap();
+            let mut sh = std::process::Command::new("sh");
+            assert!(sh.arg(&script).env("HOME", &dir).env_remove("XDG_CONFIG_HOME").status().unwrap().success());
+            std::fs::read_to_string(&runs).unwrap().lines().count()
+        };
+        assert_eq!([login("a=1"), login("a=1"), login("a=2"), login("a=2")], [1, 1, 2, 2]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

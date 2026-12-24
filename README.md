@@ -290,7 +290,7 @@ one-off.
 Each environment stores these differently (gsettings, xfconf, KDE's own tools,
 plain config files). A manifest says them once, and the engine applies them the
 native way for whichever `desktop` it sets up. Settings that only a running
-session can write are applied once at first login, so you can still change them
+session can write are applied at the next login, once, so you can still change them
 afterwards.
 
 ```json
