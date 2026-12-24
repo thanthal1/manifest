@@ -34,6 +34,7 @@ impl Facts {
     pub fn detect(overrides: &BTreeMap<String, String>) -> Facts {
         let mut map = BTreeMap::new();
         map.insert("gpu".into(), detect_gpu());
+        map.insert("nvidia_driver".into(), crate::graphics::detect().map_or("none", |d| d.key()).into());
         map.insert("cpu".into(), detect_cpu());
         let virt = detect_virt();
         map.insert("is_vm".into(), (virt != "none").to_string());
@@ -235,6 +236,9 @@ pub fn resolve(manifest: &mut Manifest, facts: &Facts) {
     manifest
         .files
         .retain(|f| f.when.as_ref().map(|c| c.holds(&facts)).unwrap_or(true));
+
+    // 3) Settings left to the hardware, once the desktop and packages are known.
+    crate::graphics::settle(manifest, facts.get("nvidia_driver"));
 }
 
 // ---------------------------------------------------------------------------
@@ -546,6 +550,17 @@ mod tests {
         assert_eq!(scale_for_width(2560), "1.5"); // QHD
         assert_eq!(scale_for_width(1920), "1"); // FHD
         assert_eq!(scale_for_width(0), "1"); // nothing detected
+    }
+
+    #[test]
+    fn the_nvidia_driver_is_settled_after_the_overlays() {
+        let facts = Facts::from_pairs(&[("nvidia_driver", "open"), ("big", "true")]);
+        let mut m = parse(r#"{"schema_version":"1.0.0","system":{"nvidia":"auto"},
+            "conditional":[{"when":{"big":true},"desktop":"sway"},
+                {"when":{"nvidia_driver":"open"},"packages":["cuda"]}]}"#);
+        resolve(&mut m, &facts);
+        assert_eq!(m.system.nvidia.as_deref(), Some("open"));
+        assert_eq!(m.packages, ["cuda"]);
     }
 
     #[test]

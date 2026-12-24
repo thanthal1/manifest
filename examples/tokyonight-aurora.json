@@ -64,7 +64,8 @@
   ],
   "system": {
     "hostname": "aurora",
-    "kernel": "linux-zen"
+    "kernel": "linux-zen",
+    "nvidia": "auto"
   },
   "boot": {
     "loader": "grub",
@@ -198,24 +199,6 @@
       "path": "~/.local/bin/clipboard-history",
       "content": "#!/bin/sh\n# Pick something copied earlier and copy it again.\nitem=$(cliphist list | wofi --dmenu --prompt Copy --cache-file /dev/null) || exit 0\n[ -n \"$item\" ] && printf '%s' \"$item\" | cliphist decode | wl-copy\n",
       "mode": "755"
-    }
-  ],
-  "conditional": [
-    {
-      "when": {
-        "gpu": "nvidia"
-      },
-      "packages": [
-        "nvidia-open-dkms",
-        "nvidia-utils",
-        "egl-wayland"
-      ],
-      "files": [
-        {
-          "path": "/etc/modprobe.d/nvidia.conf",
-          "content": "options nvidia_drm modeset=1\n"
-        }
-      ]
     }
   ],
   "login": {

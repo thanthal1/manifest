@@ -20,13 +20,17 @@ const PARU_AUR: &str = "https://aur.archlinux.org/paru.git";
 /// The repositories a manifest adds to Arch's own, by pacman.conf section.
 pub fn extra_repos(manifest: &Manifest, kernel: &Kernel) -> Vec<&'static str> {
     let mut repos = Vec::new();
-    if manifest.repos.multilib {
+    if needs_multilib(manifest, kernel) {
         repos.push("multilib");
     }
     if needs_cachyos(manifest, kernel) {
         repos.push("cachyos");
     }
     repos
+}
+
+fn needs_multilib(manifest: &Manifest, kernel: &Kernel) -> bool {
+    manifest.repos.multilib || crate::graphics::needs_multilib(manifest, kernel)
 }
 
 fn needs_cachyos(manifest: &Manifest, kernel: &Kernel) -> bool {
@@ -40,7 +44,7 @@ pub fn enable_repos(manifest: &Manifest, kernel: &Kernel, ctx: &Ctx) -> Result<(
     let repos = &manifest.repos;
     let needs_cachy = needs_cachyos(manifest, kernel);
 
-    if repos.multilib {
+    if needs_multilib(manifest, kernel) {
         if ctx.check("grep", &["-q", r"^\[multilib\]", PACMAN_CONF]) {
             println!("  · multilib already enabled");
         } else {
@@ -344,7 +348,11 @@ pub fn install_packages(
 ) -> Result<()> {
     let pkgs = wanted_packages(manifest, kernel, extra);
     println!("  {} package(s) total", pkgs.len());
+    install(&pkgs, ctx)
+}
 
+/// Install those of `pkgs` that are missing, wherever they come from.
+pub fn install(pkgs: &[String], ctx: &Ctx) -> Result<()> {
     // Route official-repo packages through plain `pacman` and only the rest
     // through the AUR. paru — a 20-30 min source build — is bootstrapped ONLY
     // when a package actually comes from the AUR, so an all-official manifest
@@ -352,7 +360,7 @@ pub fn install_packages(
     // databases; if they can't be read, everything falls back to paru, which
     // resolves both. (Groups/virtual names aren't literal package names, so they
     // route to paru too — correct, just not as fast.)
-    let (official, aur) = partition_packages(&pkgs, &official_packages(ctx));
+    let (official, aur) = partition_packages(pkgs, &official_packages(ctx));
 
     // What's installed is left alone. The upgrade before this brought it up to
     // date, unless it's newer than what the repositories have, and asking for it
@@ -423,7 +431,10 @@ pub fn check_aur_as_root(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     if !root {
         return Ok(());
     }
-    let (packages, _) = crate::install::packages(manifest)?;
+    let (mut packages, _) = crate::install::packages(manifest)?;
+    // A graphics driver that can't be had is done without.
+    let driver = crate::graphics::packages(manifest, crate::kernel::resolve(manifest.system.kernel.as_deref())?);
+    packages.retain(|p| !driver.contains(p));
     let (_, aur) = partition_packages(&packages, &official_packages(ctx));
     let (missing, _) = drop_installed(aur, &installed_packages(ctx));
     // A group, or a name another package provides, isn't one to build.

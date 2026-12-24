@@ -24,6 +24,7 @@ pub mod export;
 pub mod files;
 pub mod flatpak;
 pub mod gestures;
+pub mod graphics;
 pub mod hardware;
 pub mod history;
 pub mod install;

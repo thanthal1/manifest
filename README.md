@@ -59,6 +59,7 @@ The core install flow:
   [Dotfiles](#dotfiles) · [Declarative config](#declarative-config-instead-of-hooks) ·
   [Theme, wallpaper and keybindings](#theme-wallpaper-and-keybindings) ·
   [System basics](#system-basics) · [Kernels](#kernels-always-one-switchable) ·
+  [NVIDIA cards](#nvidia-cards) ·
   [Desktops](#desktops-one-field-full-setup)
 - Making it adapt: [Adaptive manifests](#adaptive-manifests-variables-conditions-machine-detection) ·
   [Display scaling & settings app](#display-scaling--settings-app) ·
@@ -335,7 +336,7 @@ being a fixed snapshot:
 "survey":  [ { "id": "laptop", "type": "bool", "label": "Is this a laptop?" } ],
 "detect":  { "gpu": "auto", "is_vm": "auto" },
 "conditional": [
-  { "when": { "gpu": "nvidia" }, "packages": ["nvidia-open-dkms"] },
+  { "when": { "gpu": "amd" },    "packages": ["radeontop"] },
   { "when": { "laptop": true },  "packages": ["tlp", "brightnessctl"] }
 ],
 "files": [
@@ -359,7 +360,7 @@ being a fixed snapshot:
     runs: a `when` naming a later question, or a value the question can't
     take, is an error.
 - **`detect`** — auto-detected facts (`gpu`, `cpu`, `virt`, `is_vm`, `firmware`,
-  `scale`) exposed as tokens. A `when` can also ask `has_desktop`: whether the
+  `scale`, `nvidia_driver`) exposed as tokens. A `when` can also ask `has_desktop`: whether the
   manifest sets up a desktop.
 - **`when`** — gate a `conditional` overlay, or any single `files` entry, on
   those facts.
@@ -684,8 +685,9 @@ fixes only where they apply.
 - **GPU Vulkan driver.** Every desktop ships lavapipe, a software Vulkan
   device, as a safety net. The real driver now goes in beside it: `vulkan-intel`
   for Intel GPUs, `vulkan-radeon` for AMD. Without it, GTK 4 apps (which draw
-  with Vulkan) render on the CPU and take seconds to open. NVIDIA is left to
-  the manifest, since its driver choice decides its Vulkan driver.
+  with Vulkan) render on the CPU and take seconds to open. With `repos.multilib`, their
+  32-bit halves come too: Steam needs one, and pacman would otherwise pick an
+  NVIDIA driver for it on any computer. NVIDIA's comes with its driver, which a manifest asks for: see [NVIDIA cards](#nvidia-cards).
 - **Intel Wi-Fi that dies until reboot.** Intel's CNVi cards (AX201/AX211 and
   similar) sometimes lose their radio after a firmware crash, and the driver
   can't bring it back.
@@ -722,6 +724,7 @@ with file operations (so they also work inside `arch-chroot`):
 | `keymap` | the console's own keymap, written to `/etc/vconsole.conf`. Only needed when it differs from what `keyboard` picks. On a system whose initramfs asks for a disk passphrase, a new keymap rebuilds it, so it asks with that layout. |
 | `kernel` | see below |
 | `zram` | `true` swaps into compressed memory, up to 8 GB of it, before any swap on disk (installs `zram-generator`; from the next boot). `false` turns it off again. |
+| `nvidia` | `"auto"` sets up the driver this machine's NVIDIA card takes. See [NVIDIA cards](#nvidia-cards) |
 
 Every field is optional and idempotent.
 
@@ -744,7 +747,7 @@ shows that, rather than the file the person picked.
 Every install gets a kernel — without one the system won't boot. Omit
 `system.kernel` and you get stock Arch **`linux`** (the bootstrap default);
 set it to switch. The matching `*-headers` come along whenever the system
-builds modules with DKMS (`nvidia-open-dkms`, or any package that pulls in `dkms`),
+builds modules with DKMS (`virtualbox-host-dkms`, or any package that pulls in `dkms`),
 so those drivers build cleanly. Otherwise they're left out: they're 70 MiB to
 download and over 300 MiB on disk. To build modules by hand, list the headers
 in `packages`.
@@ -760,6 +763,38 @@ in `packages`.
 `manifest kernels` lists them. Installing a kernel auto-regenerates the
 initramfs (pacman's mkinitcpio hook); adding a *bootloader* entry is the ISO
 boot step's job, not the manifest's.
+
+## NVIDIA cards
+
+```json
+"system": { "nvidia": "auto" }
+```
+
+Which driver a card takes depends on its age, and the wrong one leaves the
+screen black. `auto` reads the card and picks:
+
+| Driver | Cards | From |
+|---|---|---|
+| `open` | GTX 16, RTX 20 and newer | Arch (`nvidia-open`), or CachyOS for its kernel |
+| `580xx` | GTX 750 to GTX 10, Titan V | the AUR, or CachyOS where its repository is on |
+| `nouveau` | anything older | the kernel; NVIDIA no longer maintains a driver for them |
+
+- **On any machine.** Without an NVIDIA card, or without a desktop, `auto` does
+  nothing, so it can be in a manifest for everyone. Name a driver to have it
+  either way, or to choose nouveau over NVIDIA's.
+- **The module fits the kernel.** One built for `system.kernel` where there is
+  one, otherwise DKMS and the kernel's headers.
+- **Laptops with two GPUs** also get `prime-run` and switcheroo-control, which is
+  how GNOME and Plasma offer to run an app on the NVIDIA card.
+- **32-bit libraries** come along with `repos.multilib`, for Steam and Wine.
+- **If it doesn't work out** (the download fails, the module doesn't build), the
+  driver is taken off again and the card runs on nouveau, with a warning. The
+  next `sync` tries again.
+- **A manifest that lists NVIDIA's packages itself** has chosen, and `auto`
+  leaves it alone. If its driver isn't for the card, the install says so.
+
+What `auto` picks is the fact `nvidia_driver` (`open`, `580xx`, `nouveau` or
+`none`), for a `when`: `{ "nvidia_driver": ["open", "580xx"] }` is where CUDA works.
 
 ## Desktops (one field, full setup)
 

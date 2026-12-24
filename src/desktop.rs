@@ -99,9 +99,8 @@ const DESKTOP_BASE: &[&str] = &[
 /// lavapipe as the safety net; without the real driver beside it, lavapipe is
 /// the *only* Vulkan device, and GTK 4 (Vulkan by default since 4.16) draws
 /// every window on the CPU: apps take seconds to open, worst on a laptop in
-/// power-saver. NVIDIA is left to the manifest: its Vulkan driver depends on
-/// which NVIDIA driver it chooses (`nvidia-utils` brings its own, nouveau
-/// wants `vulkan-nouveau`), which manifests already gate on `gpu == nvidia`.
+/// power-saver. NVIDIA's comes with the driver `system.nvidia` chooses (see
+/// [`crate::graphics`]).
 pub fn vulkan_drivers_for(vendors: &[&str]) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
     for v in vendors {
@@ -181,7 +180,7 @@ pub fn detect_installed(is_installed: impl Fn(&str) -> bool) -> Option<&'static 
 /// polkit + extras + its display manager) — everything `resolve` would install.
 /// Used by export to subtract desktop-implied packages from the user's list.
 pub fn implied_packages(key: &str) -> Vec<String> {
-    let json = format!(r#"{{"schema_version":"1.0.0","desktop":"{key}"}}"#);
+    let json = format!(r#"{{"schema_version":"1.0.0","desktop":"{key}","repos":{{"multilib":true}}}}"#);
     Manifest::from_str(&json)
         .ok()
         .and_then(|m| resolve(&m).ok().flatten())
@@ -272,8 +271,17 @@ pub fn resolve(manifest: &Manifest) -> Result<Option<Resolved>> {
     for &p in DESKTOP_BASE {
         push(p, &mut packages);
     }
-    for p in vulkan_drivers_for(&crate::conditions::gpu_vendors()) {
+    let gpus = vulkan_drivers_for(&crate::conditions::gpu_vendors());
+    for p in &gpus {
         push(p, &mut packages);
+    }
+    // The same for 32-bit programs. Steam needs some 32-bit Vulkan driver, and
+    // pacman, left to choose, takes the first there is: an NVIDIA one, on any
+    // computer.
+    if manifest.repos.multilib {
+        for p in ["mesa", "vulkan-swrast"].iter().chain(&gpus) {
+            push(&format!("lib32-{p}"), &mut packages);
+        }
     }
     // Command-line clipboard tools, matched to the session type. Without these,
     // copy/paste in GUI apps still works (the toolkit + compositor handle it),
@@ -802,7 +810,12 @@ const CATALOG: &[Recipe] = &[
         polkit: Some("polkit-gnome"),
         extras: &["swaybg", "swaylock", "swayidle", "waybar", "foot", "wmenu", "mako", "network-manager-applet", "grim", "slurp"],
         services: &[],
-        env: &[("XDG_CURRENT_DESKTOP", "sway"), ("MOZ_ENABLE_WAYLAND", "1")],
+        env: &[
+            ("XDG_CURRENT_DESKTOP", "sway"),
+            ("MOZ_ENABLE_WAYLAND", "1"),
+            // Without it sway refuses to start on NVIDIA's driver.
+            ("SWAY_UNSUPPORTED_GPU", "true"),
+        ],
         session_exec: "sway",
         aur: &[],
         notes: "i3-compatible Wayland tiler. Commonly launched via greetd/tuigreet or from a TTY.",
@@ -1072,6 +1085,15 @@ mod tests {
         let m = Manifest::from_str(json).unwrap();
         let r = resolve(&m).unwrap().unwrap();
         assert_eq!(r.dm.as_ref().unwrap().service, "greetd.service");
+    }
+
+    #[test]
+    fn steam_finds_a_32_bit_vulkan_driver_there() {
+        let packages = |json: &str| resolve(&Manifest::from_str(json).unwrap()).unwrap().unwrap().packages;
+        let has = |list: Vec<String>, p: &str| list.iter().any(|x| x == p);
+        let with = r#"{"schema_version":"1.0.0","desktop":"sway","repos":{"multilib":true}}"#;
+        assert!(has(packages(with), "lib32-vulkan-swrast"));
+        assert!(!has(packages(r#"{"schema_version":"1.0.0","desktop":"sway"}"#), "lib32-vulkan-swrast"));
     }
 
     #[test]

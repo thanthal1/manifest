@@ -24,9 +24,11 @@ pub fn warnings(manifest: &Manifest) -> Vec<String> {
 }
 
 /// [`warnings`], for a system that exists already and may have what the
-/// manifest leaves out.
+/// manifest leaves out, and with its conditions settled for this machine.
 pub fn warnings_here(manifest: &Manifest) -> Vec<String> {
-    if already_networked() { Vec::new() } else { warnings(manifest) }
+    let mut out = if already_networked() { Vec::new() } else { warnings(manifest) };
+    out.extend(crate::graphics::mismatch(manifest));
+    out
 }
 
 fn turns_networking_on(m: &Manifest) -> bool {

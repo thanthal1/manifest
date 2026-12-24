@@ -49,7 +49,8 @@
   ],
   "system": {
     "hostname": "sway-station",
-    "kernel": "cachy"
+    "kernel": "cachy",
+    "nvidia": "auto"
   },
   "boot": {
     "loader": "grub",
@@ -168,24 +169,6 @@
       "path": "~/.local/bin/powermenu",
       "content": "#!/bin/sh\ncase \"$(printf '%s\\n' Lock 'Log out' Suspend Restart 'Shut down' | fuzzel --dmenu --lines 5 --prompt 'Power: ')\" in\n  Lock)        swaylock -f ;;\n  'Log out')   swaymsg exit ;;\n  Suspend)     systemctl suspend ;;\n  Restart)     systemctl reboot ;;\n  'Shut down') systemctl poweroff ;;\nesac\n",
       "mode": "755"
-    }
-  ],
-  "conditional": [
-    {
-      "when": {
-        "gpu": "nvidia"
-      },
-      "packages": [
-        "nvidia-open-dkms",
-        "nvidia-utils",
-        "egl-wayland"
-      ],
-      "files": [
-        {
-          "path": "/etc/modprobe.d/nvidia.conf",
-          "content": "options nvidia_drm modeset=1\n"
-        }
-      ]
     }
   ],
   "gestures": [

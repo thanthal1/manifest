@@ -62,6 +62,8 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
     let zram = |m: &Manifest| m.system.zram.map(|on| if on { "on" } else { "off" });
     value_change(&mut out, "Compressed swap", zram(old), zram(new));
 
+    value_change(&mut out, "NVIDIA driver", old.system.nvidia.as_deref(), new.system.nvidia.as_deref());
+
     if old.bedrock != new.bedrock {
         out.push(changed("Bedrock Linux", "settings changed"));
     }
@@ -139,6 +141,7 @@ pub fn requires_full_apply(new: &Manifest, current: Option<&Manifest>) -> bool {
         || old.display_manager != new.display_manager
         || old.system.kernel != new.system.kernel
         || old.system.zram != new.system.zram
+        || old.system.nvidia != new.system.nvidia
         || old.boot.is_some() != new.boot.is_some()
         || set(&old.services.system) != set(&new.services.system)
         || set(&old.services.user) != set(&new.services.user)

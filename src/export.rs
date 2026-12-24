@@ -200,6 +200,10 @@ fn capture() -> Value {
     if let Some(k) = detect_kernel(&installed) {
         system.insert("kernel".into(), json!(k));
     }
+    let nvidia = crate::graphics::capture(&installed);
+    if let Some((driver, _)) = &nvidia {
+        system.insert("nvidia".into(), json!(driver));
+    }
     if !system.is_empty() {
         m.insert("system".into(), Value::Object(system));
     }
@@ -242,6 +246,7 @@ fn capture() -> Value {
 
     // packages: explicit installs minus base + desktop-implied + kernel.
     let mut skip = base_packages();
+    skip.extend(nvidia.into_iter().flat_map(|(_, brought)| brought));
     if let Some(d) = desktop {
         skip.extend(desktop::implied_packages(d));
     }

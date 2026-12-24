@@ -1064,6 +1064,10 @@ pub struct System {
     /// Swap into compressed memory (zram). `false` turns it off again; unset
     /// leaves it as it is.
     pub zram: Option<bool>,
+    /// NVIDIA's driver: "auto" for the one this machine's card takes (on a
+    /// setup with a desktop, and nothing without a card), or "open", "580xx"
+    /// or "nouveau". See [`crate::graphics`].
+    pub nvidia: Option<String>,
 }
 
 impl System {

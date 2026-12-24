@@ -32,13 +32,14 @@ const STATE: &str = "/var/lib/manifest-os/history/applied.json";
 /// A managed file bigger than this isn't a config file someone edited.
 const LARGEST: usize = 1 << 20;
 /// The parts of `system` that are also changed from a desktop's settings.
-const SETTINGS: [(&str, &str); 6] = [
+const SETTINGS: [(&str, &str); 7] = [
     ("hostname", "Computer name"),
     ("locale", "Language"),
     ("timezone", "Time zone"),
     ("keyboard", "Keyboard layout"),
     ("keymap", "Console keymap"),
     ("kernel", "Kernel"),
+    ("nvidia", "NVIDIA driver"),
 ];
 
 /// What systemd fills in on a first boot where nothing was chosen. Nobody chose

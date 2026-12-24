@@ -16,6 +16,7 @@ use crate::windows as winapps;
 use crate::bedrock;
 use crate::boot;
 use crate::branding;
+use crate::graphics;
 use crate::hardware;
 use crate::defaults;
 use crate::desktop;
@@ -96,6 +97,7 @@ pub fn check(manifest: &Manifest) -> Result<()> {
     kernel::resolve(manifest.system.kernel.as_deref())?;
     desktop::resolve(manifest)?;
     system::check(&manifest.system)?;
+    graphics::check(manifest.system.nvidia.as_deref())?;
     repos::check(&manifest.repos.custom)?;
     users::check(&manifest.users)?;
     strata::check(&placement::strata(manifest)?)?;
@@ -116,6 +118,11 @@ pub fn packages(manifest: &Manifest) -> Result<(Vec<String>, Vec<&'static str>)>
     for tool in strata::host_tools(&placement::strata(manifest)?) {
         if !wanted.iter().any(|w| w == tool) {
             wanted.push(tool.into());
+        }
+    }
+    for p in graphics::packages(manifest, kernel) {
+        if !wanted.contains(&p) {
+            wanted.push(p);
         }
     }
     Ok((wanted, pacman::extra_repos(manifest, kernel)))
@@ -172,6 +179,11 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
         // build is 20-30 min, so an all-official install skips it entirely).
 
         run_hooks("pre_install", &manifest.pre_install, ctx)?;
+
+        if manifest.system.nvidia.is_some() {
+            step("Setting up the graphics driver");
+            graphics::apply(manifest, kernel, ctx)?;
+        }
 
         step("Installing packages");
         println!("  · kernel: {} ({})", kernel.display, kernel.package);
