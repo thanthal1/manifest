@@ -441,6 +441,7 @@ changes everything that uses it:
 manifest answers                    # the questions, and what you answered
 manifest answers accent=#ff8800     # change one, and do only what that needs
 manifest answers wifi_key           # be asked for it, as a secret has to be
+manifest answers system.timezone=Asia/Tokyo    # what every install asks can be changed too
 ```
 
 `--dry-run` shows what it would do, and `manifest rollback` goes back to the answers
@@ -457,6 +458,10 @@ from before. Some rules:
   `{{id}}`s.
 - What this machine said, such as `{{gpu}}`, is filled in and isn't a question.
 
+For a front-end, `--json` prints the questions and answers, and `--from FILE` (`-` for
+standard input) takes new ones as a JSON object by id. Hand a secret over that way:
+anyone on the computer can see a program's arguments.
+
 ## Display scaling & settings app
 
 `display.scale` scales the desktop, cursor and lock screen for HiDPI panels; set
@@ -464,7 +469,7 @@ it to `"{{scale}}"` to auto-detect from the panel resolution. A manifest can als
 expose a **`settings`** block — the same question format as `survey`, but for
 changing *after* the install with [`manifest answers`](#changing-an-answer-later),
 so a well-authored manifest can double as a settings panel (scale, accent colour,
-wallpaper, opacity, …). System Snapshots doesn't show them yet:
+wallpaper, opacity, …). Manifest OS's System Snapshots shows them with the answers:
 
 ```json
 "display":  { "scale": "{{scale}}" },
@@ -1158,7 +1163,7 @@ manifest diff    [<file.json>]             # preview what applying would change,
 manifest snapshot [<name>] [--dry-run]     # save what was changed by hand into this system's manifest
 manifest sync    <file.json> [--keep-apps]  # re-apply an edited manifest (full)
 manifest reconfigure <file.json>           # the same, doing no more than the edit needs
-manifest answers [<id>=<value> …] [--dry-run]   # what this system's manifest asks, or change an answer
+manifest answers [<id>=<value> …] [--from a.json] [--dry-run]   # what this system's manifest asks, or change an answer
 manifest current                           # print this system's manifest: the last one applied
 manifest history [--versions]              # applied manifests, or package-version snapshots
 manifest rollback [<ref> | N] [--dry-run]  # go back to an earlier manifest

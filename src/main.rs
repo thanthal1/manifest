@@ -247,6 +247,9 @@ enum Command {
     View {
         /// An entry's id: what going back to it would change.
         id: Option<String>,
+        /// Answers by id, as a JSON object: what giving them would change.
+        #[arg(long, conflicts_with = "id")]
+        answers: Option<String>,
     },
     /// The questions this system's manifest asks, and your answers. With `ID=VALUE`,
     /// change one: everything in the manifest that uses it follows, and only what
@@ -254,8 +257,11 @@ enum Command {
     Answers {
         /// `ID=VALUE`, or `ID` to be asked. As many as you like.
         changes: Vec<String>,
+        /// Take them from a JSON file, by id, or from standard input with `-`.
+        #[arg(long, value_name = "FILE")]
+        from: Option<String>,
         /// Print the questions and answers as JSON, for front-ends.
-        #[arg(long, conflicts_with = "changes")]
+        #[arg(long, conflicts_with_all = ["changes", "from"])]
         json: bool,
         /// Print every step without executing anything.
         #[arg(long)]
@@ -611,10 +617,16 @@ fn run() -> Result<()> {
             print!("{}", history::current_json().context("no manifest has been applied to this system yet")?);
             Ok(())
         }
-        Command::Answers { changes, json, dry_run } => manifest::answers::run(&changes, json, dry_run),
+        Command::Answers { changes, from, json, dry_run } => {
+            manifest::answers::run(&manifest::answers::Request { changes: &changes, from: from.as_deref(), json, dry_run })
+        }
         Command::Snapshot { name, dry_run } => history::snapshot(name.as_deref(), &Ctx::new(dry_run)),
-        Command::View { id } => {
-            println!("{}", history::view(id.as_deref())?);
+        Command::View { id, answers } => {
+            let view = match answers {
+                Some(answers) => history::view_answers(&answers)?,
+                None => history::view(id.as_deref())?,
+            };
+            println!("{view}");
             Ok(())
         }
         Command::Rollback { reference, dry_run } => {

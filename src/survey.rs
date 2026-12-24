@@ -38,6 +38,8 @@ pub struct Answers {
     machine: std::collections::BTreeSet<String>,
     /// What goes into the manifest's `answers`: the person's, but no secrets.
     pub(crate) kept: serde_json::Map<String, serde_json::Value>,
+    /// Whether anything is asked whose answer could be kept.
+    pub(crate) asks: bool,
     /// `settings` that nothing has a value for yet.
     open: Vec<Question>,
     /// The secrets that would be needed and aren't there.
@@ -275,7 +277,9 @@ pub(crate) fn resolve(raw: &str, given: &serde_json::Map<String, serde_json::Val
         } else {
             String::new()
         };
-        if q.qtype != "secret" && !(answer.is_empty() && open == Open::Recorded) {
+        // An older record says nothing of its answers, but one that was emptied is
+        // an answer.
+        if q.qtype != "secret" && (open != Open::Recorded || !answer.is_empty() || provided.contains_key(&q.id)) {
             let given = provided.get(&q.id).or(q.default.as_ref()).cloned();
             kept.insert(q.id.clone(), given.unwrap_or_else(|| typed(q, &answer)));
         }
@@ -284,7 +288,8 @@ pub(crate) fn resolve(raw: &str, given: &serde_json::Map<String, serde_json::Val
     }
     let lists = survey.iter().filter(|q| q.qtype == "multiselect").map(|q| q.id.clone()).collect();
     let own = values.keys().cloned().collect();
-    let mut answers = Answers { values, secrets, lists, own, machine: Default::default(), kept, open: open_settings, missing };
+    let asks = open != Open::Recorded && (!blocks.settings.is_empty() || survey.iter().any(|q| !is_standard(&q.id)));
+    let mut answers = Answers { values, secrets, lists, own, machine: Default::default(), kept, asks, open: open_settings, missing };
     if let Some(user) = main_user(raw, &answers) {
         answers.add_base_facts([(USER.to_string(), user)]);
     }
@@ -446,6 +451,33 @@ pub fn standard_questions(raw: &str) -> Vec<Question> {
         });
     }
     out
+}
+
+/// The `system` field a question every install asks is about.
+pub(crate) fn standard_field(id: &str) -> Option<&str> {
+    id.strip_prefix("system.")
+}
+
+/// The questions every install asks, for a system that's running, each with what
+/// the answer is: the manifest's, or what the `machine` has. One that's decided by
+/// a question of the manifest's own is left out.
+pub(crate) fn standard_now(root: &serde_json::Value, machine: impl Fn(&str) -> Option<String>) -> Vec<(Question, String)> {
+    standard_questions("{}")
+        .into_iter()
+        .filter_map(|mut q| {
+            let field = standard_field(&q.id)?;
+            let now = root["system"][field].as_str().map(String::from).or_else(|| machine(field))?;
+            if now.contains("{{") {
+                return None;
+            }
+            // What it is now is always a choice.
+            if !q.options.is_empty() && !q.options.contains(&now) {
+                q.options.insert(0, now.clone());
+            }
+            q.default = Some(now.clone().into());
+            Some((q, now))
+        })
+        .collect()
 }
 
 /// Write the answers to the questions every install asks into the raw
@@ -649,6 +681,7 @@ pub fn check_answers(
             continue;
         }
         let problem = match answers.get(&q.id) {
+            Some(v) if q.required && value_to_string(v).is_empty() => Some("this one is required".to_string()),
             Some(v) => validate(q, &value_to_string(v)).err().map(|e| e.to_string()),
             None if q.required && q.default.is_none() => Some("this one is required".to_string()),
             None => None,

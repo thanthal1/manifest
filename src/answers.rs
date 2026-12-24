@@ -290,22 +290,116 @@ fn shown(v: Option<&Value>) -> String {
     }
 }
 
-/// List this system's questions and their answers, or change some: `id=value`, or
-/// just `id` to be asked for it, as a secret has to be.
-pub fn run(changes: &[String], json: bool, dry_run: bool) -> Result<()> {
+/// A system's questions and their answers.
+pub(crate) struct Asked {
+    /// The manifest they're in, as it's recorded.
+    record: String,
+    pub questions: Vec<Question>,
+    /// What each answer is now. Secrets aren't known.
+    pub answers: Map<String, Value>,
+}
+
+/// Those of this system, in the manifest `record`.
+pub(crate) fn of(record: String) -> Result<Asked> {
+    let root: Value = serde_json::from_str(&record).context("reading the recorded manifest")?;
+    let mut questions = survey::changeable(&root)?;
+    // Before answers were kept, they were filled in where they went, and answering
+    // again would change nothing.
+    if !root["answers"].is_object() {
+        questions.clear();
+    }
+    let answers = current(&root, &questions);
+    // Under a heading of their own, after the survey's.
+    let settings: Vec<&str> = root["settings"].as_array().into_iter().flatten().filter_map(|q| q["id"].as_str()).collect();
+    for q in questions.iter_mut().filter(|q| q.section.is_none() && settings.contains(&q.id.as_str())) {
+        q.section = Some("Settings".into());
+    }
+    // A secret that isn't given stays what it is.
+    questions.iter_mut().filter(|q| q.qtype == "secret").for_each(|q| (q.required, q.default) = (false, None));
+    let mut asked = Asked { record, questions, answers };
+    // Reading what the machine has takes a moment, and is seldom needed.
+    let machine = std::cell::LazyCell::new(crate::export::capture_value);
+    for (q, now) in survey::standard_now(&root, |field| machine["system"][field].as_str().map(String::from)) {
+        asked.answers.insert(q.id.clone(), now.into());
+        asked.questions.push(q);
+    }
+    Ok(asked)
+}
+
+/// What a manifest comes to with other answers.
+pub(crate) struct Changed {
+    pub loaded: load::Loaded,
+    /// The answers that are new, by id.
+    pub new: Map<String, Value>,
+}
+
+impl Asked {
+    /// Answer some questions again. `None` if that's what the answers are.
+    pub fn change(&self, mut new: Map<String, Value>) -> Result<Option<Changed>> {
+        let mut all = self.answers.clone();
+        for (id, answer) in &new {
+            let q = question(&self.questions, id)?;
+            if let Some(problem) = survey::check_answer(q, answer) {
+                bail!("`{id}`: {problem}");
+            }
+            all.insert(id.clone(), answer.clone());
+        }
+        let asked = survey::asked(&self.questions, &all);
+        if let Some((q, _)) = self.questions.iter().zip(asked).find(|(q, asked)| !asked && new.contains_key(&q.id)) {
+            bail!("`{}` isn't asked with the other answers as they are, so it would change nothing", q.id);
+        }
+        // An answer can lead to a question that wasn't asked before.
+        let before = survey::check_answers(&self.questions, &self.answers);
+        if let Some(p) = survey::check_answers(&self.questions, &all).into_iter().find(|p| !before.contains(p)) {
+            bail!("`{}`: {}", p.id, p.message);
+        }
+        new.retain(|id, answer| self.answers.get(id) != Some(answer));
+        if new.is_empty() {
+            return Ok(None);
+        }
+        let mut root: Value = serde_json::from_str(&self.record)?;
+        let mut own = new.clone();
+        own.retain(|id, answer| {
+            let Some(field) = survey::standard_field(id) else { return true };
+            if !root["system"].is_object() {
+                root["system"] = Value::Object(Map::new());
+            }
+            root["system"][field] = answer.clone();
+            false
+        });
+        Ok(Some(Changed { loaded: load::again(&root.to_string(), &own)?, new }))
+    }
+}
+
+/// How `manifest answers` was called.
+pub struct Request<'a> {
+    /// `id=value`, or just `id` to be asked for it, as a secret has to be.
+    pub changes: &'a [String],
+    /// A JSON file with answers by id, or `-` for one on standard input, which a
+    /// front-end can hand a secret through.
+    pub from: Option<&'a str>,
+    pub json: bool,
+    pub dry_run: bool,
+}
+
+/// List this system's questions and their answers, or change some.
+pub fn run(request: &Request) -> Result<()> {
     history::current_json().context("no manifest has been applied to this system yet")?;
     // What was changed by hand stays: nobody asked to undo it.
-    let record = history::with_changes()?.0;
-    let root: Value = serde_json::from_str(&record).context("reading the recorded manifest")?;
-    let questions = survey::changeable(&root)?;
-    let mut answers = current(&root, &questions);
-    if changes.is_empty() {
-        return list(&questions, &answers, json);
+    let asked = of(history::with_changes()?.0)?;
+    if request.changes.is_empty() && request.from.is_none() {
+        return list(&asked.questions, &asked.answers, request.json);
     }
-    let mut new = Map::new();
-    for change in changes {
+    let mut new = match request.from {
+        Some("-") => {
+            serde_json::from_reader(std::io::stdin().lock()).context("reading the answers from standard input")?
+        }
+        Some(file) => survey::read_answers(std::path::Path::new(file))?,
+        None => Map::new(),
+    };
+    for change in request.changes {
         let (id, value) = change.split_once('=').map_or((change.as_str(), None), |(id, v)| (id.trim(), Some(v)));
-        let q = question(&questions, id)?;
+        let q = question(&asked.questions, id)?;
         let answer = match value {
             Some(_) if q.qtype == "secret" => {
                 bail!("`{id}` is a secret, and a command stays in the shell's history. Run `manifest answers {id}`, and it asks")
@@ -313,35 +407,26 @@ pub fn run(changes: &[String], json: bool, dry_run: bool) -> Result<()> {
             Some(v) => survey::typed(q, v),
             None => survey::typed(q, &survey::prompt_valid(q)?),
         };
-        if let Some(problem) = survey::check_answer(q, &answer) {
-            bail!("`{id}`: {problem}");
-        }
-        answers.insert(id.to_string(), answer.clone());
         new.insert(id.to_string(), answer);
     }
-    let asked = survey::asked(&questions, &answers);
-    if let Some((q, _)) = questions.iter().zip(asked).find(|(q, asked)| !asked && new.contains_key(&q.id)) {
-        bail!("`{}` isn't asked with the other answers as they are, so it would change nothing", q.id);
-    }
-    let was = current(&root, &questions);
-    new.retain(|id, answer| was.get(id) != Some(answer));
-    if new.is_empty() {
+    let Some(Changed { loaded, new }) = asked.change(new)? else {
         println!("Nothing to change: that's what the answers are.");
         return Ok(());
-    }
+    };
+    let mut labels = Vec::new();
     for (id, answer) in &new {
-        let q = question(&questions, id)?;
+        let q = question(&asked.questions, id)?;
         if q.qtype == "secret" {
             println!("  ~ {}: given again", q.label);
         } else {
-            println!("  ~ {}: {} → {}", q.label, shown(was.get(id)), shown(Some(answer)));
+            println!("  ~ {}: {} → {}", q.label, shown(asked.answers.get(id)), shown(Some(answer)));
         }
+        labels.push(q.label.as_str());
     }
-    let loaded = load::again(&record, &new)?;
     if let Some(note) = loaded.note() {
         println!("  · note: {note}");
     }
-    history::apply(&loaded.manifest, &loaded.recorded, None, &Ctx::new(dry_run))
+    history::apply_answers(&loaded.manifest, &loaded.recorded, &labels.join(", "), &Ctx::new(request.dry_run))
 }
 
 fn question<'a>(questions: &'a [Question], id: &str) -> Result<&'a Question> {
@@ -380,7 +465,8 @@ fn list(questions: &[Question], answers: &Map<String, Value>, json: bool) -> Res
         }
         let answer = if q.qtype == "secret" { "(a secret, which isn't kept)".into() } else { shown(answers.get(&q.id)) };
         println!("  {:<16} {}\n                   {}", q.id, answer, q.label);
-        if !q.options.is_empty() {
+        // Not every time zone there is.
+        if (1..=12).contains(&q.options.len()) {
             println!("                   one of: {}", q.options.join(", "));
         }
         example = example.or(Some(&q.id));
@@ -395,6 +481,46 @@ fn list(questions: &[Question], answers: &Map<String, Value>, json: bool) -> Res
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn map(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn answering_again() {
+        let mut root = setup();
+        root["system"] = json!({ "timezone": "{{tz}}", "locale": "en_GB.UTF-8", "keyboard": "gb" });
+        root["survey"].as_array_mut().unwrap().extend([
+            json!({ "id": "games", "type": "boolean", "label": "Games", "default": false }),
+            json!({ "id": "launcher", "type": "text", "label": "Launcher", "required": true, "when": { "games": true } }),
+            json!({ "id": "key", "type": "secret", "label": "Key", "required": true, "default": "x" }),
+        ]);
+        let asked = of(root.to_string()).unwrap();
+        // The time zone is the setup's own question here, so it isn't asked twice.
+        let ids: Vec<&str> = asked.questions.iter().map(|q| q.id.as_str()).collect();
+        assert_eq!(ids, ["tz", "color", "app", "games", "launcher", "key", "system.locale", "system.keyboard"]);
+        assert_eq!(asked.answers["system.keyboard"], json!("gb"));
+        assert!(!asked.answers.contains_key("key"));
+
+        let change = |v: Value| asked.change(map(v)).map(|c| c.map(|c| serde_json::from_str::<Value>(&c.loaded.recorded).unwrap()));
+        let now = change(json!({ "system.keyboard": "de", "color": "blue" })).unwrap().unwrap();
+        assert_eq!((&now["system"]["keyboard"], &now["answers"]["color"]), (&json!("de"), &json!("blue")));
+        assert!(now["answers"].get("system.keyboard").is_none());
+        assert!(change(json!({ "color": "red", "system.keyboard": "gb" })).unwrap().is_none());
+        let wrong = |v: Value| change(v).unwrap_err().to_string();
+        assert!(wrong(json!({ "launcher": "steam" })).contains("isn't asked"));
+        assert!(wrong(json!({ "games": true })).contains("`launcher`: this one is required"));
+        assert!(change(json!({ "games": true, "launcher": "steam" })).unwrap().is_some());
+
+        // One that's emptied stays that way.
+        root["survey"][2]["default"] = json!("vim");
+        let emptied = of(root.to_string()).unwrap().change(map(json!({ "app": "" }))).unwrap().unwrap();
+        assert_eq!(of(emptied.loaded.recorded).unwrap().answers["app"], json!(""));
+
+        // Before answers were kept, only the system's own could be changed.
+        root.as_object_mut().unwrap().remove("answers");
+        assert!(of(root.to_string()).unwrap().questions.iter().all(|q| survey::is_standard(&q.id)));
+    }
 
     fn after(written: &Value, edit: impl Fn(&mut Value)) -> Value {
         let filled: Value = serde_json::from_str(&load::filled(&written.to_string()).unwrap()).unwrap();

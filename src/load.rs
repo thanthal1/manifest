@@ -85,8 +85,9 @@ fn go(raw: &str, answers: &Map<String, Value>, open: Open) -> Result<Loaded> {
         conditions::settle(&mut record, &answered.facts(), &secrets);
     }
     if let Some(root) = record.as_object_mut() {
-        root.remove("answers");
-        if !answered.kept.is_empty() {
+        let had = root.remove("answers").is_some();
+        // Empty ones say that the answers aren't filled in, as they once were.
+        if had || answered.asks || !answered.kept.is_empty() {
             root.insert("answers".into(), Value::Object(answered.kept.clone()));
         }
     }

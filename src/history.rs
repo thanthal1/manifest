@@ -45,6 +45,15 @@ const UNFINISHED: &str = "unfinished ";
 /// Apply a manifest and record it, as `json`: `install`, `sync`, and with no
 /// `mode` `reconfigure`, which does as little as the edit needs.
 pub fn apply(manifest: &Manifest, json: &str, mode: Option<Mode>, ctx: &Ctx) -> Result<()> {
+    apply_as(manifest, json, mode, &apply_title(&manifest.meta.name, ctx), ctx)
+}
+
+/// Apply this system's manifest with other answers, to the questions `about`.
+pub fn apply_answers(manifest: &Manifest, json: &str, about: &str, ctx: &Ctx) -> Result<()> {
+    apply_as(manifest, json, None, &format!("answer {} — {}", tidy(about), stamp(ctx)), ctx)
+}
+
+fn apply_as(manifest: &Manifest, json: &str, mode: Option<Mode>, title: &str, ctx: &Ctx) -> Result<()> {
     install::check_here(manifest, ctx)?;
     let applied = current();
     keep_changes("applying a manifest", ctx)?;
@@ -57,7 +66,7 @@ pub fn apply(manifest: &Manifest, json: &str, mode: Option<Mode>, ctx: &Ctx) -> 
         }
         mode
     });
-    carry_out(manifest, json, mode, applied.as_ref(), &apply_title(&manifest.meta.name, ctx), false, ctx)
+    carry_out(manifest, json, mode, applied.as_ref(), title, false, ctx)
 }
 
 /// How much of `manifest` to apply on a system that has `now`.
@@ -450,7 +459,7 @@ pub struct Entry {
     /// ISO 8601.
     pub date: String,
     pub title: String,
-    /// `applied`, `saved` by someone, `kept` before an apply, `returned` to, or
+    /// `applied`, `answered` when that was with other answers, `saved` by someone, `kept` before an apply, `returned` to, or
     /// `unfinished`: only partly applied.
     /// Package versions are `versions`.
     pub kind: &'static str,
@@ -463,7 +472,7 @@ fn title_of(subject: &str) -> (&'static str, String) {
         return ("unfinished", title_of(rest).1);
     }
     let bare = subject.rsplit_once(" — ").map_or(subject, |(t, _)| t);
-    let kinds = [("apply ", "applied"), ("save ", "saved"), ("keep ", "kept"), ("rollback to ", "returned")];
+    let kinds = [("apply ", "applied"), ("answer ", "answered"), ("save ", "saved"), ("keep ", "kept"), ("rollback to ", "returned")];
     kinds
         .iter()
         .find_map(|(prefix, kind)| Some((*kind, bare.strip_prefix(prefix)?.to_string())))
@@ -491,16 +500,17 @@ pub fn view(id: Option<&str>) -> Result<Value> {
         if id.len() != 40 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
             bail!("not the id of an entry");
         }
-        let (old, now) = (resolved(&manifest_at(id)?)?, resolved(&json)?);
-        let changes = diff::compute(&old, Some(&now));
-        return Ok(serde_json::json!({ "changes": changes, "downloads": mode_from(&old, &now) == Mode::Sync }));
+        return Ok(difference(&resolved(&manifest_at(id)?)?, &resolved(&json)?));
     }
     let log = capture_git(&["log", "--format=%H%x09%cI%x09%s"]).unwrap_or_default();
     let now = resolved(&json)?;
+    let asked = crate::answers::of(json)?;
     let state = drift::remembered().unwrap_or_default();
     Ok(serde_json::json!({
         "name": now.meta.name,
         "desktop": now.desktop,
+        "questions": asked.questions,
+        "answers": asked.answers,
         "packages": now.packages.len(),
         "strata": crate::placement::strata(&now)?.iter().map(|s| &s.name).collect::<Vec<_>>(),
         "by_hand": by_hand,
@@ -513,6 +523,29 @@ pub fn view(id: Option<&str>) -> Result<Value> {
         "rolling": snapshot::rolling(),
         "restore_points": crate::restore::kept(),
     }))
+}
+
+/// What applying `new` over `now` would change, for a front-end to show.
+fn difference(new: &Manifest, now: &Manifest) -> Value {
+    let was = |f: &crate::manifest::FileSpec| now.unwritten.iter().find(|w| w.path == f.path).map(|w| &w.content);
+    let waiting: Vec<&String> = new.unwritten.iter().filter(|f| was(f) != Some(&f.content)).map(|f| &f.path).collect();
+    serde_json::json!({
+        "changes": diff::compute(new, Some(now)),
+        "downloads": mode_from(new, now) == Mode::Sync,
+        // Files that would change, but need a secret that isn't kept.
+        "waiting": waiting,
+    })
+}
+
+/// What other answers would change: [`view`] for `manifest answers`. `new` is a
+/// JSON object of answers by id. No secrets: anyone can see what a program was
+/// called with.
+pub fn view_answers(new: &str) -> Result<Value> {
+    let new = serde_json::from_str(new).context("reading the answers")?;
+    let (json, _) = with_changes()?;
+    let now = resolved(&json)?;
+    let changed = crate::answers::of(json)?.change(new)?;
+    Ok(difference(changed.as_ref().map_or(&now, |c| &c.loaded.manifest), &now))
 }
 
 // ---------------------------------------------------------------------------
