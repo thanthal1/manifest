@@ -592,6 +592,8 @@ host kernel, not a VM), composited into your Wayland session.
 
 A **lazy lifecycle** keeps it out of your way: nothing runs at boot, Android
 starts on the first app launch and auto-stops after `idle_minutes` unused.
+On GNOME and Plasma, which don't say whether one of its windows is open, it stays
+running once started (`waydroid session stop` stops it).
 `android-install <apk | .apkm/.apks/.xapk | fdroid-id>` installs single APKs,
 APKMirror split bundles, or F-Droid ids — and those file types open-to-install.
 F-Droid is set up in-container as an app store.

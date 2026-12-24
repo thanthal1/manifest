@@ -843,18 +843,17 @@ fn mime_xml() -> &'static str {
 /// The "Install with Wine" handler for `.exe`/`.msi`. Like the others it Execs
 /// the shared GUI wrapper, so it works with or without a terminal.
 fn windows_handler_desktop() -> &'static str {
-    "[Desktop Entry]
-     Type=Application
-     Name=Install with Wine (Windows app)
-     Comment=Run or install a Windows program using Wine
-     Exec=/usr/local/bin/manifest-install-gui %f
-     TryExec=/usr/local/bin/manifest-install-gui
-     Icon=wine
-     Terminal=false
-     Categories=System;
-     MimeType=application/x-ms-dos-executable;application/x-msdownload;application/x-msi;application/vnd.microsoft.portable-executable;
-     NoDisplay=false
-"
+    "[Desktop Entry]\n\
+     Type=Application\n\
+     Name=Install with Wine (Windows app)\n\
+     Comment=Run or install a Windows program using Wine\n\
+     Exec=/usr/local/bin/manifest-install-gui %f\n\
+     TryExec=/usr/local/bin/manifest-install-gui\n\
+     Icon=wine\n\
+     Terminal=false\n\
+     Categories=System;\n\
+     MimeType=application/x-ms-dos-executable;application/x-msdownload;application/x-msi;application/vnd.microsoft.portable-executable;\n\
+     NoDisplay=false\n"
 }
 
 fn mime_handler_desktop() -> &'static str {
@@ -946,14 +945,13 @@ fn idle_script(minutes: u32) -> String {
          ACT=\"${{XDG_STATE_HOME:-$HOME/.local/state}}/waydroid-activity\"\n\
          # Nothing running → nothing to do.\n\
          waydroid status 2>/dev/null | grep -qi 'session.*running' || exit 0\n\
-         # Any Waydroid window open right now? (best-effort per compositor.)\n\
-         open=unknown\n\
-         if command -v hyprctl >/dev/null 2>&1; then\n  \
-           hyprctl clients -j 2>/dev/null | grep -qi waydroid && open=yes || open=no\n\
-         elif command -v swaymsg >/dev/null 2>&1; then\n  \
-           swaymsg -t get_tree 2>/dev/null | grep -qi waydroid && open=yes || open=no\n\
-         elif command -v niri >/dev/null 2>&1; then\n  \
-           niri msg windows 2>/dev/null | grep -qi waydroid && open=yes || open=no\n\
+         # Any Waydroid window open right now? Only the compositor that's running\n\
+         # answers. With none that can be asked (GNOME, Plasma) it may well be in\n\
+         # use, and stopping it would close the app under someone.\n\
+         asked() {{ command -v \"$1\" >/dev/null 2>&1 && windows=$(\"$@\" 2>/dev/null) && [ -n \"$windows\" ]; }}\n\
+         open=yes\n\
+         if asked hyprctl clients -j || asked swaymsg -t get_tree || asked niri msg windows; then\n  \
+           printf '%s' \"$windows\" | grep -qi waydroid || open=no\n\
          fi\n\
          if [ \"$open\" = yes ]; then\n  \
            mkdir -p \"$(dirname \"$ACT\")\"; : > \"$ACT\"; exit 0   # in use → keep alive\n\
