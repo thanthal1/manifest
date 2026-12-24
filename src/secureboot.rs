@@ -98,6 +98,7 @@ fn grub_label(ctx: &Ctx) -> Result<String> {
 
 /// GRUB as one file with everything it needs inside, over the one grub-install
 /// made. Its first settings only find the real ones, which stay in `/boot`.
+/// `fonts` at the top is the one place it takes a font from with Secure Boot on.
 pub fn build_grub(to: &str, ctx: &Ctx) -> Result<()> {
     let label = grub_label(ctx)?;
     ctx.shell(&build_script(to, &label), true).context("building GRUB for Secure Boot")
@@ -113,12 +114,11 @@ locked=$(grub-probe --target=cryptodisk_uuid /boot/grub 2>/dev/null || true)
 {{
     for id in $locked; do echo "cryptomount -u $id"; done
     echo "search --no-floppy --fs-uuid --set=root $uuid"
-    echo "loadfont unicode"
     echo "set prefix=(\$root)$(grub-mkrelpath /boot/grub)"
     echo "configfile \$prefix/grub.cfg"
 }} > "$first"
 grub-mkstandalone -O x86_64-efi -o {to} --sbat={label} --modules="{GRUB_MODULES}" --install-modules="{GRUB_MODULES}" \
-    --fonts=unicode --locales= --themes= "boot/grub/grub.cfg=$first""#,
+    --fonts= --locales= --themes= "boot/grub/grub.cfg=$first" "fonts/unicode.pf2=/usr/share/grub/unicode.pf2""#,
         to = quote(to),
         label = quote(label),
     )
