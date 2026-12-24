@@ -230,6 +230,9 @@ pub fn resolve(manifest: &mut Manifest, facts: &Facts) {
         if manifest.theme.is_none() {
             manifest.theme = ov.theme;
         }
+        if let Some(disk) = ov.disk {
+            manifest.disk.get_or_insert_default().fill(disk);
+        }
     }
 
     // 2) Per-file `when` (including files just merged from overlays).

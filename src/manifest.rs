@@ -22,6 +22,10 @@ pub struct Manifest {
     #[serde(default)]
     pub system: System,
 
+    /// What kind of disk the system is on, or would like. An installer reads it;
+    /// no apply changes a disk. See [`crate::disk`].
+    pub disk: Option<crate::disk::Disk>,
+
     #[serde(default)]
     pub repos: Repos,
 
@@ -367,6 +371,8 @@ pub struct Conditional {
     pub desktop: Option<String>,
     /// Set the theme only if the base manifest didn't already choose one.
     pub theme: Option<Theme>,
+    /// Asks for what the base manifest doesn't say about the disk.
+    pub disk: Option<crate::disk::Disk>,
 }
 
 /// A config fragment to insert into an existing file:

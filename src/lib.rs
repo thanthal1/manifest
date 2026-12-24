@@ -18,6 +18,7 @@ pub mod defaults;
 pub mod describe;
 pub mod desktop;
 pub mod diff;
+pub mod disk;
 pub mod dotfiles;
 pub mod drift;
 pub mod exec;

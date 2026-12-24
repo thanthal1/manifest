@@ -83,6 +83,7 @@ pub fn check(manifest: &Manifest) -> Result<()> {
     desktop::resolve(manifest)?;
     system::check(&manifest.system)?;
     restore::check(manifest)?;
+    crate::disk::check(manifest.disk.as_ref())?;
     graphics::check(manifest.system.nvidia.as_deref())?;
     pacman::check_repos(&manifest.repos)?;
     users::check(&manifest.users)?;
@@ -155,6 +156,9 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
         for w in advice::warnings_here(manifest) {
             println!("  · warning: {w}\n");
         }
+    }
+    if let Some(note) = crate::disk::mismatch(manifest.disk.as_ref()) {
+        println!("  · note: {note}\n");
     }
 
     // The manifest's primary account — user-level config files (theme,

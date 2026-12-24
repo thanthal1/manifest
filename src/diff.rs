@@ -57,6 +57,7 @@ pub const OTHER_SYSTEMS: &str = "Other systems in the boot menu";
 pub const SECURE_BOOT: &str = "Secure Boot";
 pub const ROLLING: &str = "Always the newest";
 pub const SNAPSHOT: &str = "Arch's packages as of";
+pub(crate) const DISK: &str = "Disk";
 /// Stands in for a value that isn't set.
 const NONE: &str = "(none)";
 
@@ -86,6 +87,11 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
     value_change(&mut out, "Time zone", old.system.timezone.as_deref(), new.system.timezone.as_deref());
     value_change(&mut out, "Keyboard layout", old.system.keyboard.as_deref(), new.system.keyboard.as_deref());
     value_change(&mut out, "Console keymap", old.system.keymap.as_deref(), new.system.keymap.as_deref());
+
+    // Saying nothing of the disk takes nothing away.
+    if let (Some(old), Some(new)) = (&old.disk, &new.disk) {
+        out.extend(crate::disk::changes(old, new).iter().map(|c| changed(DISK, c)));
+    }
 
     let zram = |m: &Manifest| m.system.zram.map(|on| if on { "on" } else { "off" });
     value_change(&mut out, SWAP, zram(old), zram(new));
@@ -205,6 +211,8 @@ pub fn needs(new: &Manifest, old: &Manifest) -> Need {
         theme: _,
         display: _,
         bedrock: _,
+        // No apply changes a disk.
+        disk: _,
         // These say what's in the others, and don't do anything themselves.
         schema_version: _,
         meta: _,
@@ -399,7 +407,8 @@ pub fn run(new: &Manifest, current: Option<&Manifest>) {
             ChangeKind::Removed => "-",
             ChangeKind::Changed => "~",
         };
-        println!("  {sign} {}: {}", c.category, c.detail);
+        let how = if c.category == DISK { " (only with a new install)" } else { "" };
+        println!("  {sign} {}: {}{how}", c.category, c.detail);
     }
     println!("\nRun `manifest sync <file>` to apply. Services and administrators (sudo) that are removed (-)");
     println!("are switched off. Anything else stays, and `manifest diff` lists it from then on.");

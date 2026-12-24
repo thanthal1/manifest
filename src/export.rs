@@ -220,6 +220,10 @@ fn capture() -> Value {
         m.insert("system".into(), Value::Object(system));
     }
 
+    if let Some(disk) = crate::disk::capture() {
+        m.insert("disk".into(), json!(disk));
+    }
+
     // repos.
     let mut repos = Map::new();
     if pacman_conf_has("[multilib]") {

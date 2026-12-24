@@ -49,8 +49,9 @@ The core install flow:
 | Enable services | systemd system + user units |
 | `post_install` hooks | author shell, run last |
 
-> Network, disk, partitioning and filesystem are **not** the manifest's job —
-> they belong to [Manifest OS's installer](https://github.com/thanthal1/manifest-os#the-installer-and-the-iso).
+> Setting up the network and the disk is **not** the manifest's job. It can say
+> what kind of disk a system is on ([The disk](#the-disk)), but no apply changes
+> one: partitioning and formatting belong to [Manifest OS's installer](https://github.com/thanthal1/manifest-os#the-installer-and-the-iso).
 
 ## Contents
 
@@ -58,7 +59,7 @@ The core install flow:
 - Setting up the system: [Bootloader](#bootloader) ·
   [Dotfiles](#dotfiles) · [Declarative config](#declarative-config-instead-of-hooks) ·
   [Theme, wallpaper and keybindings](#theme-wallpaper-and-keybindings) ·
-  [System basics](#system-basics) · [Kernels](#kernels-always-one-switchable) ·
+  [System basics](#system-basics) · [The disk](#the-disk) · [Kernels](#kernels-always-one-switchable) ·
   [NVIDIA cards](#nvidia-cards) ·
   [Desktops](#desktops-one-field-full-setup)
 - Making it adapt: [Adaptive manifests](#adaptive-manifests-variables-conditions-machine-detection) ·
@@ -131,6 +132,7 @@ Every top-level field:
 | `dotfiles` | git repos placed into `$HOME` file by file | [Dotfiles](#dotfiles) |
 | `users`, `files`, `snippets`, `flatpak`, `defaults` | accounts, whole files, fragments of files, Flatpak apps, default apps | [Declarative config](#declarative-config-instead-of-hooks) |
 | `theme`, `wallpaper`, `keybindings` | one look and one set of shortcuts on any desktop | [Theme, wallpaper and keybindings](#theme-wallpaper-and-keybindings) |
+| `disk` | what kind of disk it's on: a wish to an installer, and then a record | [The disk](#the-disk) |
 | `variables`, `survey`, `detect`, `conditional`, `conditional_packages` | adapt to the machine and the person | [Adaptive manifests](#adaptive-manifests-variables-conditions-machine-detection) |
 | `display`, `settings` | HiDPI scale, and a settings panel after install | [Display scaling](#display-scaling--settings-app) |
 | `login` | the login screen | [Login screen](#login-screen) |
@@ -423,7 +425,8 @@ being a fixed snapshot:
 - **`conditional`** — a slice of manifest applied only when its `when`
   holds. It can carry `packages`, `files`, `services`, `snippets`,
   `keybindings`, `flatpak` and hooks. It can also choose a `desktop` or
-  `theme`, but only when the base manifest didn't already set one.
+  `theme`, but only when the base manifest didn't already set one, and fill in
+  what the base says nothing about in [`disk`](#the-disk).
   `conditional_packages` (`{ "if": "gpu == nvidia", "packages": […] }`) is
   the older, packages-only form.
 
@@ -796,6 +799,37 @@ resets a machine's time zone. A survey can't use `system.` ids of its own.
 the manifest an install with those answers applies: every `{{id}}` filled in
 and the region answers in `system`, asking nothing. An installer's review page
 shows that, rather than the file the person picked.
+
+## The disk
+
+```json
+"disk": { "filesystem": "btrfs", "encrypted": true, "separate_home": false, "swap_gb": 8 }
+```
+
+What kind of disk the system is on. Every field is optional: `filesystem` is
+`ext4`, `btrfs` or `xfs`, and `swap_gb` is the size of a swap partition (`0` for none). A manifest
+is shared, so it can't name a device, and the passphrase isn't in it.
+
+**Making a filesystem erases it, so no apply ever changes a disk.** The block does
+two other things:
+
+- **Before an install, it's a wish.** An installer starts from it, and the person
+  has the last word. `manifest::disk::wanted(raw, answers)` is what it reads. A
+  question can decide it, so that people are asked what they want and not which
+  filesystem:
+
+  ```json
+  "survey": [{ "id": "work", "type": "boolean", "label": "Will this computer have work files on it?" }],
+  "conditional": [{ "when": { "work": true }, "disk": { "encrypted": true } }]
+  ```
+
+  What the manifest itself says about a field comes before a `conditional`.
+- **On a running system, it's a record.** Whatever the engine records says what the
+  disk is, so the system's own manifest installs the same kind again. If the disk
+  is changed later (encrypted in place, converted to btrfs), `manifest diff` shows
+  it as a change made by hand, and `manifest snapshot` or the next apply writes it
+  into the manifest. A manifest that describes another disk can still be applied:
+  it says so, and the disk stays.
 
 ## Kernels (always one, switchable)
 

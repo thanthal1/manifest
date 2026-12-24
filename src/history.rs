@@ -388,7 +388,8 @@ fn look() -> Result<Now> {
             let mut root: Value = serde_json::from_str(&json).context("reading the recorded manifest")?;
             // First the strata someone added, so packages have a place to go.
             export::add_missing_strata(&mut root, &captured);
-            let changes = drift::fold(&mut root, &captured);
+            let mut changes = drift::fold(&mut root, &captured);
+            changes.extend(crate::disk::fold(&mut root, &captured));
             (root, changes)
         }
         None => (captured.clone(), Vec::new()),
@@ -531,7 +532,7 @@ fn commit(manifest_json: &str, message: &str, always: bool, seen: Option<&Value>
 /// to be recorded `always`. Returns whether it was.
 fn write_entry(manifest_json: &str, message: &str, always: bool, ctx: &Ctx) -> Result<bool> {
     ensure_repo(ctx)?;
-    ctx.write_root(&format!("{DIR}/{FILE}"), &scrub_secrets(manifest_json)?)?;
+    ctx.write_root(&format!("{DIR}/{FILE}"), &crate::disk::note(&scrub_secrets(manifest_json)?)?)?;
     ctx.sudo("git", &["-C", DIR, "add", FILE])?;
     // `diff --cached --quiet` exits 0 when nothing is staged-different.
     if !always && ctx.sudo_check("git", &["-C", DIR, "diff", "--cached", "--quiet"]) {

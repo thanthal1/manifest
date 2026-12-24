@@ -159,10 +159,7 @@ struct Place {
 
 /// The computer's parts, or why it can't have restore points.
 fn here(esp: &str) -> Result<Place> {
-    let find = |what: &str, path: &str| -> String {
-        let out = Command::new("findmnt").args(["-nvo", what, "-T", path]).output();
-        out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
-    };
+    let find = crate::disk::mounted;
     let (fstype, options) = (find("FSTYPE", "/"), find("OPTIONS", "/"));
     if fstype != "btrfs" {
         bail!("they need btrfs, and this system is on {fstype}");
