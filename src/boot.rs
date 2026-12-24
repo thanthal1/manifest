@@ -193,7 +193,9 @@ fn grub(boot: &Boot, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
         pkgs.push("efibootmgr");
     }
     if boot.other_systems == Some(true) {
-        pkgs.push("os-prober");
+        // It looks into the other partitions with grub-mount, which needs fuse3.
+        // Without it, it finds nothing, and says nothing.
+        pkgs.extend(["os-prober", "fuse3"]);
     }
     crate::pacman::ensure(&pkgs, ctx)?;
 

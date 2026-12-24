@@ -191,6 +191,9 @@ too) by a service that watches `/boot`.
 
 - Some computers have a firmware setting for this: “Allow Microsoft 3rd party
   UEFI CA”. It has to be on, or shim itself doesn't start.
+- To stop using it, turn Secure Boot off in the firmware first. With it on, a
+  manifest whose `boot` doesn't have `secure_boot` is refused, because the
+  computer wouldn't start again.
 - The initramfs and the boot menu's settings aren't checked, as in most
   distributions. Encrypt the disk if someone else can get at the computer.
 - A GRUB update doesn't change the signed copy. Run `manifest sync` after one:

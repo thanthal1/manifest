@@ -142,6 +142,7 @@ fn apply(manifest: &Manifest, ctx: &Ctx, mode: Mode) -> Result<()> {
     check(manifest)?;
     let strata = placement::strata(manifest)?;
     strata::check_here(&strata, ctx)?;
+    crate::secureboot::check_here(manifest.boot.as_ref(), ctx)?;
     let m = &manifest.meta;
     let full = mode.full();
     let verb = match mode {

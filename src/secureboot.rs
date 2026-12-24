@@ -22,7 +22,8 @@
 //! not a defence against someone who can write to `/boot`.
 
 use crate::exec::{quote, Ctx, GET};
-use anyhow::{Context, Result};
+use crate::manifest::Boot;
+use anyhow::{bail, Context, Result};
 use std::path::Path;
 
 /// Shim and its key manager. To update: take both from one Debian release, check
@@ -161,6 +162,22 @@ pub fn finish(esp: &str, loader: &str, ctx: &Ctx) -> Result<()> {
         let _ = ctx.sudo("systemctl", &["start", "manifest-sign-kernels.path"]);
     }
     enroll(ctx)
+}
+
+/// Refuse a manifest that would put an unsigned boot loader where Secure Boot is
+/// on: the computer wouldn't start again. One without `boot` changes nothing.
+pub fn check_here(boot: Option<&Boot>, ctx: &Ctx) -> Result<()> {
+    if ctx.dry_run || !locks_out(boot, Path::new(WATCH).exists() && on()) {
+        return Ok(());
+    }
+    bail!(
+        "Secure Boot is on, and this manifest doesn't set `boot.secure_boot`, so this computer wouldn't start again. \
+         Set it to true, or turn Secure Boot off in the firmware settings first"
+    )
+}
+
+fn locks_out(boot: Option<&Boot>, in_use: bool) -> bool {
+    in_use && boot.is_some_and(|b| b.secure_boot != Some(true))
 }
 
 /// Whether [`finish`] was done here and `boot.secure_boot` is gone since.
@@ -425,6 +442,17 @@ pub fn on() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_system_that_relies_on_it_isnt_locked_out() {
+        let boot = |json| serde_json::from_str::<Boot>(json).unwrap();
+        let without = boot(r#"{"loader":"grub"}"#);
+        assert!(locks_out(Some(&without), true));
+        assert!(locks_out(Some(&boot(r#"{"loader":"grub","secure_boot":false}"#)), true));
+        assert!(!locks_out(Some(&boot(r#"{"loader":"grub","secure_boot":true}"#)), true));
+        assert!(!locks_out(Some(&without), false));
+        assert!(!locks_out(None, true));
+    }
 
     fn shell_accepts(script: &str) {
         let out = std::process::Command::new("sh").args(["-n", "-c", script]).output().unwrap();
