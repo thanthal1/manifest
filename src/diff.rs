@@ -137,10 +137,17 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
     // By name only: what's in a file is nobody's business but root's.
     let (files_old, files_new) = (files_of(old), files_of(new));
     let paths = |files: &[FileSpec]| files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
-    list_changes(&mut out, "Files", &paths(&files_old), &paths(&files_new));
+    // One that can't be written now is still the manifest's.
+    let all = |m: &Manifest, files: &[FileSpec]| {
+        let aside = files::in_home_of(m.users.first().map(|u| u.name.as_str()), &m.unwritten);
+        [paths(files), paths(&aside)].concat()
+    };
+    let (all_old, all_new) = (all(old, &files_old), all(new, &files_new));
+    list_changes(&mut out, "Files", &all_old, &all_new);
     for f in &files_new {
         let was = files_old.iter().find(|o| o.path == f.path);
-        if was.is_some_and(|o| (&o.content, &o.source, &o.mode, &o.owner) != (&f.content, &f.source, &f.mode, &f.owner)) {
+        let given = was.is_none() && all_old.contains(&f.path);
+        if given || was.is_some_and(|o| (&o.content, &o.source, &o.mode, &o.owner) != (&f.content, &f.source, &f.mode, &f.owner)) {
             out.push(changed("Files", &f.path));
         }
     }
@@ -219,6 +226,8 @@ pub fn needs(new: &Manifest, old: &Manifest) -> Need {
         variables: _,
         survey: _,
         settings: _,
+        answers: _,
+        unwritten: _,
         conditional_packages: _,
         conditional: _,
         detect: _,

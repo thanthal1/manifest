@@ -18,7 +18,8 @@
 use crate::diff::{Change, ChangeKind, Dropped};
 use crate::exec::Ctx;
 use crate::manifest::{FileSpec, Manifest};
-use crate::{brl, export, files, history, placement};
+use crate::answers::{relined, replaces_a_secret};
+use crate::{brl, export, files, history, load, placement};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -320,8 +321,13 @@ fn merge(root: &mut Value, then: Option<&State>, now: &State) -> Vec<Change> {
 
     for (i, f) in managed(&manifest) {
         let (Some(was), Some(is)) = (then.files.get(&f.path), now.files.get(&f.path)) else { continue };
-        if was != is && root["files"][i]["content"].as_str() != Some(is) {
-            root["files"][i]["content"] = json!(is);
+        // Lines nobody edited stay what the manifest has, which for a secret isn't
+        // what's in the file.
+        let now = relined(root["files"][i]["content"].as_str().unwrap_or_default(), was, is);
+        if was != is && root["files"][i]["content"].as_str() != Some(&now) {
+            if !replaces_a_secret(root, root["files"][i]["content"].as_str().unwrap_or_default(), &now) {
+                root["files"][i]["content"] = json!(now);
+            }
             note(ChangeKind::Changed, "Files", f.path);
         }
     }
@@ -385,7 +391,7 @@ pub fn remember(
     ctx: &Ctx,
 ) -> anyhow::Result<()> {
     let seen = seen.map_or_else(|| Cow::Owned(export::capture_value()), Cow::Borrowed);
-    let state = State { left, unfinished, ..State::now(&Manifest::from_str(applied)?, &seen) };
+    let state = State { left, unfinished, ..State::now(&Manifest::from_str(&load::filled(applied)?)?, &seen) };
     ctx.write_root(STATE, &(serde_json::to_string(&state)? + "\n"))
 }
 
@@ -402,7 +408,7 @@ pub fn remember_new_strata(applied: &str, ctx: &Ctx) -> anyhow::Result<()> {
         return Ok(());
     };
     let before = state.packages.len();
-    for (name, p) in State::now(&Manifest::from_str(applied)?, &export::capture_value()).packages {
+    for (name, p) in State::now(&Manifest::from_str(&load::filled(applied)?)?, &export::capture_value()).packages {
         state.packages.entry(name).or_insert(p);
     }
     if state.packages.len() == before {

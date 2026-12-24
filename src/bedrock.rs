@@ -121,7 +121,7 @@ fn pin_of(line: &str) -> Option<(String, String)> {
 pub fn after_conversion(ctx: &Ctx) -> Result<()> {
     let applied = history::current_json().context("no manifest has been applied to this system yet")?;
     // Loaded, not just read: its conditions may add strata.
-    let manifest = load::load(&applied, &Default::default(), false)?.manifest;
+    let manifest = load::again(&applied, &Default::default())?.manifest;
     if !std::path::Path::new(CONF).exists() {
         bail!("this isn't a Bedrock Linux system: there's no {CONF}");
     }

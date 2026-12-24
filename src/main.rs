@@ -248,6 +248,19 @@ enum Command {
         /// An entry's id: what going back to it would change.
         id: Option<String>,
     },
+    /// The questions this system's manifest asks, and your answers. With `ID=VALUE`,
+    /// change one: everything in the manifest that uses it follows, and only what
+    /// that needs is done. With just an `ID` it asks, as it does for a secret.
+    Answers {
+        /// `ID=VALUE`, or `ID` to be asked. As many as you like.
+        changes: Vec<String>,
+        /// Print the questions and answers as JSON, for front-ends.
+        #[arg(long, conflicts_with = "changes")]
+        json: bool,
+        /// Print every step without executing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Print this system's manifest: the last one applied, as recorded in the
     /// history, with passwords blanked. Needs root, since a manifest can hold
     /// secrets of its own.
@@ -598,6 +611,7 @@ fn run() -> Result<()> {
             print!("{}", history::current_json().context("no manifest has been applied to this system yet")?);
             Ok(())
         }
+        Command::Answers { changes, json, dry_run } => manifest::answers::run(&changes, json, dry_run),
         Command::Snapshot { name, dry_run } => history::snapshot(name.as_deref(), &Ctx::new(dry_run)),
         Command::View { id } => {
             println!("{}", history::view(id.as_deref())?);
@@ -876,7 +890,20 @@ fn load_manifest(
     let raw = std::fs::read_to_string(file)
         .with_context(|| format!("reading manifest at {}", file.display()))?;
     let answers = answers.map(survey::read_answers).transpose()?.unwrap_or_default();
-    let loaded = load::load(&raw, &answers, std::io::stdin().is_terminal())?;
+    let ask = std::io::stdin().is_terminal();
+    let loaded = match manifest::answers::from_before(&raw, &answers) {
+        Some(before) => {
+            if !before.is_empty() {
+                let ids: Vec<&str> = before.keys().map(String::as_str).collect();
+                eprintln!("  · your answers from before are used again: {}", ids.join(", "));
+            }
+            load::load_again(&raw, before, &answers, ask)?
+        }
+        None => load::load(&raw, &answers, ask)?,
+    };
+    if let Some(note) = loaded.note() {
+        eprintln!("  · note: {note}");
+    }
     Ok((loaded.manifest, loaded.recorded))
 }
 

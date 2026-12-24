@@ -34,6 +34,28 @@ pub struct Answers {
     /// The survey's and `variables`' ids: what the manifest's author or the
     /// person decided, as opposed to the detected facts added later.
     own: std::collections::BTreeSet<String>,
+    /// The ids that say something about this machine and not the manifest.
+    machine: std::collections::BTreeSet<String>,
+    /// What goes into the manifest's `answers`: the person's, but no secrets.
+    pub(crate) kept: serde_json::Map<String, serde_json::Value>,
+    /// `settings` that nothing has a value for yet.
+    open: Vec<Question>,
+    /// The secrets that would be needed and aren't there.
+    pub(crate) missing: Vec<String>,
+}
+
+/// What to do about a question nobody answered.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Open {
+    /// Ask on the terminal.
+    Ask,
+    /// It's an error if it's required.
+    Refuse,
+    /// The same setup was applied before: ask or refuse, but a secret stays what
+    /// it is.
+    Before { ask: bool },
+    /// It's a manifest that was recorded. An older one has its answers filled in.
+    Recorded,
 }
 
 impl Answers {
@@ -84,6 +106,34 @@ impl Answers {
             self.values.entry(k).or_insert(v);
         }
     }
+
+    /// [`Answers::add_base_facts`], for what's so on this machine only.
+    pub(crate) fn add_machine_facts(&mut self, facts: impl IntoIterator<Item = (String, String)>) {
+        for (k, v) in facts {
+            if !self.values.contains_key(&k) && !self.missing.contains(&k) {
+                self.machine.insert(k.clone());
+                self.values.insert(k, v);
+            }
+        }
+    }
+
+    /// Answer the `settings` nothing has a value for: what the machine says, or
+    /// their default. It's an answer like any other, so it can be changed.
+    pub(crate) fn settle_settings(&mut self) {
+        for q in std::mem::take(&mut self.open) {
+            let said = self.values.get(&q.id).map(|v| typed(&q, v));
+            if let Some(v) = said.or_else(|| q.default.clone()) {
+                self.machine.remove(&q.id);
+                self.values.insert(q.id.clone(), value_to_string(&v));
+                self.kept.insert(q.id, v);
+            }
+        }
+    }
+
+    /// The secrets that were given.
+    pub(crate) fn secrets(&self) -> std::collections::BTreeSet<String> {
+        self.secrets.iter().filter(|s| self.values.contains_key(*s)).cloned().collect()
+    }
 }
 
 /// Parse the `variables` and `survey` blocks out of the raw manifest (ignoring
@@ -94,7 +144,7 @@ impl Answers {
 /// prompting. They seed the substitution map first; a survey answer with the
 /// same id overrides its variable (interactive input beats a static default).
 pub fn answer(raw: &str, answers: &serde_json::Map<String, serde_json::Value>, interactive: bool) -> Result<Answers> {
-    resolve(raw, answers.iter().map(|(k, v)| (k.clone(), v.clone())).collect(), interactive)
+    resolve(raw, answers, if interactive { Open::Ask } else { Open::Refuse })
 }
 
 /// Read an `--answers` file.
@@ -113,25 +163,49 @@ pub fn render(raw: &str, answers: &serde_json::Map<String, serde_json::Value>) -
     fill_standard(&substitute(raw, &resolved), &resolved)
 }
 
-fn resolve(raw: &str, provided: HashMap<String, serde_json::Value>, interactive: bool) -> Result<Answers> {
+pub(crate) fn resolve(raw: &str, given: &serde_json::Map<String, serde_json::Value>, open: Open) -> Result<Answers> {
+    let interactive = matches!(open, Open::Ask | Open::Before { ask: true });
     #[derive(serde::Deserialize)]
     struct Blocks {
+        #[serde(default)]
+        users: serde_json::Value,
         #[serde(default)]
         survey: Vec<Question>,
         #[serde(default)]
         variables: std::collections::BTreeMap<String, serde_json::Value>,
+        #[serde(default)]
+        settings: Vec<Question>,
+        #[serde(default)]
+        answers: serde_json::Map<String, serde_json::Value>,
     }
     let blocks = serde_json::from_str::<Blocks>(raw).context("reading variables/survey blocks")?;
+    // The manifest's own `answers` are from an earlier time.
+    let mut provided = blocks.answers;
+    provided.extend(given.iter().map(|(k, v)| (k.clone(), v.clone())));
     let mut survey = blocks.survey;
     check_survey(&survey)?;
+    passwords_are_secrets(&mut survey, &blocks.users);
     survey.extend(standard_questions(raw));
 
     let mut values = HashMap::new();
     let mut secrets = Vec::new();
+    let (mut kept, mut missing) = (serde_json::Map::new(), Vec::new());
+    let mut open_settings = Vec::new();
 
     // Variables first, so a like-named survey answer (resolved below) wins.
     for (id, v) in &blocks.variables {
         values.insert(id.clone(), value_to_string(v));
+    }
+    // Then what someone set them to.
+    for q in blocks.settings.iter().filter(|q| q.qtype != "secret" && !survey.iter().any(|s| s.id == q.id)) {
+        if let Some(v) = provided.get(&q.id) {
+            let a = value_to_string(v);
+            validate(q, &a).with_context(|| format!("answer for `{}`", q.id))?;
+            values.insert(q.id.clone(), a);
+            kept.insert(q.id.clone(), v.clone());
+        } else if !values.contains_key(&q.id) {
+            open_settings.push(q.clone());
+        }
     }
 
     // Each question's answer so far, for the `when` of the ones after it.
@@ -166,6 +240,17 @@ fn resolve(raw: &str, provided: HashMap<String, serde_json::Value>, interactive:
             };
             so_far.insert(q.id.clone(), answer.clone());
             values.insert(q.id.clone(), answer);
+            // For if it's asked again.
+            if let Some(v) = provided.get(&q.id).filter(|v| q.qtype != "secret" && check_answer(q, v).is_none()) {
+                kept.insert(q.id.clone(), v.clone());
+            }
+            continue;
+        }
+        if q.qtype == "secret" && !provided.contains_key(&q.id) && matches!(open, Open::Before { .. } | Open::Recorded) {
+            // Not its default: someone may have given another.
+            // Nor a variable of that name.
+            values.remove(&q.id);
+            missing.push(q.id.clone());
             continue;
         }
         let answer = if let Some(v) = provided.get(&q.id) {
@@ -182,7 +267,7 @@ fn resolve(raw: &str, provided: HashMap<String, serde_json::Value>, interactive:
                 println!("\n== {}", heading.unwrap_or_default());
             }
             prompt_valid(q)?
-        } else if q.required {
+        } else if q.required && open != Open::Recorded {
             bail!(
                 "survey question `{}` is required but unanswered (provide --answers or a default)",
                 q.id
@@ -190,17 +275,23 @@ fn resolve(raw: &str, provided: HashMap<String, serde_json::Value>, interactive:
         } else {
             String::new()
         };
+        if q.qtype != "secret" && !(answer.is_empty() && open == Open::Recorded) {
+            let given = provided.get(&q.id).or(q.default.as_ref()).cloned();
+            kept.insert(q.id.clone(), given.unwrap_or_else(|| typed(q, &answer)));
+        }
         so_far.insert(q.id.clone(), answer.clone());
         values.insert(q.id.clone(), answer);
     }
     let lists = survey.iter().filter(|q| q.qtype == "multiselect").map(|q| q.id.clone()).collect();
     let own = values.keys().cloned().collect();
-    let mut answers = Answers { values, secrets, lists, own };
+    let mut answers = Answers { values, secrets, lists, own, machine: Default::default(), kept, open: open_settings, missing };
     if let Some(user) = main_user(raw, &answers) {
         answers.add_base_facts([(USER.to_string(), user)]);
     }
-    let layout = keyboard(raw, &answers).or_else(crate::export::xkb_layout).unwrap_or_else(|| "us".into());
-    answers.add_base_facts([(KEYBOARD.to_string(), layout)]);
+    match keyboard(raw, &answers) {
+        Some(layout) => answers.add_base_facts([(KEYBOARD.to_string(), layout)]),
+        None => answers.add_machine_facts([(KEYBOARD.to_string(), crate::export::xkb_layout().unwrap_or_else(|| "us".into()))]),
+    }
     Ok(answers)
 }
 
@@ -238,17 +329,67 @@ fn main_user(raw: &str, answers: &Answers) -> Option<String> {
 }
 
 /// A manifest's survey questions, in order, without resolving or asking
-/// anything. What a front-end draws its questions page from.
+/// anything. What a front-end draws its questions page from. In a manifest that has
+/// `answers`, as a system's own does, those are the defaults.
 pub fn questions(raw: &str) -> Result<Vec<Question>> {
     #[derive(serde::Deserialize)]
     struct SurveyOnly {
         #[serde(default)]
+        users: serde_json::Value,
+        #[serde(default)]
         survey: Vec<Question>,
+        #[serde(default)]
+        answers: serde_json::Map<String, serde_json::Value>,
     }
-    let mut survey = serde_json::from_str::<SurveyOnly>(raw).context("reading the survey block")?.survey;
+    let SurveyOnly { users, mut survey, answers } = serde_json::from_str(raw).context("reading the survey block")?;
     check_survey(&survey)?;
+    passwords_are_secrets(&mut survey, &users);
+    for q in &mut survey {
+        if let Some(a) = answers.get(&q.id).filter(|a| check_answer(q, a).is_none()) {
+            q.default = Some(a.clone());
+        }
+    }
     survey.extend(standard_questions(raw));
     Ok(survey)
+}
+
+/// A question that's asked as text and gives a user's password is a secret too.
+fn passwords_are_secrets(questions: &mut [Question], users: &serde_json::Value) {
+    let given: Vec<&str> = users.as_array().into_iter().flatten().filter_map(|u| u["password"].as_str()).collect();
+    for q in questions.iter_mut().filter(|q| q.qtype == "text") {
+        if given.iter().any(|p| p.contains(&format!("{{{{{}}}}}", q.id))) {
+            q.qtype = "secret".into();
+        }
+    }
+}
+
+/// The questions whose answers a system's manifest keeps, and that can be answered
+/// again: its survey's and its `settings`. A setting that's a secret can't be: with
+/// none kept, there's no telling that someone changed it.
+pub(crate) fn changeable(root: &serde_json::Value) -> Result<Vec<Question>> {
+    let read = |key: &str| -> Result<Vec<Question>> {
+        match root.get(key).filter(|v| !v.is_null()) {
+            Some(v) => serde_json::from_value(v.clone()).with_context(|| format!("reading the {key} block")),
+            None => Ok(Vec::new()),
+        }
+    };
+    let mut all = read("survey")?;
+    passwords_are_secrets(&mut all, &root["users"]);
+    let settings = read("settings")?;
+    all.extend(settings.into_iter().filter(|s| s.qtype != "secret" && !all.iter().any(|q| q.id == s.id)).collect::<Vec<_>>());
+    Ok(all)
+}
+
+/// What someone typed, as the JSON a question's answer is.
+pub(crate) fn typed(q: &Question, answer: &str) -> serde_json::Value {
+    use serde_json::Value;
+    let answer = answer.trim();
+    match q.qtype.as_str() {
+        "boolean" => answer.parse().map_or_else(|_| answer.into(), Value::Bool),
+        "number" => serde_json::from_str::<serde_json::Number>(answer).map_or_else(|_| answer.into(), Value::Number),
+        "multiselect" => answer.split_whitespace().collect(),
+        _ => answer.into(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -528,12 +669,21 @@ pub fn check_answers(
 ///
 /// In one pass, so what someone typed is never itself taken for a token.
 pub fn substitute(raw: &str, answers: &Answers) -> String {
+    put_in(raw, |id| answers.values.get(id))
+}
+
+/// [`substitute`] what's so on this machine only, and leave the answers' `{{id}}`s.
+pub(crate) fn substitute_machine(raw: &str, answers: &Answers) -> String {
+    put_in(raw, |id| answers.values.get(id).filter(|_| answers.machine.contains(id)))
+}
+
+fn put_in<'a>(raw: &str, value: impl Fn(&str) -> Option<&'a String>) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(at) = rest.find("{{") {
         let (before, token) = rest.split_at(at);
         out.push_str(before);
-        let known = token[2..].split_once("}}").and_then(|(id, after)| Some((answers.values.get(id)?, after)));
+        let known = token[2..].split_once("}}").and_then(|(id, after)| Some((value(id)?, after)));
         match known {
             Some((val, after)) => {
                 out.push_str(&json_escape_inner(val));
@@ -580,7 +730,7 @@ fn prompt(q: &Question) -> Result<String> {
 
 /// Prompt until the answer validates (or is an accepted empty for an optional
 /// question). Re-prompts with the reason on invalid input.
-fn prompt_valid(q: &Question) -> Result<String> {
+pub(crate) fn prompt_valid(q: &Question) -> Result<String> {
     loop {
         let a = prompt(q)?;
         if a.is_empty() {
@@ -665,7 +815,7 @@ fn enum_check(q: &Question, item: &str) -> Result<()> {
 
 /// Render a JSON value as the string to inject (bool/number → bare literal,
 /// string → its text, array → space-joined).
-fn value_to_string(v: &serde_json::Value) -> String {
+pub(crate) fn value_to_string(v: &serde_json::Value) -> String {
     match v {
         serde_json::Value::String(s) => s.clone(),
         serde_json::Value::Bool(b) => b.to_string(),

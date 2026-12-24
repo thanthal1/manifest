@@ -40,13 +40,13 @@
 use crate::conditions::Facts;
 use crate::manifest::{Condition, Manifest};
 use anyhow::{bail, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// A plugin descriptor: how a custom block expands into core primitives.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Plugin {
     /// The plugin's name (and default block key it claims).
     pub plugin: String,
@@ -69,7 +69,7 @@ pub struct Plugin {
 }
 
 /// One `when`-gated slice inside a plugin, evaluated against the block's fields.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Rule {
     pub when: Condition,
     #[serde(flatten)]
@@ -84,6 +84,36 @@ impl Plugin {
             self.provides.clone()
         }
     }
+}
+
+/// Expand the plugin blocks of `written`, a manifest whose `{{id}}`s are still
+/// there, for the record. `keys` are its blocks that aren't the engine's. One an
+/// answer goes into can't be yet, so its plugin comes along instead: the record
+/// never needs a plugin from elsewhere.
+pub(crate) fn settle(written: &mut Value, keys: &[String]) -> Result<()> {
+    let Some(root) = written.as_object_mut() else { return Ok(()) };
+    let inline = root.remove("plugins").and_then(|p| p.as_array().cloned()).unwrap_or_default();
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let registry = load_registry(&inline)?;
+    let (mut fragments, mut later) = (Vec::new(), Vec::new());
+    for key in keys {
+        let (Some(plugin), Some(block)) = (registry.get(key), root.get(key)) else { continue };
+        if block.to_string().contains("{{") {
+            later.push(serde_json::to_value(plugin)?);
+        } else {
+            fragments.push(render(plugin, block).with_context(|| format!("expanding plugin block `{key}`"))?);
+            root.remove(key);
+        }
+    }
+    for frag in fragments {
+        deep_merge(root, frag);
+    }
+    if !later.is_empty() {
+        root.insert("plugins".into(), Value::Array(later));
+    }
+    Ok(())
 }
 
 /// Expand every plugin block in a manifest JSON string into core primitives,

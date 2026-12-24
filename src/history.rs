@@ -30,7 +30,7 @@
 use crate::exec::Ctx;
 use crate::install::{self, Mode};
 use crate::manifest::Manifest;
-use crate::{conditions, diff, drift, export, leftovers, load, pacman, placement, snapshot};
+use crate::{diff, drift, export, leftovers, load, pacman, placement, snapshot};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
@@ -167,7 +167,7 @@ fn found() -> Manifest {
 /// `json`, the text of it that gets recorded: those of the last manifest, those
 /// installed by hand, and what's left of earlier ones.
 pub fn keep_apps(manifest: &mut Manifest, json: String) -> Result<String> {
-    let now = Manifest::from_str(&with_changes()?.0)?;
+    let now = resolved(&with_changes()?.0)?;
     let left = drift::remembered().unwrap_or_default().left;
     let places = placement::strata(manifest)?;
     let apps = all_dropped(manifest, None, Some(&now), left).into_iter().filter(|d| d.category == diff::APPS).collect();
@@ -273,12 +273,17 @@ pub fn rollback(reference: Option<&str>, dry_run: bool) -> Result<()> {
         format!("no recorded manifest at `{refspec}` — run `manifest history` to see what's available")
     })?;
     let json = manifest_at(id.trim())?;
-    let manifest = resolved(&json)?;
+    let loaded = load::again(&json, &Default::default())?;
+    let note = loaded.note();
+    let manifest = loaded.manifest;
     let label = if manifest.meta.name.is_empty() { "(unnamed)".into() } else { manifest.meta.name.clone() };
     let ctx = Ctx::new(dry_run);
     pacman::check_aur_as_root(&manifest, &ctx)?;
 
     println!("↩ Rolling back to {refspec}: \"{label}\"\n");
+    if let Some(note) = note {
+        println!("  · note: {note}\n");
+    }
     let now = look()?;
     install::check_here(&manifest, &ctx)?;
     let applied = current();
@@ -385,12 +390,15 @@ fn look() -> Result<Now> {
     let captured = export::capture_value();
     let (mut root, changes) = match current_json() {
         Some(json) => {
-            let mut root: Value = serde_json::from_str(&json).context("reading the recorded manifest")?;
+            let written: Value = serde_json::from_str(&json).context("reading the recorded manifest")?;
+            // The system has the answers in it.
+            let filled: Value = serde_json::from_str(&load::filled(&json)?)?;
+            let mut root = filled.clone();
             // First the strata someone added, so packages have a place to go.
             export::add_missing_strata(&mut root, &captured);
             let mut changes = drift::fold(&mut root, &captured);
             changes.extend(crate::disk::fold(&mut root, &captured));
-            (root, changes)
+            (crate::answers::write_back(&written, &filled, &root), changes)
         }
         None => (captured.clone(), Vec::new()),
     };
@@ -405,13 +413,10 @@ fn manifest_at(id: &str) -> Result<String> {
     capture_git(&["show", &format!("{id}:{FILE}")])
 }
 
-/// A recorded manifest with its `when`s decided on *this* machine. Survey
-/// answers were already baked into it when it was applied.
+/// A recorded manifest with its answers filled in, and its `when`s decided on
+/// *this* machine.
 fn resolved(json: &str) -> Result<Manifest> {
-    let mut manifest = Manifest::from_str(json)?;
-    let facts = conditions::Facts::detect(&manifest.detect);
-    conditions::resolve(&mut manifest, &facts);
-    Ok(manifest)
+    Ok(load::again(json, &Default::default())?.manifest)
 }
 
 /// A git revision from what someone typed: a short number N is "N ago". Refuses
@@ -567,10 +572,14 @@ fn ensure_repo(ctx: &Ctx) -> Result<()> {
 /// existing system shouldn't reset already-created accounts' passwords.
 pub fn scrub_secrets(json: &str) -> Result<String> {
     let mut v: serde_json::Value = serde_json::from_str(json).context("parsing manifest to scrub")?;
+    let questions = crate::survey::changeable(&v).unwrap_or_default();
+    let asked: Vec<String> = questions.iter().filter(|q| q.qtype == "secret").map(|q| format!("{{{{{}}}}}", q.id)).collect();
     if let Some(users) = v.get_mut("users").and_then(|u| u.as_array_mut()) {
         for u in users.iter_mut() {
             if let Some(obj) = u.as_object_mut() {
-                if obj.contains_key("password") {
+                // Where a secret answer goes there's none to blank out.
+                let asked = obj.get("password").and_then(|p| p.as_str()).is_some_and(|p| asked.iter().any(|a| a == p));
+                if obj.contains_key("password") && !asked {
                     obj.insert("password".to_string(), serde_json::Value::Null);
                 }
             }

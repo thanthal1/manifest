@@ -412,6 +412,7 @@ being a fixed snapshot:
     default and is never required. The survey is checked before anything
     runs: a `when` naming a later question, or a value the question can't
     take, is an error.
+  - The system keeps the answers, so [one can be changed later](#changing-an-answer-later).
 - **`detect`** — auto-detected facts (`gpu`, `cpu`, `virt`, `is_vm`, `firmware`,
   `scale`, `nvidia_driver`) exposed as tokens. A `when` can also ask `has_desktop`: whether the
   manifest sets up a desktop.
@@ -430,14 +431,40 @@ being a fixed snapshot:
   `conditional_packages` (`{ "if": "gpu == nvidia", "packages": […] }`) is
   the older, packages-only form.
 
+### Changing an answer later
+
+A system's manifest keeps the questions, and your answers beside them in an
+`answers` block. The `{{id}}`s stay where the author put them, so changing an answer
+changes everything that uses it:
+
+```bash
+manifest answers                    # the questions, and what you answered
+manifest answers accent=#ff8800     # change one, and do only what that needs
+manifest answers wifi_key           # be asked for it, as a secret has to be
+```
+
+`--dry-run` shows what it would do, and `manifest rollback` goes back to the answers
+from before. Some rules:
+
+- **Secrets aren't kept**: neither a `secret` question's answer, nor one that's a
+  user's password. What needs one is left as it is on the system, and the engine
+  says so, until you give it again.
+- **A newer version of the same setup** (by `meta.name`) gets the answers you gave
+  before, and only asks what's new. `--answers` goes before them.
+- **Edits by hand** keep working. If you change something that was only an answer,
+  such as a time zone, `manifest snapshot` changes the answer. Anything else is
+  written into the manifest in its place, and the lines you didn't touch keep their
+  `{{id}}`s.
+- What this machine said, such as `{{gpu}}`, is filled in and isn't a question.
+
 ## Display scaling & settings app
 
 `display.scale` scales the desktop, cursor and lock screen for HiDPI panels; set
 it to `"{{scale}}"` to auto-detect from the panel resolution. A manifest can also
 expose a **`settings`** block — the same question format as `survey`, but for
-changing *after* the install, so a well-authored manifest can double as a settings
-panel (scale, accent colour, wallpaper, opacity, …). System Snapshots doesn't show
-them yet:
+changing *after* the install with [`manifest answers`](#changing-an-answer-later),
+so a well-authored manifest can double as a settings panel (scale, accent colour,
+wallpaper, opacity, …). System Snapshots doesn't show them yet:
 
 ```json
 "display":  { "scale": "{{scale}}" },
@@ -1006,10 +1033,9 @@ from undone:
   git for it), with user passwords
   scrubbed. `manifest diff FILE` previews a change, `manifest history` lists past
   ones, and `manifest rollback [N | ref]` goes back to an earlier manifest.
-  The recorded manifest has the survey's answers settled in it: a
-  `conditional` or file that an answer ruled out is dropped, and one an
-  answer let in keeps only its hardware conditions, which a rollback checks
-  again on the machine it runs on.
+  The recorded manifest is as it was written, with
+  [the answers](#changing-an-answer-later) beside its questions. They're filled in,
+  and hardware conditions checked, each time it's used.
   - `manifest current` prints the newest one: *the* manifest of this system.
     It's the only copy the engine keeps, and what `diff`, `rollback` and
     `strata add` start from.
@@ -1132,6 +1158,7 @@ manifest diff    [<file.json>]             # preview what applying would change,
 manifest snapshot [<name>] [--dry-run]     # save what was changed by hand into this system's manifest
 manifest sync    <file.json> [--keep-apps]  # re-apply an edited manifest (full)
 manifest reconfigure <file.json>           # the same, doing no more than the edit needs
+manifest answers [<id>=<value> …] [--dry-run]   # what this system's manifest asks, or change an answer
 manifest current                           # print this system's manifest: the last one applied
 manifest history [--versions]              # applied manifests, or package-version snapshots
 manifest rollback [<ref> | N] [--dry-run]  # go back to an earlier manifest

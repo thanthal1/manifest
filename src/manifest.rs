@@ -74,11 +74,22 @@ pub struct Manifest {
     #[serde(default)]
     pub survey: Vec<Question>,
 
+    /// What the person answered to `survey` and `settings`, by id. An apply writes
+    /// it, so it's in a system's own manifest, without the secrets. See
+    /// [`crate::answers`].
+    #[serde(default)]
+    pub answers: serde_json::Map<String, serde_json::Value>,
+
+    /// Files that need a secret nobody gave this time, so they stay as they are on
+    /// the system. See [`crate::answers`].
+    #[serde(skip)]
+    pub unwritten: Vec<FileSpec>,
+
     /// Post-install **settings** the author exposes for later tweaking in the
     /// System Snapshots app — a curated subset of the manifest turned into a
     /// friendly control panel. Each entry's `id` is a [`variables`](Self::variables)
-    /// key: the control shows that variable's current value, and saving rewrites
-    /// it and re-applies (so `{{id}}` updates everywhere). Same typed/validated
+    /// key: the control shows that variable's current value, and an answer for it
+    /// (`manifest answers`) goes before it wherever `{{id}}` is. Same typed/validated
     /// shape as `survey`. This is how a good manifest doubles as a settings app.
     #[serde(default)]
     pub settings: Vec<Question>,
