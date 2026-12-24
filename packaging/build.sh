@@ -38,7 +38,9 @@ pkgver="${MANIFEST_PKGVER:-$version.r$(as_owner git -C "$src" rev-list --count "
 work="$(as_owner mktemp -d)"
 trap 'rm -rf "${work:?}"' EXIT
 as_owner cp "$src/packaging/PKGBUILD" "$work/"
-(cd "$work" && as_owner env MANIFEST_SRC="$src" MANIFEST_BIN="$bin" MANIFEST_PKGVER="$pkgver" PKGEXT=.pkg.tar.zst \
+# PACMAN=true: makepkg asks it what's installed, to list all of this computer's
+# packages in the one it makes, which is for anyone to download.
+(cd "$work" && as_owner env PACMAN=true MANIFEST_SRC="$src" MANIFEST_BIN="$bin" MANIFEST_PKGVER="$pkgver" PKGEXT=.pkg.tar.zst \
     PKGDEST="$work" SRCDEST="$work" BUILDDIR="$work" makepkg --nodeps --force) >&2
 install -m644 -t "$out" "$work"/*.pkg.tar.zst
 echo "$out/manifest-$pkgver-1-x86_64.pkg.tar.zst"
