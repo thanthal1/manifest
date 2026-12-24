@@ -364,9 +364,8 @@ pub fn apply(d: &Resolved, ctx: &Ctx) -> Result<()> {
         ctx.sudo("systemctl", &["enable", "--force", dm.service])?;
     }
 
-    if !d.env.is_empty() {
-        write_env(&d.env, ctx)?;
-    }
+    // Even when empty: another desktop's may be there, and say it's that one.
+    ctx.write_root("/etc/profile.d/manifest-desktop.sh", &env_dropin(&d.env))?;
     if d.window_manager {
         crate::session::apply(&d.display_name.to_lowercase(), ctx)?;
     }
@@ -618,14 +617,13 @@ fn configure_sddm(login: Option<&crate::manifest::Login>, ctx: &Ctx) -> Result<(
     ctx.write_root("/etc/sddm.conf.d/10-manifest-theme.conf", "[Theme]\nCurrent=manifest\n")
 }
 
-/// Persist session environment variables to a login-time drop-in. Overwritten
-/// each run, so it stays idempotent.
-fn write_env(env: &[(&str, &str)], ctx: &Ctx) -> Result<()> {
+/// The drop-in with the desktop's environment variables, read at login.
+fn env_dropin(env: &[(&str, &str)]) -> String {
     let mut body = String::from("# Managed by Manifest OS — desktop session environment\n");
     for (k, v) in env {
-        body.push_str(&format!("export {k}={v}\n"));
+        body.push_str(&format!("export {k}={}\n", crate::exec::quote(v)));
     }
-    ctx.write_root("/etc/profile.d/manifest-desktop.sh", &body)
+    body
 }
 
 // ---------------------------------------------------------------------------
@@ -1094,6 +1092,17 @@ mod tests {
         let with = r#"{"schema_version":"1.0.0","desktop":"sway","repos":{"multilib":true}}"#;
         assert!(has(packages(with), "lib32-vulkan-swrast"));
         assert!(!has(packages(r#"{"schema_version":"1.0.0","desktop":"sway"}"#), "lib32-vulkan-swrast"));
+    }
+
+    #[test]
+    fn every_desktops_environment_comes_through() {
+        for r in CATALOG {
+            for (k, v) in r.env {
+                let script = format!("{}printf %s \"${k}\"", env_dropin(r.env));
+                let out = std::process::Command::new("sh").args(["-c", &script]).output().unwrap();
+                assert_eq!((String::from_utf8_lossy(&out.stdout).as_ref(), out.stderr.len()), (*v, 0), "{}: {k}", r.key);
+            }
+        }
     }
 
     #[test]
