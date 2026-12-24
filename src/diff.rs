@@ -54,6 +54,8 @@ pub const BOOT_WAIT: &str = "Boot menu wait";
 pub const KERNEL_OPTIONS: &str = "Kernel options";
 pub const OTHER_SYSTEMS: &str = "Other systems in the boot menu";
 pub const SECURE_BOOT: &str = "Secure Boot";
+pub const ROLLING: &str = "Always the newest";
+pub const SNAPSHOT: &str = "Arch's packages as of";
 /// Stands in for a value that isn't set.
 const NONE: &str = "(none)";
 
@@ -72,6 +74,8 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
         arch.chain(m.repos.custom.iter().map(|r| r.name.clone())).collect::<Vec<_>>()
     };
     list_changes(&mut out, "Repositories", &repos(old), &repos(new));
+    list_changes(&mut out, ROLLING, &old.repos.rolling, &new.repos.rolling);
+    value_change(&mut out, SNAPSHOT, old.repos.snapshot.as_deref(), new.repos.snapshot.as_deref());
     value_change(&mut out, "Desktop", old.desktop.as_deref(), new.desktop.as_deref());
     value_change(&mut out, "System name", old.branding.as_ref().map(|b| b.name.as_str()), new.branding.as_ref().map(|b| b.name.as_str()));
     value_change(&mut out, "Login screen", old.display_manager.as_deref(), new.display_manager.as_deref());
@@ -226,6 +230,8 @@ pub fn needs(new: &Manifest, old: &Manifest) -> Need {
         || (repos.cachyos && !old.repos.cachyos)
         || (repos.cachy_optimized_packages && !old.repos.cachy_optimized_packages)
         || repos.custom != old.repos.custom
+        || repos.snapshot != old.repos.snapshot
+        || (repos.snapshot.is_some() && repos.rolling != old.repos.rolling)
         || (desktop.is_some() && (desktop, display_manager) != (&old.desktop, &old.display_manager))
         || system.kernel != old.system.kernel
         || (system.nvidia.is_some() && system.nvidia != old.system.nvidia)
@@ -645,6 +651,9 @@ mod tests {
             (grub, r#""boot":{"loader":"grub","other_systems":true}"#, Everything, System),
             ("", r#""repos":{"multilib":true}"#, Everything, Config),
             ("", r#""repos":{"cachyos":true}"#, Everything, Config),
+            ("", r#""repos":{"snapshot":"2026-12-22"}"#, Everything, Everything),
+            (r#""repos":{"snapshot":"2026-12-22"}"#, r#""repos":{"snapshot":"2026-12-22","rolling":["vim"]}"#, Everything, Everything),
+            ("", r#""repos":{"rolling":["vim"]}"#, Config, Config),
             ("", r#""windows":{"vm":{}}"#, Everything, Config),
             ("", r#""android":{"apps":["a.b"]}"#, Everything, Config),
             ("", r#""flatpak":{"apps":["a.b"]}"#, Everything, Config),

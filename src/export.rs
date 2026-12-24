@@ -221,8 +221,15 @@ fn capture() -> Value {
     if pacman_conf_has("[multilib]") {
         repos.insert("multilib".into(), json!(true));
     }
-    if pacman_conf_has("[cachyos]") {
+    if pacman_conf_has("[cachyos]") || crate::snapshot::cachyos() {
         repos.insert("cachyos".into(), json!(true));
+    }
+    if let Some(date) = crate::snapshot::current() {
+        repos.insert("snapshot".into(), json!(date));
+        let rolling = crate::snapshot::rolling();
+        if !rolling.is_empty() {
+            repos.insert("rolling".into(), json!(rolling));
+        }
     }
     let custom = crate::repos::capture();
     if !custom.is_empty() {

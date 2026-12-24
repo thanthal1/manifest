@@ -5,8 +5,9 @@
 
 use crate::exec::{quote as shell_quote, Ctx};
 use crate::kernel::Kernel;
-use crate::manifest::Manifest;
+use crate::manifest::{Manifest, Repos};
 use crate::placement;
+use crate::snapshot::Moved;
 use anyhow::{bail, Result};
 use std::collections::HashSet;
 
@@ -40,7 +41,9 @@ fn needs_cachyos(manifest: &Manifest, kernel: &Kernel) -> bool {
 /// Step 3 — enable multilib / CachyOS repos as declared, then refresh the
 /// package databases so later steps can see them. CachyOS is also implied by
 /// `kernel: "cachy"`, since linux-cachyos lives in that repo.
-pub fn enable_repos(manifest: &Manifest, kernel: &Kernel, ctx: &Ctx) -> Result<()> {
+///
+/// Returns where the packages went if `repos.snapshot` changed.
+pub fn enable_repos(manifest: &Manifest, kernel: &Kernel, ctx: &Ctx) -> Result<Moved> {
     let repos = &manifest.repos;
     let needs_cachy = needs_cachyos(manifest, kernel);
 
@@ -57,7 +60,11 @@ pub fn enable_repos(manifest: &Manifest, kernel: &Kernel, ctx: &Ctx) -> Result<(
         }
     }
 
-    if needs_cachy {
+    // After multilib, which moves with the others.
+    let moved = crate::snapshot::apply(manifest, ctx)?;
+
+    // On a day, what's CachyOS's comes another way (beside.rs).
+    if needs_cachy && repos.snapshot.is_none() {
         if repo_present(ctx, "cachyos") {
             println!("  · cachyos repo already present");
         } else {
@@ -79,7 +86,21 @@ pub fn enable_repos(manifest: &Manifest, kernel: &Kernel, ctx: &Ctx) -> Result<(
             }
         }
     }
-    crate::repos::apply(&repos.custom, ctx)
+    crate::repos::apply(&repos.custom, ctx)?;
+    Ok(moved)
+}
+
+/// Whether what `repos` asks for can be.
+pub fn check_repos(repos: &Repos) -> Result<()> {
+    crate::repos::check(&repos.custom)?;
+    if let Some(name) = repos.rolling.iter().find(|n| !plain_name(n)) {
+        bail!("repos.rolling: `{name}` isn't a package's name");
+    }
+    repos.snapshot.as_deref().map_or(Ok(()), crate::snapshot::check)
+}
+
+fn plain_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.chars().all(|c| c.is_ascii_alphanumeric() || "@._+-".contains(c))
 }
 
 /// Comment out the CachyOS *optimized* repos (`[cachyos-v3]`, `[cachyos-v4]`,
@@ -132,12 +153,26 @@ fn without_optimized_cachyos(conf: &str) -> String {
 /// upgrade) leaves the system in a partial-upgrade state, so a freshly built
 /// AUR package can link against a newer libalpm than the one installed. Always
 /// `-Syu`, never `-Sy`.
-pub fn sync_system(ctx: &Ctx) -> Result<()> {
+///
+/// On a day of the archive (`pinned`), what's newer than it goes back too. The
+/// lists are fetched again whatever their age when the day `moved`: an older one
+/// looks up to date to pacman.
+pub fn sync_system(pinned: bool, moved: Moved, ctx: &Ctx) -> Result<()> {
+    if moved == Moved::On {
+        // As `manifest update` does: after months, new packages are signed by
+        // people this system doesn't know yet.
+        ctx.shell(&with_retries("pacman -Syy --needed --noconfirm --disable-download-timeout archlinux-keyring", TRIES), true)?;
+    }
+    let how = match (pinned, moved) {
+        (true, _) => "-Syyuu",
+        (false, Moved::Not) => "-Syu",
+        (false, _) => "-Syyu",
+    };
     // --disable-download-timeout: don't abort a slow-but-progressing download
     // (a busy mirror trickling bytes) — pacman's default kills it at <1 B/s.
     // Retried: a mirror blip mid-`-Syu` shouldn't sink the install.
     ctx.shell(
-        &with_retries("pacman -Syu --noconfirm --disable-download-timeout", TRIES),
+        &with_retries(&format!("pacman {how} --noconfirm --disable-download-timeout"), TRIES),
         true,
     )
 }
@@ -203,6 +238,12 @@ fn repo_present(ctx: &Ctx, repo: &str) -> bool {
 /// Run the official CachyOS repo bootstrap, which imports the signing key and
 /// appends the repos to pacman.conf.
 fn add_cachyos_repo(ctx: &Ctx) -> Result<()> {
+    // The script ends with an upgrade, which would put CachyOS's optimized builds
+    // in place of all of Arch's packages before those repositories are switched
+    // off again. `sync_system` upgrades once that's settled.
+    //
+    // Imported already, if that works, so the script doesn't have to.
+    let imported = i32::from(trust_cachyos(ctx).is_ok());
     // cachyos-repo.sh fetches the signing key from a public keyserver, which
     // fails intermittently ("keyserver receive failed: Server indicated a
     // failure") — a flaky-keyserver problem, not ours. Retry the whole bootstrap
@@ -218,22 +259,33 @@ fn add_cachyos_repo(ctx: &Ctx) -> Result<()> {
     // run unless EUID==0, so it's invoked with sudo; the wrapping shell stays at
     // user level for curl/tar/mktemp.
     let script = "\
-        KEY=F3B607488DB35A47; imported=0; \
-        for ks in keyserver.ubuntu.com keys.openpgp.org pgp.mit.edu; do \
-          if curl -fsSL --max-time 20 \"https://$ks/pks/lookup?op=get&search=0x$KEY\" 2>/dev/null | sudo pacman-key --add - >/dev/null 2>&1; then \
-            sudo pacman-key --lsign-key $KEY >/dev/null 2>&1 && { imported=1; echo \"  · imported CachyOS key over HTTPS ($ks)\"; break; }; \
-          fi; \
-        done; \
         for attempt in 1 2 3; do \
           d=$(mktemp -d) && cd \"$d\" && \
           curl -fsSL --connect-timeout 20 --speed-limit 1 --speed-time 60 https://mirror.cachyos.org/cachyos-repo.tar.xz -o c.tar.xz && \
           tar xf c.tar.xz && cd cachyos-repo && \
           { [ \"$imported\" = 1 ] && sed -i '/pacman-key --recv-keys/s/.*/true/; /pacman-key --lsign-key/s/.*/true/' cachyos-repo.sh; true; } && \
+          sed -i '/^ *pacman -Syu *$/s/.*/true/' cachyos-repo.sh && \
           yes | sudo ./cachyos-repo.sh && exit 0; \
           echo \"  · CachyOS repo attempt $attempt failed; retrying in 6s\"; sleep 6; \
         done; \
         echo 'CachyOS repo setup failed' >&2; exit 1";
-    ctx.shell(script, false)
+    ctx.shell(&format!("imported={imported}; {script}"), false)
+}
+
+/// Trust the key CachyOS signs its packages with.
+pub fn trust_cachyos(ctx: &Ctx) -> Result<()> {
+    const KEY: &str = "F3B607488DB35A47";
+    if ctx.sudo_check("pacman-key", &["--finger", KEY]) {
+        return Ok(());
+    }
+    let script = format!(
+        "for ks in keyserver.ubuntu.com keys.openpgp.org pgp.mit.edu; do \
+          if curl -fsSL --max-time 20 \"https://$ks/pks/lookup?op=get&search=0x{KEY}\" 2>/dev/null | sudo pacman-key --add - >/dev/null 2>&1; then \
+            sudo pacman-key --lsign-key {KEY} >/dev/null 2>&1 && {{ echo \"  · imported CachyOS key over HTTPS ($ks)\"; exit 0; }}; \
+          fi; \
+        done; echo \"couldn't get CachyOS's signing key\" >&2; exit 1"
+    );
+    ctx.shell(&script, false)
 }
 
 /// Step 4 — ensure paru exists. paru is the one hardcoded AUR helper.
@@ -523,6 +575,17 @@ mod tests {
         let wanted = |json: &str| wanted_packages(&Manifest::from_str(json).unwrap(), kernel, &["niri".to_string()]);
         assert_eq!(wanted(r#"{"schema_version":"1.0.0","packages":["htop"]}"#), ["linux", "niri", "htop", "git"]);
         assert_eq!(wanted(r#"{"schema_version":"1.0.0","packages":["git","niri"]}"#), ["linux", "niri", "git"]);
+    }
+
+    #[test]
+    fn what_repos_can_be() {
+        let m = |rest: &str| Manifest::from_str(&format!(r#"{{"schema_version":"1.0.0","repos":{{{rest}}}}}"#)).unwrap();
+        let ok = |rest: &str| check_repos(&m(rest).repos).is_ok();
+        assert!(ok(r#""snapshot":"2026-12-22","cachyos":true,"cachy_optimized_packages":true,"rolling":["firefox","libstdc++"]"#));
+        assert!(!ok(r#""snapshot":"yesterday""#));
+        for no in ["debian:htop", "-Rdd", "a b", ""] {
+            assert!(!ok(&format!(r#""rolling":["{no}"]"#)), "{no}");
+        }
     }
 
     #[test]

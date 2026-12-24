@@ -30,7 +30,7 @@
 use crate::exec::Ctx;
 use crate::install::{self, Mode};
 use crate::manifest::Manifest;
-use crate::{conditions, diff, drift, export, leftovers, load, pacman, placement};
+use crate::{conditions, diff, drift, export, leftovers, load, pacman, placement, snapshot};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
@@ -328,6 +328,9 @@ pub fn show_changes() -> Result<()> {
              before with `manifest rollback`.\n"
         );
     }
+    if let Some(date) = snapshot::current() {
+        println!("{}\n", snapshot::about(&date));
+    }
     if !changes.is_empty() {
         print_changes("Changed since the manifest was last applied", &changes);
         println!("Save this with `manifest snapshot`. `manifest rollback 0` puts files and settings back; apps stay.");
@@ -494,6 +497,8 @@ pub fn view(id: Option<&str>) -> Result<Value> {
         "entries": entries(&log, title_of),
         "versions": crate::pkglock::entries(),
         "held": crate::pkglock::pin_status(),
+        "snapshot": snapshot::current(),
+        "rolling": snapshot::rolling(),
     }))
 }
 

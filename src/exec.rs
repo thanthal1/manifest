@@ -36,7 +36,7 @@ fn sudo_command() -> Command {
 
 /// `program` as root. Someone who is root already doesn't go through `sudo`, which
 /// takes longer to start than most of what it runs.
-fn as_root(program: &str) -> Command {
+pub(crate) fn as_root(program: &str) -> Command {
     static ROOT: OnceLock<bool> = OnceLock::new();
     if *ROOT.get_or_init(|| std::fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0)) {
         return Command::new(program);
@@ -110,7 +110,7 @@ impl Ctx {
         Self { dry_run, cancelled, before_bedrock: false }
     }
 
-    fn check_cancelled(&self) -> Result<()> {
+    pub(crate) fn check_cancelled(&self) -> Result<()> {
         if self.cancelled.load(Ordering::Relaxed) {
             bail!("Cancelled by user");
         }

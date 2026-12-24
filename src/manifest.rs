@@ -1090,7 +1090,7 @@ impl System {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 pub struct Repos {
     #[serde(default)]
     pub multilib: bool,
@@ -1098,6 +1098,13 @@ pub struct Repos {
     pub cachyos: bool,
     #[serde(default)]
     pub cachy_optimized_packages: bool,
+    /// Arch's packages as they were on this day (`"2026-12-22"`), instead of the
+    /// newest. See [`crate::snapshot`].
+    #[serde(default)]
+    pub snapshot: Option<String>,
+    /// Packages that stay at their newest although there's a `snapshot`.
+    #[serde(default)]
+    pub rolling: Vec<String>,
     /// Any other signed repository. See [`crate::repos`].
     #[serde(default)]
     pub custom: Vec<CustomRepo>,

@@ -62,6 +62,24 @@ fn kernel_replaced() -> bool {
 /// the AUR in one pass), else plain `pacman -Syu`.
 fn update_host(ctx: &Ctx) -> Result<()> {
     println!("== Arch ==");
+    if let Some(date) = crate::snapshot::current() {
+        // Nor the AUR, whose newest is made for Arch's newest.
+        println!("{}", crate::snapshot::about(&date));
+        let rolling = crate::snapshot::rolling();
+        // The newest of those that roll are fetched by what set them up.
+        if let Some(m) = crate::history::current().filter(|m| m.repos.snapshot.as_ref() == Some(&date)) {
+            crate::snapshot::apply(&m, ctx)?;
+        }
+        println!("Packages that aren't of that day:");
+        ctx.shell(&with_retries("pacman -Syu --noconfirm --disable-download-timeout", TRIES), true)?;
+        let foreign = ctx.output(false, "pacman", &["-Qqm"]).unwrap_or_default();
+        let aur: Vec<&str> = foreign.lines().filter(|p| rolling.iter().any(|r| r == p)).collect();
+        if aur.is_empty() || !ctx.check("sh", &["-c", "command -v paru"]) {
+            return Ok(());
+        }
+        let aur = format!("paru -S --needed --noconfirm --disable-download-timeout {}", aur.join(" "));
+        return ctx.shell(&with_retries(&aur, TRIES), false);
+    }
     // Arch's packagers' keys first. On a system that wasn't updated for months,
     // new packages are signed by people it doesn't know yet, and all are refused.
     ctx.shell(&with_retries("pacman -Sy --needed --noconfirm --disable-download-timeout archlinux-keyring", TRIES), true)?;

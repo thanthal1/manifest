@@ -33,7 +33,6 @@ use crate::manifest::Manifest;
 use crate::pacman;
 use crate::placement;
 use crate::printing;
-use crate::repos;
 use crate::scaling;
 use crate::snippets;
 use crate::strata;
@@ -83,7 +82,7 @@ pub fn check(manifest: &Manifest) -> Result<()> {
     desktop::resolve(manifest)?;
     system::check(&manifest.system)?;
     graphics::check(manifest.system.nvidia.as_deref())?;
-    repos::check(&manifest.repos.custom)?;
+    pacman::check_repos(&manifest.repos)?;
     users::check(&manifest.users)?;
     strata::check(&placement::strata(manifest)?)?;
     bedrock::check(&manifest.bedrock)?;
@@ -126,6 +125,7 @@ fn desktop_packages(desktop: Option<&desktop::Resolved>) -> Vec<String> {
 /// refuses.
 pub fn check_here(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     check(manifest)?;
+    crate::snapshot::check_here(manifest.repos.snapshot.as_deref(), ctx)?;
     strata::check_here(&placement::strata(manifest)?, ctx)?;
     crate::secureboot::check_here(manifest.boot.as_ref(), ctx)
 }
@@ -169,10 +169,10 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
 
     if full {
         step("Enabling repositories");
-        pacman::enable_repos(manifest, kernel, ctx)?;
+        let moved = pacman::enable_repos(manifest, kernel, ctx)?;
 
         step("Updating system");
-        pacman::sync_system(ctx)?;
+        pacman::sync_system(manifest.repos.snapshot.is_some(), moved, ctx)?;
 
         // paru is no longer bootstrapped up front — `install_packages` builds it
         // lazily, and only if the manifest actually needs an AUR package (that
@@ -274,7 +274,12 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
         hardware::apply(ctx)?;
 
         // Every package step is done: if any of them brought in dkms, the
-        // kernel's headers come now, so its modules build.
+        // kernel's headers come now, so its modules build. On a day, CachyOS's
+        // are only there once they're asked for, which this makes them.
+        if manifest.repos.snapshot.is_some() && kernel.needs_cachyos_repo && kernel::lacks_headers(kernel, ctx) {
+            crate::snapshot::apply(manifest, ctx)?;
+            ctx.sudo("pacman", &["-Sy"])?;
+        }
         kernel::ensure_headers(kernel, ctx)?;
     }
 

@@ -70,7 +70,8 @@ The core install flow:
   (strata, Android, [Windows apps](#windows-apps)) ·
   [Missing commands and foreign files](#missing-commands-and-foreign-files)
 - Done for you: [Hardware fixes](#hardware-fixes-automatic)
-- Living with it: [History, rollback and package versions](#history-rollback-and-package-versions) ·
+- Living with it: [Packages of one day](#packages-of-one-day) ·
+  [History, rollback and package versions](#history-rollback-and-package-versions) ·
   [Commands](#commands)
 - Getting it: [Try it](#try-it-safely-anywhere) · [Manifest OS](#manifest-os)
 
@@ -94,8 +95,10 @@ else is optional and opt-in by presence.
   (`free`/`paid`, catalog metadata the installer ignores).
 - **`packages`**: official and AUR names together, installed in one `paru -S`.
 - **`repos`**: `multilib`, `cachyos` (implied by `kernel: "cachy"`), and
-  `cachy_optimized_packages`. Without that last one, the CachyOS repo is only
-  used for its kernel, and every other package still comes from Arch's mirrors.
+  `cachy_optimized_packages`. Without that last one, CachyOS's optimized
+  builds of Arch's packages aren't used. The kernel comes from its plain
+  repository, and so do the few dozen of Arch's packages that CachyOS changes,
+  such as `mesa`, `linux-firmware` and `pacman`. The rest is Arch's.
   `custom` adds any other signed repository:
 
   ```json
@@ -110,6 +113,10 @@ else is optional and opt-in by presence.
   repositories come after Arch's, so they add packages and never replace
   Arch's. Take one out of the manifest and the next sync removes it, and stops
   trusting its key.
+
+  `snapshot` keeps the packages at those of a day, and `rolling` names the ones
+  that stay at their newest all the same; see
+  [Packages of one day](#packages-of-one-day).
 - **`services`**: systemd units to enable, `system` and `user`.
 
 Every top-level field:
@@ -909,6 +916,51 @@ configs live in [`examples/reference/`](examples/reference).
 > Every package name across the catalog is validated against the real Arch repos
 > in CI-style container runs — no broken package names.
 
+## Packages of one day
+
+Normally a manifest installs the newest packages, so the same one gives other
+versions next month. With a day in it, it gives the same ones every time:
+
+```json
+"repos": { "snapshot": "2026-12-22" }
+```
+
+- **All of Arch's packages** are those of that day, from the
+  [Arch Linux Archive](https://archive.archlinux.org), on this machine and any
+  other. Newer ones that are installed already go back to it. A day is in the
+  archive from the day after.
+- **To update**, set a later day and `manifest sync`. `manifest rollback` goes back
+  to the versions of the day before that. Without `snapshot`, it's the newest again.
+- **Nothing newer comes in by itself**, and that includes security fixes. `manifest
+  diff` says how old the packages are. `manifest update` still updates what isn't
+  of that day.
+- **CachyOS's packages**, such as its kernel, are its plain builds of that day.
+  CachyOS keeps the last three versions of each. If the day is older than those,
+  it's the oldest there is, and the install says so. What Arch has too is Arch's:
+  the optimized builds (`cachy_optimized_packages`) aren't kept by day, so they're
+  only used again without `snapshot`.
+- **What it doesn't pin:** packages from the AUR and from `repos.custom`, which
+  have no archive of earlier days. An AUR package may not build against old
+  libraries. A Debian or Ubuntu [stratum](#foreign-software-run-non-arch-apps) has
+  a `snapshot` of its own.
+- pacman's package lists come from the archive, and the files your
+  first mirror still has from there, as that's faster.
+
+### Packages that keep rolling
+
+Some you'd rather have at their newest, a browser for one:
+
+```json
+"repos": { "snapshot": "2026-12-22", "rolling": ["firefox"] }
+```
+
+`manifest update` and `manifest sync` bring those up to date, and leave the rest at
+the day. If one needs something newer than the day has, that comes along, and the
+output says which. The more of the system a package is built on, the more that is:
+rolling a browser takes a library or two, rolling a whole desktop takes most of
+the system. pacman checks that everything fits together before anything changes.
+Take a name out, and it goes back to the version of that day.
+
 ## History, rollback and package versions
 
 Two separate histories, so a bad edit and a bad update are each one command
@@ -970,7 +1022,8 @@ from undone:
   - `manifest restore-versions [ref]` downgrades to one: from the local cache,
     else the Arch Linux Archive.
   - Newest-by-default is the secure default. `manifest pin-versions on` holds
-    everything at its current version until `off`.
+    everything at its current version until `off`. To have the versions in the
+    manifest, use [a day](#packages-of-one-day).
 - **A view of the running system.** `manifest export` captures what the machine
   has now (packages, users, services, settings) as a manifest. With
   `--install-hook`, a capture is kept in `/etc/manifest-os/system.json` and

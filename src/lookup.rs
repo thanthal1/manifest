@@ -5,8 +5,8 @@
 //! itself, and for an installer both come after the disk was erased.
 
 use crate::exec::Ctx;
-use crate::manifest::{CustomRepo, Manifest, Stratum};
-use crate::{install, placement, strata};
+use crate::manifest::{Manifest, Repos, Stratum};
+use crate::{install, pacman, placement, strata};
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
 use std::process::Command;
@@ -21,16 +21,27 @@ const AUR_BATCH: usize = 50;
 /// its mirrors work. Those of its strata are looked up in their own distro. An
 /// error names every package that can't be found.
 pub fn check(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
-    crate::repos::check(&manifest.repos.custom)?;
+    pacman::check_repos(&manifest.repos)?;
     let (wanted, repos) = install::packages(manifest)?;
     let strata = placement::strata(manifest)?;
     if ctx.dry_run {
         println!("  · would look up {} packages", wanted.len() + strata.iter().map(|s| s.packages.len()).sum::<usize>());
         return Ok(());
     }
+    if let Some(date) = &manifest.repos.snapshot {
+        crate::snapshot::exists(date)?;
+    }
     let dir = std::env::temp_dir().join(format!("manifest-lookup-{}", std::process::id()));
     std::fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let found = look_up(&wanted, &repos, &manifest.repos.custom, &dir, ctx);
+    let mut found = look_up(&wanted, &repos, &manifest.repos, &dir.join("day"), ctx);
+    if let (Ok(unknown), Some(_)) = (&found, &manifest.repos.snapshot) {
+        // One that rolls can be newer than the day.
+        let (rolling, rest): (Vec<_>, Vec<_>) = unknown.iter().cloned().partition(|n| manifest.repos.rolling.contains(n));
+        if !rolling.is_empty() {
+            let newest = Repos { snapshot: None, ..manifest.repos.clone() };
+            found = look_up(&rolling, &repos, &newest, &dir.join("newest"), ctx).map(|more| [rest, more].concat());
+        }
+    }
     // pacman's files in there are root's.
     let _ = ctx.output(true, "rm", &["-rf", "--", &dir.to_string_lossy()]);
     let mut problems = Vec::new();
@@ -109,10 +120,14 @@ fn names_provided(list: &str) -> HashSet<String> {
     out
 }
 
-fn look_up(wanted: &[String], repos: &[&str], custom: &[CustomRepo], dir: &std::path::Path, ctx: &Ctx) -> Result<Vec<String>> {
+fn look_up(wanted: &[String], extra: &[&str], repos: &Repos, dir: &std::path::Path, ctx: &Ctx) -> Result<Vec<String>> {
     let (conf, db) = (dir.join("pacman.conf"), dir.join("db"));
     let ours = std::fs::read_to_string("/etc/pacman.conf").context("reading /etc/pacman.conf")?;
-    std::fs::write(&conf, crate::repos::for_lookup(&with_repos(&ours, repos), custom))?;
+    std::fs::create_dir(dir)?;
+    let ours = crate::snapshot::conf_for(&with_repos(&ours, extra), repos.snapshot.as_deref(), dir)?;
+    // What CachyOS has of that day has no list, but it's what it has now.
+    let ours = with_repos(&ours, extra);
+    std::fs::write(&conf, crate::repos::for_lookup(&ours, &repos.custom))?;
     std::fs::create_dir(&db)?;
     let place = ["--config".into(), conf.to_string_lossy().into_owned(), "--dbpath".into(), db.to_string_lossy().into_owned()];
     let mut sync = vec!["-Sy", "--disable-download-timeout", "--logfile", "/dev/null"];
@@ -195,7 +210,7 @@ pub fn not_found(names: &[String]) -> String {
 /// `conf` with `repos` (see `pacman::extra_repos`) enabled, for reading package
 /// lists only. CachyOS's isn't signature-checked here: its key arrives when the
 /// repository is really added, and nothing is installed from this.
-fn with_repos(conf: &str, repos: &[&str]) -> String {
+pub(crate) fn with_repos(conf: &str, repos: &[&str]) -> String {
     let mut out = conf.trim_end().to_string();
     out.push('\n');
     let has = |repo: &str| conf.lines().any(|l| l.trim() == format!("[{repo}]"));

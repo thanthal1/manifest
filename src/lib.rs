@@ -9,6 +9,7 @@
 pub mod advice;
 pub mod android;
 pub mod bedrock;
+pub mod beside;
 pub mod boot;
 pub mod branding;
 pub mod brl;
@@ -45,6 +46,7 @@ pub mod secureboot;
 pub mod segment;
 pub mod session;
 pub mod snippets;
+pub mod snapshot;
 pub mod strata;
 pub mod survey;
 pub mod system;

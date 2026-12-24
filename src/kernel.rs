@@ -112,11 +112,16 @@ pub fn builds_modules(pkgs: &[String]) -> bool {
 /// dkms hook then builds every module for the kernel. Run after every step
 /// that installs packages.
 pub fn ensure_headers(kernel: &Kernel, ctx: &Ctx) -> Result<()> {
-    if !ctx.check("pacman", &["-Q", "dkms"]) || ctx.check("pacman", &["-Q", kernel.headers]) {
+    if !lacks_headers(kernel, ctx) {
         return Ok(());
     }
     println!("  · dkms is installed: adding {} so its modules build", kernel.headers);
     crate::pacman::ensure(&[kernel.headers], ctx)
+}
+
+/// Whether modules are built here without what that takes.
+pub fn lacks_headers(kernel: &Kernel, ctx: &Ctx) -> bool {
+    ctx.check("pacman", &["-Q", "dkms"]) && !ctx.check("pacman", &["-Q", kernel.headers])
 }
 
 /// Every supported kernel, for `manifest kernels`.

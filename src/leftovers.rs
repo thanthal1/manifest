@@ -74,6 +74,8 @@ fn gone(manifest: &Manifest, d: &Dropped, ctx: &Ctx) -> bool {
         diff::ADMINISTRATORS => take_sudo(manifest, unit, ctx),
         diff::GROUPS => unit.split_once(": ").is_some_and(|(user, group)| group == WHEEL && take_sudo(manifest, user, ctx)),
         diff::SWAP => system::set_zram(false, ctx).is_ok(),
+        diff::ROLLING => true, // the same
+        diff::SNAPSHOT => true, // `snapshot::apply` did, as this takes a sync
         diff::PRINTING if manifest.services.system.iter().any(|s| s.starts_with("cups")) => true,
         diff::PRINTING => d.detail != "on" || printing::apply(Printing::Set(false), ctx).is_ok(),
         // `boot::apply` put these back to what they are without a manifest.
@@ -154,6 +156,7 @@ fn there(d: &Dropped) -> bool {
         "Repositories" => export::pacman_conf_has(&format!("[{what}]")),
         diff::SERVICES => ok("systemctl", &["--root=/", "is-enabled", what]),
         diff::ADMINISTRATORS => administers(what),
+        diff::SNAPSHOT => crate::snapshot::current().is_some(),
         diff::GROUPS => what.split_once(": ").is_some_and(|(user, group)| groups(user).iter().any(|g| g == group)),
         _ => true,
     }
