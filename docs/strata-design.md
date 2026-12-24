@@ -10,10 +10,10 @@
 > clean host arch; Alpine downloads apk.static + keys from the CDN, verified).
 > Privilege-drop for GUI/user apps uses the host's GNU `chroot --userspec`
 > (does chroot + drop in one step, needs no tool inside the stratum) — fixes
-> Alpine, whose BusyBox `setpriv` lacks `--reuid`. Host terminfo/fonts/icons are
-> bound in via a **mkdir-first** loop (so the bind lands on Alpine, which ships no
-> `/usr/share/terminfo`) with `TERMINFO_DIRS` pinned — so TUIs (htop) initialise
-> under the host's `$TERM`. `--expose` takes multiple binaries after one flag
+> Alpine, whose BusyBox `setpriv` lacks `--reuid`. The host's terminfo is bound
+> read-only at `/usr/share/host-terminfo`, last in `TERMINFO_DIRS` — so TUIs
+> (htop) initialise under the host's `$TERM`; its fonts and icons are shown to
+> apps read-only (§2.2). `--expose` takes multiple binaries after one flag
 > (`num_args=1..`), which is what the auto-expose shim emits — so multi-binary
 > installs are exposed (was silently a no-op). **GUI proven end-to-end in-VM**:
 > xeyes + xclock from an Alpine stratum render on a real X server through the full
@@ -173,6 +173,29 @@ Consequently a foreign binary run through a shim runs **as the invoking user's
 uid**, sees `$HOME` at the same path, and writes files owned by that uid. UID
 coherence falls out for free. If a future need appears (a foreign daemon wanting
 its own service account), revisit — but not in v1.
+
+### 2.2 Fonts and icons: seen, never written
+
+A minimal rootfs ships no fonts or icon themes, so apps need the host's. Until
+2026-12 the enter helper bound the host's `/usr/share/{terminfo,fonts,icons}` over
+the stratum's, read-write and in both modes. A package installed in a stratum
+then left its icons and fonts in the host's folders, owned by no host package,
+and `pacman` later refused to install over them ("exists in filesystem"). A
+read-only bind isn't the answer: `dpkg` and `rpm` fail on such a path. So:
+
+- **Package managers** (`root` mode) don't get the host's fonts and icons at all.
+  They install into the stratum's own folders.
+- **Apps** (`user` mode) get a read-only overlay of the stratum's own folder over
+  the host's. It has no upper layer, so nothing can be written and any number of
+  apps can have it mounted at once. A top layer hides `icon-theme.cache` in themes
+  both sides have: each lists only its own side's icons, and GTK trusts it.
+  Without overlayfs, the host's folder is bound alone, read-only.
+- **Menu entries** on the host name the icon by its path in the stratum when the
+  host has none of that name.
+
+`manifest update` replaces the enter helper of a stratum made before this. What
+such strata left on a host stays there: `pacman -Qo` tells which files under
+`/usr/share/icons` and `/usr/share/fonts` no package owns.
 
 ---
 

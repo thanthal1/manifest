@@ -37,7 +37,39 @@ pub fn packages(session: Session) -> Vec<&'static str> {
     out
 }
 
-pub fn apply(ctx: &Ctx) -> Result<()> {
+/// Sorted last, so it sees a proxy that another file there sets.
+const KEYRING_ENV_PATH: &str = "/etc/profile.d/zz-manifest-keyring.sh";
+
+/// Electron apps (Discord, VS Code, Slack) choose where to save logins by the
+/// desktop's name. They know none of the window managers, so they'd save them
+/// unencrypted or not at all, beside an unlocked gnome-keyring. When the name
+/// says nothing to them they look at `GNOME_DESKTOP_SESSION_ID`, which GNOME
+/// itself no longer needs. Setting that reaches an app however it's started,
+/// while a real desktop's name still goes first, as does `--password-store`.
+///
+/// `XDG_CURRENT_DESKTOP=niri:GNOME` would work too, but portals, autostart and
+/// Qt read that one and would take the window manager for GNOME. Qt and
+/// xdg-utils do look at the older variable when there is no name at all, so a
+/// window manager whose login screen gives none gets its own.
+fn keyring_env(window_manager: &str) -> String {
+    format!(
+        r#"# Managed by Manifest OS: Electron apps don't know window managers, and without
+# this they don't save logins in the keyring.
+if [ -z "${{XDG_CURRENT_DESKTOP-}}" ]; then
+    export XDG_CURRENT_DESKTOP={window_manager}
+fi
+# With it, Chromium and Electron also take the proxy from GNOME's settings and
+# ignore these, so whoever has a proxy here keeps that instead.
+if [ -z "${{http_proxy-}}${{https_proxy-}}${{all_proxy-}}${{HTTP_PROXY-}}${{HTTPS_PROXY-}}${{ALL_PROXY-}}${{auto_proxy-}}" ]; then
+    export GNOME_DESKTOP_SESSION_ID=this-is-deprecated
+fi
+"#
+    )
+}
+
+/// `window_manager` is the name it goes by in `XDG_CURRENT_DESKTOP`.
+pub fn apply(window_manager: &str, ctx: &Ctx) -> Result<()> {
+    ctx.write_root(KEYRING_ENV_PATH, &keyring_env(window_manager))?;
     ctx.write_root(SCRIPT_PATH, SCRIPT)?;
     ctx.sudo("chmod", &["755", SCRIPT_PATH])?;
     println!("  · session services: a window manager's config starts them with `manifest-session`");
@@ -69,7 +101,7 @@ start() {
 
 # Portals (file pickers, screen sharing, the dark theme) are started by
 # systemd and D-Bus, which don't know about this session until they're told.
-vars="DISPLAY XAUTHORITY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+vars="DISPLAY XAUTHORITY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE GNOME_DESKTOP_SESSION_ID
 SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE NIRI_SOCKET XCURSOR_THEME XCURSOR_SIZE
 QT_QPA_PLATFORMTHEME PATH"
 set --
@@ -126,6 +158,23 @@ mod tests {
             assert!(SCRIPT.contains(&format!("#   --no-{part} ")), "{part} isn't documented");
             assert!(SCRIPT.contains(&format!("wants {part} ")), "{part} is never asked about");
         }
+    }
+
+    #[test]
+    fn electron_is_led_to_the_keyring_unless_there_is_a_proxy() {
+        let login = |env: &[(&str, &str)]| {
+            let script = keyring_env("i3") + "echo \"$XDG_CURRENT_DESKTOP ${GNOME_DESKTOP_SESSION_ID-unset}\"";
+            let out = std::process::Command::new("sh").args(["-euc", &script]).env_clear().envs(env.iter().copied()).output().unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        assert_eq!(login(&[]), "i3 this-is-deprecated");
+        assert_eq!(login(&[("XDG_CURRENT_DESKTOP", "niri")]), "niri this-is-deprecated");
+        for proxy in ["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "auto_proxy"] {
+            assert_eq!(login(&[(proxy, "http://127.0.0.1:3128")]), "i3 unset", "{proxy}");
+        }
+        // Apps that systemd or D-Bus start get it too.
+        assert!(SCRIPT.contains(" GNOME_DESKTOP_SESSION_ID\n"));
     }
 
     #[test]

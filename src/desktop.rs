@@ -360,7 +360,7 @@ pub fn apply(d: &Resolved, ctx: &Ctx) -> Result<()> {
         write_env(&d.env, ctx)?;
     }
     if d.window_manager {
-        crate::session::apply(ctx)?;
+        crate::session::apply(&d.display_name.to_lowercase(), ctx)?;
     }
 
     // Software-rendering fallback for virtual / 3D-less GPUs. DESKTOP_BASE

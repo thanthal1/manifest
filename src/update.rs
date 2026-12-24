@@ -96,6 +96,7 @@ fn update_stratum(name: &str, distro: &str, ctx: &Ctx) -> Result<()> {
     }
     // The root-mode enter-helper needs root to unshare+chroot; `root: true`
     // prefixes sudo. The stratum's own pkg manager then runs inside it.
+    strata::refresh_enter_helper(name, ctx)?;
     let helper = format!("{LIBEXEC_DIR}/enter-{name}");
     ctx.shell(&strata::retried(&format!("{helper} root sh -c {}", shq(cmd))), true)
 }

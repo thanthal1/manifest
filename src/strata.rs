@@ -22,6 +22,7 @@ use crate::brl;
 use crate::exec::Ctx;
 use crate::manifest::Stratum;
 use anyhow::{bail, Result};
+use std::path::{Path, PathBuf};
 
 /// Where strata rootfs trees live — one per stratum, `/strata/<name>`. (The
 /// concept and this layout are inspired by Bedrock Linux, but there's no Bedrock
@@ -486,6 +487,33 @@ fn write_enter_helper(s: &Stratum, ctx: &Ctx) -> Result<()> {
     ctx.sudo("chmod", &["0755", &path])
 }
 
+/// Bring the enter helper of a stratum made by an older engine up to date, with
+/// the shares it has. Older ones let a package manager write into the host's
+/// `/usr/share`.
+pub fn refresh_enter_helper(name: &str, ctx: &Ctx) -> Result<()> {
+    let Ok(old) = std::fs::read_to_string(enter_helper_path(name)) else {
+        return Ok(());
+    };
+    let s = Stratum { name: name.to_string(), share: shares_in(&old), ..Stratum::of("") };
+    if enter_helper_script(&s) == old {
+        return Ok(());
+    }
+    write_enter_helper(&s, ctx)
+}
+
+/// The shares an enter helper sets up. Pure.
+fn shares_in(helper: &str) -> Vec<String> {
+    let bound = helper.lines().find_map(|l| l.trim().strip_prefix("for m in ")).unwrap_or_default();
+    let mut shares: Vec<String> =
+        bound.trim_end_matches("; do").split(' ').filter(|m| matches!(*m, "home" | "tmp")).map(String::from).collect();
+    if helper.contains("cp -L /etc/resolv.conf") {
+        shares.push("resolv".into());
+    }
+    // An empty list would mean the default shares; this one is always there.
+    shares.push("wayland".into());
+    shares
+}
+
 /// Write shims for a stratum's exposed binaries. Each binary always gets an
 /// unambiguous `<stratum>-<bin>` shim; the bare `<bin>` name goes to whichever
 /// stratum won it in manifest order (`bare_winners`), and a collision on a later
@@ -559,7 +587,7 @@ fn write_desktop_entries(s: &Stratum, ctx: &Ctx) -> Result<()> {
             if !matches || written.contains(name) {
                 continue; // no match, or already mirrored under another bin
             }
-            let entry = rewrite_desktop(content, &shim_path(bin));
+            let entry = rewrite_icons(&rewrite_desktop(content, &shim_path(bin)), Path::new(&root), Path::new("/"));
             let dest = format!("{APPLICATIONS_DIR}/strata-{}-{name}", s.name);
             println!("  · menu entry for {bin} → {dest}");
             ctx.write_root(&dest, &entry)?;
@@ -602,6 +630,48 @@ fn rewrite_desktop(content: &str, shim: &str) -> String {
         }
     }
     out
+}
+
+/// Point a menu entry's icons into the stratum, where the host's menu wouldn't
+/// look for them. A name the host has an icon for stays, so that the icon theme
+/// can draw it.
+fn rewrite_icons(entry: &str, stratum: &Path, host: &Path) -> String {
+    entry
+        .lines()
+        .map(|line| {
+            let icon = line.strip_prefix("Icon=").map(str::trim).filter(|name| find_icon(host, name).is_none());
+            match icon.and_then(|name| find_icon(stratum, name)) {
+                Some(path) => format!("Icon={}\n", path.display()),
+                None => format!("{line}\n"),
+            }
+        })
+        .collect()
+}
+
+/// The best file for an icon in a system at `root`: a drawing, else the largest
+/// picture. One given by its path is looked for there.
+fn find_icon(root: &Path, name: &str) -> Option<PathBuf> {
+    if let Some(path) = name.strip_prefix('/') {
+        return Some(root.join(path)).filter(|p| p.is_file());
+    }
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    let share = root.join("usr/share");
+    let sizes = std::fs::read_dir(share.join("icons/hicolor")).into_iter().flatten().flatten();
+    let mut found: Vec<(u32, PathBuf)> = sizes
+        .filter_map(|e| {
+            let size = e.file_name().to_string_lossy().into_owned();
+            let rank = if size == "scalable" { u32::MAX } else { size.split('x').next()?.parse().ok()? };
+            Some((rank, e.path().join("apps")))
+        })
+        .flat_map(|(rank, dir)| ["svg", "png"].map(|ext| (rank, dir.join(format!("{name}.{ext}")))))
+        .filter(|(_, path)| path.is_file())
+        .collect();
+    found.sort();
+    found.pop().map(|(_, path)| path).or_else(|| {
+        ["", ".svg", ".png", ".xpm"].iter().map(|ext| share.join(format!("pixmaps/{name}{ext}"))).find(|p| p.is_file())
+    })
 }
 
 /// Put the shim dir on PATH for every login shell.
@@ -1385,6 +1455,43 @@ fn in_stratum_install_cmd(backend: Backend, packages: &[String]) -> String {
     }
 }
 
+/// Where a stratum finds the host's terminfo: a place no distro's package uses,
+/// beside the stratum's own.
+const HOST_TERMINFO: &str = "usr/share/host-terminfo";
+
+/// The part of the enter helper that shows an app the host's fonts and icons
+/// together with the stratum's own, read-only. A package manager runs without
+/// it: what it installs has to land in the stratum. These folders used to be the
+/// host's own there, so a stratum's packages left files in the host's
+/// `/usr/share` that no host package owned, and pacman later refused to install
+/// over them.
+///
+/// The empty top layer is for themes both sides have. Each one's
+/// `icon-theme.cache` lists only its own icons, and GTK trusts it, so it's taken
+/// out of the picture. The fresh date on the folders keeps the font and icon
+/// caches from being believed when only the other side's files changed.
+///
+/// Without overlayfs (its module is gone once a kernel update waits for a
+/// restart) the host's folder is shown alone.
+///
+/// It sits inside a single-quoted script, so no single quotes.
+const HOST_LOOKS: &str = r#"    for share in fonts icons; do
+      own="$root/usr/share/$share"; host="/usr/share/$share"; top="$root/mnt/$share"
+      [ -d "$host" ] || continue
+      (umask 022
+      mkdir -p "$own" "$root/mnt"
+      mount -t tmpfs -o mode=755 tmpfs "$root/mnt" && mkdir "$top" || exit
+      for dir in "$own"/*/; do
+        dir=$(basename "$dir")
+        { [ -d "$host/$dir" ] && [ ! -L "$own/$dir" ]; } || continue
+        mkdir "$top/$dir"
+        [ "$share" != icons ] || mknod "$top/$dir/icon-theme.cache" c 0 0
+      done) 2>/dev/null
+      mount -t overlay -o "ro,lowerdir=$top:$own:$host" strata "$own" 2>/dev/null || mount --bind -o ro "$host" "$own" 2>/dev/null
+      umount -l "$root/mnt" 2>/dev/null
+    done
+"#;
+
 /// The per-stratum "enter" helper: create a private mount namespace, bind the
 /// stratum's mounts (auto-unmounted when the process exits — nothing to leak on
 /// rollback), copy in resolv.conf if shared, set a standard PATH, then chroot and
@@ -1393,6 +1500,8 @@ fn in_stratum_install_cmd(backend: Backend, packages: &[String]) -> String {
 ///   `user` — drop to the invoking user (uid/gid/groups passed as args, since
 ///            sudo resets the environment) and export their display env, so GUI
 ///            foreign apps can reach the shared Wayland/X socket. Pure text.
+///
+/// Neither mode can write to the host's `/usr/share`: see [`HOST_LOOKS`].
 fn enter_helper_script(s: &Stratum) -> String {
     let root = stratum_root(&s.name);
     let binds = bind_mounts(s).join(" ");
@@ -1403,6 +1512,10 @@ fn enter_helper_script(s: &Stratum) -> String {
     } else {
         ""
     };
+    let host_terminfo = format!(
+        "(umask 022; mkdir -p \"$root/{HOST_TERMINFO}\") 2>/dev/null\n  \
+         mount --bind -o ro /usr/share/terminfo \"$root/{HOST_TERMINFO}\" 2>/dev/null\n  "
+    );
     format!(
         "#!/bin/sh\n\
          # ManifestOS strata: enter '{name}' in a private mount namespace and exec.\n\
@@ -1417,11 +1530,12 @@ fn enter_helper_script(s: &Stratum) -> String {
          for m in {binds}; do\n    \
          {{ [ -d \"/$m\" ] && [ -d \"$root/$m\" ]; }} && mount --rbind \"/$m\" \"$root/$m\"\n  \
          done\n  \
-         for share in terminfo fonts icons; do mkdir -p \"$root/usr/share/$share\" 2>/dev/null; {{ [ -d \"/usr/share/$share\" ]; }} && mount --bind \"/usr/share/$share\" \"$root/usr/share/$share\" 2>/dev/null; done; true\n  \
-         {copy_resolv}export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TERMINFO_DIRS=/usr/share/terminfo\n  \
+         {host_terminfo}\
+         {copy_resolv}export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin TERMINFO_DIRS=/etc/terminfo:/lib/terminfo:/usr/share/terminfo:/{HOST_TERMINFO}\n  \
          if [ \"$mode\" = user ]; then\n    \
          uid=$1; gid=$2; groups=$3; home=$4; disp=$5; wl=$6; xrd=$7; xauth=$8; shift 8\n    \
-         [ \"${{SUDO_UID:-$uid}}\" = \"$uid\" ] || {{ echo \"strata: refusing to run as uid $uid (caller is $SUDO_UID)\" >&2; exit 1; }}\n    \
+         [ \"${{SUDO_UID:-$uid}}\" = \"$uid\" ] || {{ echo \"strata: refusing to run as uid $uid (caller is $SUDO_UID)\" >&2; exit 1; }}\n\
+         {HOST_LOOKS}    \
          export HOME=\"$home\" DISPLAY=\"$disp\" WAYLAND_DISPLAY=\"$wl\" XDG_RUNTIME_DIR=\"$xrd\" XAUTHORITY=\"$xauth\"\n    \
          exec chroot --userspec=\"$uid:$gid\" --groups=\"$groups\" \"$root\" /usr/bin/env \"$@\"\n  \
          fi\n  \
@@ -1971,11 +2085,74 @@ mod tests {
         assert!(script.contains("exec chroot \"$root\" /usr/bin/env \"$@\""), "{script}");
         // Base binds + the shared home/tmp all appear in the mount loop.
         assert!(script.contains("for m in proc sys dev run home tmp;"), "{script}");
-        // Host terminfo + fonts/icons are bound in (target mkdir'd first, so it
-        // lands on Alpine which ships no /usr/share/terminfo) and TERMINFO_DIRS
-        // pins the search path so ncurses finds them regardless of distro default.
-        assert!(script.contains("for share in terminfo fonts icons"), "{script}");
-        assert!(script.contains("TERMINFO_DIRS=/usr/share/terminfo"), "{script}");
+        // The host's terminfo is beside the stratum's own, for TUIs under a
+        // terminal the stratum doesn't know.
+        assert!(script.contains("mount --bind -o ro /usr/share/terminfo \"$root/usr/share/host-terminfo\""), "{script}");
+        assert!(script.contains(":/usr/share/terminfo:/usr/share/host-terminfo\n"), "{script}");
+    }
+
+    #[test]
+    fn a_stratum_cannot_write_into_the_hosts_usr_share() {
+        let script = enter_helper_script(&stratum("debian", "debian"));
+        for line in script.lines().filter(|l| l.contains("mount ") && l.contains("/usr/share")) {
+            assert!(line.contains("-o ro ") || line.contains("-o \"ro,"), "{line}");
+        }
+        // Fonts and icons are for apps: a package manager gets the stratum's own.
+        let (before, after) = script.split_once("if [ \"$mode\" = user ]; then").unwrap();
+        let (apps, package_managers) = after.split_once("\n  fi\n").unwrap();
+        assert!(apps.contains("for share in fonts icons"));
+        assert!(!before.contains("icons") && !package_managers.contains("icons"));
+    }
+
+    #[test]
+    fn the_enter_helper_is_valid_shell_inside_and_out() {
+        let script = enter_helper_script(&stratum("debian", "debian"));
+        let valid = |sh: &str| std::process::Command::new("sh").args(["-n", "-c", sh]).status().unwrap().success();
+        assert!(valid(&script));
+        // The part unshare runs is one single-quoted argument.
+        let inner = script.split_once("/bin/sh -c '").unwrap().1.split_once("\n' sh ").unwrap().0;
+        assert!(!inner.contains('\''), "{inner}");
+        assert!(valid(inner), "{inner}");
+    }
+
+    #[test]
+    fn an_older_helper_is_rewritten_with_the_shares_it_had() {
+        for share in [vec![], vec!["home", "resolv", "wayland"], vec!["tmp", "wayland"], vec!["wayland"]] {
+            let mut s = stratum("debian", "debian");
+            s.share = share.iter().map(|x| x.to_string()).collect();
+            let helper = enter_helper_script(&s);
+            s.share = shares_in(&helper);
+            assert_eq!(enter_helper_script(&s), helper, "{share:?}");
+        }
+    }
+
+    #[test]
+    fn menu_icons_are_found_in_the_stratum() {
+        let dir = std::env::temp_dir().join(format!("manifest-icons-{}", std::process::id()));
+        let (stratum, host) = (dir.join("stratum"), dir.join("host"));
+        let put = |root: &Path, file: &str| {
+            let path = root.join("usr/share").join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        };
+        for size in ["48x48", "256x256", "symbolic"] {
+            put(&stratum, &format!("icons/hicolor/{size}/apps/gimp.png"));
+        }
+        put(&stratum, "icons/hicolor/256x256/apps/both.png");
+        put(&stratum, "icons/hicolor/scalable/apps/both.svg");
+        put(&stratum, "icons/hicolor/48x48/apps/firefox.png");
+        put(&stratum, "pixmaps/xterm.xpm");
+        put(&host, "icons/hicolor/48x48/apps/firefox.png");
+        let icon = |name: &str| rewrite_icons(&format!("Icon={name}\n"), &stratum, &host).trim().replace(stratum.to_str().unwrap(), "S");
+        assert_eq!(icon("gimp"), "Icon=S/usr/share/icons/hicolor/256x256/apps/gimp.png");
+        assert_eq!(icon("both"), "Icon=S/usr/share/icons/hicolor/scalable/apps/both.svg");
+        assert_eq!(icon("xterm"), "Icon=S/usr/share/pixmaps/xterm.xpm");
+        assert_eq!(icon("/usr/share/pixmaps/xterm.xpm"), "Icon=S/usr/share/pixmaps/xterm.xpm");
+        // The host has these, or nobody does.
+        for same in ["firefox", "unknown", "../x", ""] {
+            assert_eq!(icon(same), format!("Icon={same}"));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

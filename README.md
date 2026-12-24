@@ -800,6 +800,13 @@ hl.on("hyprland.start", function() hl.exec_cmd("manifest-session") end)  -- Hypr
   pair, and Documents, Downloads and the other folders exist.
 - The manifest's `theme` reaches GTK 4 apps, and its `wallpaper` is drawn.
 
+Apps save logins in `gnome-keyring`, which logging in unlocks. Electron apps
+(Discord, VS Code, Slack) don't know any window manager and wouldn't use it, so
+`/etc/profile.d/zz-manifest-keyring.sh` sets `GNOME_DESKTOP_SESSION_ID`, the
+older sign they still look for. It's left out where `http_proxy` or the like is
+set, because Chromium and Electron would then ignore the proxy. Start such an
+app with `--password-store=gnome-libsecret` there.
+
 Nothing runs it unasked, so a setup with its own shell can go its own way. A
 shell that does only some of this says which parts to leave to it:
 `--no-passwords`, `--no-clipboard`, `--no-history`, `--no-usb`,
