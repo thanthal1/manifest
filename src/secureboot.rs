@@ -63,13 +63,14 @@ const SERVICE: &str = "/etc/systemd/system/manifest-sign-kernels.service";
 const WATCH: &str = "/etc/systemd/system/manifest-sign-kernels.path";
 
 /// What GRUB can do has to be inside its signed file: with Secure Boot on it
-/// loads no module from the disk, and no font ([`build_grub`]). These are what the settings grub-mkconfig
-/// writes can ask for, for every way a disk is laid out.
-const GRUB_MODULES: &str = "all_video boot btrfs cat chain configfile cpuid cryptodisk echo efi_gop efifwsetup efinet \
+/// loads no module from the disk, and no font ([`build_grub`]). These are what
+/// the settings grub-mkconfig writes can ask for, for every way a disk is laid
+/// out. One that's missing shows an error at every start.
+const GRUB_MODULES: &str = "all_video bli boot btrfs cat chain configfile cpuid cryptodisk echo efi_gop efifwsetup efinet \
     exfat ext2 f2fs fat font gcry_rijndael gcry_sha256 gcry_sha512 gettext gfxmenu gfxterm gfxterm_background gzio halt help \
     iso9660 jpeg keystatus linux loadenv loopback ls lsefi lsefimmap luks luks2 lvm mdraid09 mdraid1x minicmd normal ntfs \
-    part_gpt part_msdos password_pbkdf2 png probe raid5rec raid6rec reboot regexp search search_fs_file search_fs_uuid \
-    search_label sleep smbios test tpm true video xfs zstd";
+    part_gpt part_msdos password_pbkdf2 play png probe raid5rec raid6rec reboot regexp search search_fs_file search_fs_uuid \
+    search_label serial sleep smbios test tga tpm true video xfs zstd";
 
 /// Before the boot loader is installed: sbctl and its key.
 pub fn prepare(ctx: &Ctx) -> Result<()> {
