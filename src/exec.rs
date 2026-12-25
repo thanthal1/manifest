@@ -105,6 +105,24 @@ pub struct Ctx {
     pub keep: BTreeSet<String>,
     /// In a dry run that's to find them out: what `write_root` would write.
     planned: Option<Mutex<BTreeMap<String, String>>>,
+    /// systemd hasn't heard of units that were enabled ([`Ctx::reload_units`]).
+    reload_due: AtomicBool,
+}
+
+/// Whatever happened, systemd hears of what was enabled.
+impl Drop for Ctx {
+    fn drop(&mut self) {
+        self.reload_units();
+    }
+}
+
+/// `systemctl enable` and `disable` have systemd read all units again after each
+/// one. These arguments leave that out, for one time at the end. `None` if it's
+/// another command, or a user's units, which another systemd has.
+fn without_reload<'a>(program: &str, args: &[&'a str]) -> Option<Vec<&'a str>> {
+    let (verb, rest) = args.split_first()?;
+    let plain = program == "systemctl" && ["enable", "disable"].contains(verb) && !rest.contains(&"--now");
+    plain.then(|| [&[*verb, "--no-reload"], rest].concat())
 }
 
 impl Ctx {
@@ -116,12 +134,14 @@ impl Ctx {
     /// worker thread running an install (e.g. Manifest OS's GUI Cancel
     /// button, in the main thread) can signal it.
     pub fn with_cancel_flag(dry_run: bool, cancelled: Arc<AtomicBool>) -> Self {
-        Self { dry_run, cancelled, before_bedrock: false, keep: BTreeSet::new(), planned: None }
+        Self { dry_run, cancelled, before_bedrock: false, keep: BTreeSet::new(), planned: None, reload_due: AtomicBool::new(false) }
     }
 
     /// A dry run that takes note of what root's files would get ([`Ctx::planned`]).
     pub(crate) fn planning() -> Self {
-        Self { planned: Some(Mutex::default()), ..Self::new(true) }
+        let mut ctx = Self::new(true);
+        ctx.planned = Some(Mutex::default());
+        ctx
     }
 
     /// The files [`Ctx::write_root`] would have written, each as it would be in
@@ -147,8 +167,27 @@ impl Ctx {
         self.exec(program, args, true)
     }
 
+    /// Have systemd read its units again if some were enabled or disabled since
+    /// it last did. Comes before anything that may start one.
+    pub fn reload_units(&self) {
+        // Without systemd running, as in an installer's chroot, there's none to tell.
+        if self.reload_due.swap(false, Ordering::Relaxed) && std::path::Path::new("/run/systemd/system").exists() {
+            println!("  $ sudo systemctl daemon-reload");
+            let _ = as_root("systemctl").arg("daemon-reload").status();
+        }
+    }
+
     fn exec(&self, program: &str, args: &[&str], root: bool) -> Result<()> {
         self.check_cancelled()?;
+        let later = without_reload(program, args).filter(|_| root);
+        let args = later.as_deref().unwrap_or(args);
+        if !self.dry_run {
+            if later.is_some() {
+                self.reload_due.store(true, Ordering::Relaxed);
+            } else if program == "systemctl" {
+                self.reload_units();
+            }
+        }
         let prefix = if root { "sudo " } else { "" };
         println!("  $ {prefix}{program} {}", args.join(" "));
         if self.dry_run {
@@ -170,6 +209,9 @@ impl Ctx {
     /// multi-step bootstraps. Set `root` to wrap the whole line in `sudo sh -c`.
     pub fn shell(&self, line: &str, root: bool) -> Result<()> {
         self.check_cancelled()?;
+        if line.contains("systemctl") {
+            self.reload_units();
+        }
         let prefix = if root { "sudo " } else { "" };
         println!("  $ {prefix}{line}");
         if self.dry_run {
@@ -216,7 +258,15 @@ impl Ctx {
             }
             return Ok(());
         }
-        if let Some(parent) = std::path::Path::new(path).parent() {
+        if is_root() {
+            // What the programs below do, without starting two for each file.
+            let path = std::path::Path::new(path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| anyhow::anyhow!("failed to create directory {}: {e}", parent.display()))?;
+            }
+            return std::fs::write(path, content).map_err(|e| anyhow::anyhow!("failed writing {}: {e}", path.display()));
+        }
+        if let Some(parent) = std::path::Path::new(path).parent().filter(|p| !p.is_dir()) {
             let parent = parent.to_string_lossy();
             let status = as_root("mkdir").args(["-p", &parent]).status();
             if !matches!(status, Ok(s) if s.success()) {
@@ -396,6 +446,16 @@ impl Ctx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn units_are_enabled_without_a_reload_each() {
+        assert_eq!(without_reload("systemctl", &["enable", "--force", "sddm.service"]).unwrap(), ["enable", "--no-reload", "--force", "sddm.service"]);
+        assert_eq!(without_reload("systemctl", &["disable", "a", "b"]).unwrap(), ["disable", "--no-reload", "a", "b"]);
+        for other in [&["enable", "--now", "a"][..], &["start", "a"], &["--global", "enable", "a"], &["--user", "enable", "a"], &[]] {
+            assert_eq!(without_reload("systemctl", other), None);
+        }
+        assert_eq!(without_reload("sddm", &["enable"]), None);
+    }
 
     #[test]
     fn a_login_script_runs_again_when_it_changed() {

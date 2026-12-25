@@ -127,25 +127,39 @@ pub(crate) fn changes(old: &Disk, new: &Disk) -> Vec<String> {
 // this computer
 // ---------------------------------------------------------------------------
 
-/// What `findmnt` says of the filesystem `path` is on.
-pub(crate) fn mounted(what: &str, path: &str) -> String {
-    let out = Command::new("findmnt").args(["-nvo", what, "-T", path]).output();
-    out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+/// The filesystem something is on.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Mounted {
+    pub source: String,
+    pub fstype: String,
+    pub options: String,
+}
+
+/// The filesystem `path` is on, or nothing in each if there's no telling.
+pub(crate) fn mounted(path: &str) -> Mounted {
+    let out = Command::new("findmnt").args(["-nvro", "SOURCE,FSTYPE,OPTIONS", "-T", path]).output();
+    out.map(|o| mounted_in(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+}
+
+/// findmnt's raw line: three words, in which a space is `\x20`.
+fn mounted_in(line: &str) -> Mounted {
+    let mut words = line.split_whitespace().map(|w| w.replace("\\x20", " "));
+    let mut next = || words.next().unwrap_or_default();
+    Mounted { source: next(), fstype: next(), options: next() }
 }
 
 /// The disk this system is on, or `None` if it's on something no installer
 /// makes: a live system, a container, another filesystem.
 pub(crate) fn capture() -> Option<Disk> {
-    let filesystem = mounted("FSTYPE", "/");
+    let Mounted { source: device, fstype: filesystem, .. } = mounted("/");
     if !FILESYSTEMS.contains(&filesystem.as_str()) {
         return None;
     }
-    let device = mounted("SOURCE", "/");
     let below = Command::new("lsblk").args(["-nslo", "TYPE", &device]).output().ok().filter(|o| o.status.success())?;
     Some(Disk {
         filesystem: Some(filesystem),
         encrypted: Some(String::from_utf8_lossy(&below.stdout).lines().any(|t| t.trim() == "crypt")),
-        separate_home: Some(mounted("SOURCE", "/home") != device),
+        separate_home: Some(mounted("/home").source != device),
         // Said even if there's none, or a condition's wish would fill it in.
         swap_gb: Some(swap_gb(&std::fs::read_to_string("/proc/swaps").unwrap_or_default())),
     })
@@ -209,6 +223,14 @@ pub(crate) fn mismatch(wants: Option<&Disk>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mount_is_read_from_one_line() {
+        let m = mounted_in("/dev/mapper/root btrfs rw,relatime,subvolid=256,subvol=/@my\\x20system\n");
+        assert_eq!((m.source.as_str(), m.fstype.as_str()), ("/dev/mapper/root", "btrfs"));
+        assert_eq!(crate::boot::btrfs_subvolume(&m.options), Some("@my system"));
+        assert_eq!(mounted_in(""), Mounted::default());
+    }
     use serde_json::json;
 
     fn disk(v: Value) -> Disk {

@@ -411,6 +411,7 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
         }
     }
 
+    ctx.reload_units();
     let done = match mode {
         Mode::Sync => "Synced",
         Mode::System | Mode::Config => "Updated",

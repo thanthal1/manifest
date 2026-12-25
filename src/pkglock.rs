@@ -19,9 +19,10 @@
 //! land on every pacman run, and mixing them in would wreck `rollback N`'s
 //! "N applies ago" counting.
 
-use crate::exec::Ctx;
+use crate::exec::{as_root, Ctx};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 /// Root-only git repo holding the version lockfile timeline.
@@ -223,7 +224,8 @@ pub fn snapshot(ctx: &Ctx) -> Result<()> {
 
     ctx.write_root(&format!("{DIR}/{LOCK_FILE}"), &render(&current))?;
     ctx.sudo("git", &["-C", DIR, "add", LOCK_FILE])?;
-    if ctx.sudo_check("git", &["-C", DIR, "diff", "--cached", "--quiet"]) {
+    // With a previous one, `change` says already that there's a difference.
+    if previous.is_empty() && ctx.sudo_check("git", &["-C", DIR, "diff", "--cached", "--quiet"]) {
         return Ok(());
     }
     let stamp = ctx.output(false, "date", &["+%Y-%m-%d %H:%M"]).unwrap_or_default();
@@ -539,6 +541,11 @@ pub fn entries() -> Vec<crate::history::Entry> {
 }
 
 fn ensure_repo(ctx: &Ctx) -> Result<()> {
+    // This runs after each change of packages, and nearly always it's there.
+    let mode = std::fs::metadata(DIR).map(|m| m.permissions().mode() & 0o7777);
+    if !ctx.dry_run && mode.is_ok_and(|m| m == 0o755) && std::path::Path::new(DIR).join(".git").is_dir() {
+        return Ok(());
+    }
     ctx.sudo("mkdir", &["-p", DIR])?;
     // World-readable, unlike the manifest history (0700): a version lockfile is
     // just `pacman -Q` output — no secrets — and the desktop app lists snapshots
@@ -560,8 +567,7 @@ fn read_lock_at(refspec: &str) -> Option<String> {
 }
 
 fn capture_git(args: &[&str]) -> Result<String> {
-    let out = Command::new("sudo")
-        .arg("git")
+    let out = as_root("git")
         .args(["-C", DIR])
         .args(args)
         .output()

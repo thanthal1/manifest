@@ -24,7 +24,7 @@ use crate::manifest::Manifest;
 use crate::{desktop, kernel};
 use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Where `--install-hook` keeps a capture of the system: a view, see above.
@@ -646,21 +646,46 @@ fn lines_of(s: &str) -> Vec<String> {
 // services + users
 // ---------------------------------------------------------------------------
 
+/// The services `systemctl list-unit-files` calls enabled. That reads each unit
+/// there is, and an enabled one is linked to from `/etc`: so ask about those.
+fn enabled_units() -> Vec<String> {
+    // This system's own files. In a chroot, where an installer runs this,
+    // systemctl otherwise asks the systemd outside, and tells of its services.
+    let ask = |args: &[&str]| {
+        let out = Command::new("systemctl").arg("--root=/").args(args).output();
+        out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
+    };
+    let linked = linked_services(Path::new("/etc/systemd/system"));
+    if linked.is_empty() {
+        return Vec::new();
+    }
+    let states = ask(&[&["is-enabled"], linked.iter().map(String::as_str).collect::<Vec<_>>().as_slice()].concat());
+    if states.lines().count() == linked.len() {
+        return linked.into_iter().zip(states.lines()).filter(|(_, state)| *state == "enabled").map(|(u, _)| u).collect();
+    }
+    let all = ask(&["list-unit-files", "--state=enabled", "--type=service", "--no-legend", "--plain"]);
+    all.lines().filter_map(|l| l.split_whitespace().next()).map(String::from).collect()
+}
+
+/// The services that links in `dir` lead to: the ones a target or another unit
+/// pulls in, and those with another name here.
+fn linked_services(dir: &Path) -> Vec<String> {
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let mut links = entries(dir);
+    let pulled_in = |p: &&PathBuf| p.extension().is_some_and(|e| ["wants", "requires", "upholds"].iter().any(|k| e == *k));
+    links.extend(links.iter().filter(pulled_in).flat_map(|d| entries(d)).collect::<Vec<_>>());
+    let services = links.iter().filter_map(|l| std::fs::read_link(l).ok()?.file_name()?.to_str().map(String::from));
+    services.filter(|n| n.ends_with(".service")).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+}
+
 /// Enabled system services worth recording — everything `systemctl` reports as
 /// enabled, minus base/system units and the display manager (those come from
 /// the base install or the `desktop` recipe, not a user choice).
 fn enabled_services() -> Vec<String> {
-    // This system's own files. In a chroot, where an installer runs this,
-    // systemctl otherwise asks the systemd outside, and tells of its services.
-    let out = Command::new("systemctl")
-        .args(["--root=/", "list-unit-files", "--state=enabled", "--type=service", "--no-legend", "--plain"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default();
-
     let dm = desktop::active_dm_unit();
-    out.lines()
-        .filter_map(|l| l.split_whitespace().next())
+    enabled_units()
+        .iter()
+        .map(String::as_str)
         .filter(|u| {
             !u.starts_with("systemd-")
                 && !u.starts_with("getty@")
@@ -795,6 +820,25 @@ pub(crate) fn xkb_layout() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn services_are_found_by_what_links_to_them() {
+        let dir = std::env::temp_dir().join(format!("manifest-units-{}", std::process::id()));
+        for d in ["multi-user.target.wants", "a.service.requires", "b.service.d"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, dir.join(name)).unwrap();
+        link("/usr/lib/systemd/system/getty@.service", "multi-user.target.wants/getty@tty1.service");
+        link("/usr/lib/systemd/system/sshd.service", "multi-user.target.wants/sshd.service");
+        link("/usr/lib/systemd/system/sshd.service", "a.service.requires/sshd.service");
+        link("/usr/lib/systemd/system/greetd.service", "display-manager.service");
+        link("/usr/lib/systemd/system/fstrim.timer", "multi-user.target.wants/fstrim.timer");
+        link("/dev/null", "masked.service");
+        link("/x/not-pulled-in.service", "b.service.d/x.service");
+        std::fs::write(dir.join("own.service"), "").unwrap();
+        assert_eq!(linked_services(&dir), ["getty@.service", "greetd.service", "sshd.service"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parses_kv_config_values() {

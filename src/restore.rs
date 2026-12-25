@@ -30,13 +30,16 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const HOOK: &str = "/etc/pacman.d/hooks/05-manifest-restore-point.hook";
 const SERVICE: &str = "/etc/systemd/system/manifest-restore-point.service";
 const UNIT: &str = "manifest-restore-point.service";
 /// The start of the hook's line that says how many are kept.
 const KEEPS: &str = "# Keeps: ";
+/// Where the hook says the EFI partition is. The manifest does too, but to have
+/// all of that read takes longer than the rest of what's looked up.
+const BOOTS_FROM: &str = "# EFI partition: ";
 /// The process that's changing the system and has made its restore point.
 const HOLDER: &str = "/run/manifest-restore-point";
 /// The only filesystem they can be made on.
@@ -183,22 +186,21 @@ struct Place {
 
 /// The computer's parts, or why it can't have restore points.
 fn here(esp: &str) -> Result<Place> {
-    let find = crate::disk::mounted;
-    let (fstype, options) = (find("FSTYPE", "/"), find("OPTIONS", "/"));
-    if fstype != FILESYSTEM {
-        bail!("they need btrfs, and this system is on {fstype}");
+    let root = crate::disk::mounted("/");
+    if root.fstype != FILESYSTEM {
+        bail!("they need btrfs, and this system is on {}", root.fstype);
     }
-    let Some(running) = crate::boot::btrfs_subvolume(&options) else {
+    let Some(running) = crate::boot::btrfs_subvolume(&root.options) else {
         bail!("the system isn't in a btrfs subvolume of its own");
     };
-    let source = find("SOURCE", "/");
-    if (&source, Some(running)) == (&find("SOURCE", "/home"), crate::boot::btrfs_subvolume(&find("OPTIONS", "/home"))) {
+    let home = crate::disk::mounted("/home");
+    if (&root.source, Some(running)) == (&home.source, crate::boot::btrfs_subvolume(&home.options)) {
         bail!("/home is in the system's subvolume, so everyone's files would go back too");
     }
     if fstab_names_root(&fs::read_to_string("/etc/fstab").unwrap_or_default()) {
         bail!("/etc/fstab says which subvolume `/` is, and only the boot entry may: take `subvol=` and `subvolid=` out of that line");
     }
-    let place = Place { esp: PathBuf::from(esp), device: Some(source), running: running.to_string() };
+    let place = Place { esp: PathBuf::from(esp), running: running.to_string(), device: Some(root.source) };
     // Only root sees into the EFI partition, and an apply is run by anyone who
     // has `sudo`.
     let loader = as_root("test").arg("-e").arg(place.esp.join("loader/loader.conf")).status();
@@ -271,9 +273,10 @@ impl Place {
     /// Copy the kernel files as they are now, and say which is which.
     fn keep_kernels(&self) -> Result<BTreeMap<String, String>> {
         let mut out = BTreeMap::new();
-        for name in self.kernel_files() {
+        let names = self.kernel_files();
+        let sums = checksums(names.iter().map(|n| self.esp.join(n)).collect())?;
+        for (name, sum) in names.into_iter().zip(sums) {
             let from = self.esp.join(&name);
-            let sum = checksum(&from)?;
             let copy = self.store().join(&sum);
             if !copy.exists() {
                 replace(&copy, &fs::read(&from)?).with_context(|| format!("keeping {name}, for which the EFI partition may be too full"))?;
@@ -317,6 +320,11 @@ impl Place {
 
     /// Delete the copies of kernels no point uses, and what [`PARTIAL`] marks.
     fn clean(&self) -> Result<()> {
+        self.clean_kernels()?;
+        self.btrfs(&delete_partial())
+    }
+
+    fn clean_kernels(&self) -> Result<()> {
         let points = self.all_points();
         for f in fs::read_dir(self.store())?.flatten() {
             let Ok(name) = f.file_name().into_string() else { continue };
@@ -325,9 +333,7 @@ impl Place {
                 fs::remove_file(f.path())?;
             }
         }
-        self.btrfs(&format!(
-            "for s in \"$top\"/@*{PARTIAL}; do [ ! -d \"$s\" ] || btrfs subvolume delete --recursive \"$s\"; done"
-        ))
+        Ok(())
     }
 
     /// Make a restore point of the running system, and let go of the oldest.
@@ -371,10 +377,13 @@ impl Place {
              case \"$s\" in */.snapshots | */.snapshots/*) continue ;; \"$run\"/*) s=${{s#\"$run\"/}} ;; *) continue ;; esac\n\
              rmdir \"$new/$s\"\nbtrfs subvolume snapshot \"$top/$run/$s\" \"$new/$s\"\ndone\n\
              for p in \"$new\" \"$new\"/bedrock/strata/*; do\n\
+             if [ -L \"$p\" ] || [ ! -d \"$p/var/lib/pacman\" ]; then continue; fi\n\
              if [ -d \"$p/var/cache/pacman/pkg\" ] && [ \"$(realpath \"$p/var/cache/pacman/pkg\")\" = \"$p/var/cache/pacman/pkg\" ]; then find \"$p/var/cache/pacman/pkg\" -mindepth 1 -delete; fi\n\
              if [ \"$(realpath \"$p/var/lib/pacman\")\" = \"$p/var/lib/pacman\" ]; then rm -f \"$p/var/lib/pacman/db.lck\"; fi\ndone\n\
-             mv -T \"$new\" \"$top\"/{subvolume}\nsync -f \"$top\"",
-            quote(&self.running)
+             mv -T \"$new\" \"$top\"/{subvolume}\nsync -f \"$top\"\n\
+             # One that can't be deleted now can be next time.\n{} || true",
+            quote(&self.running),
+            delete_partial()
         ))
         .context("making the btrfs snapshot")?;
         let point = Point {
@@ -396,7 +405,7 @@ impl Place {
                 self.delete(p)?;
             }
         }
-        self.clean()
+        self.clean_kernels()
     }
 
     fn is_tight(&self) -> bool {
@@ -471,13 +480,28 @@ impl Place {
     }
 }
 
-fn checksum(file: &Path) -> Result<String> {
-    let out = Command::new("sha256sum").arg("--").arg(file).output()?;
-    let sum: String = String::from_utf8_lossy(&out.stdout).trim_start_matches('\\').chars().take(16).collect();
-    if !out.status.success() || sum.len() != 16 {
-        bail!("couldn't read {}", file.display());
+/// For [`Place::btrfs`]: what wasn't finished, or is no longer wanted.
+fn delete_partial() -> String {
+    format!("for s in \"$top\"/@*{PARTIAL}; do [ ! -d \"$s\" ] || btrfs subvolume delete --recursive \"$s\"; done")
+}
+
+/// The files' checksums, worked out at the same time: an initramfs is large.
+fn checksums(files: Vec<PathBuf>) -> Result<Vec<String>> {
+    let start = |f: &PathBuf| Command::new("sha256sum").arg("--").arg(f).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let running: Vec<_> = files.iter().map(start).collect();
+    let mut sums = Vec::new();
+    // All are waited for, also if one fails.
+    for (file, sha) in files.iter().zip(running) {
+        let out = sha.and_then(|s| s.wait_with_output());
+        sums.push(out.map_err(anyhow::Error::from).and_then(|out| {
+            let sum: String = String::from_utf8_lossy(&out.stdout).trim_start_matches('\\').chars().take(16).collect();
+            if !out.status.success() || sum.len() != 16 {
+                bail!("couldn't read {}", file.display());
+            }
+            Ok(sum)
+        }));
     }
-    Ok(sum)
+    sums.into_iter().collect()
 }
 
 /// Write a file so that it's either the old one or all of the new one, whenever
@@ -524,7 +548,7 @@ pub fn set_up(keep: u32, esp: &str, ctx: &Ctx) -> Result<()> {
     }
     println!("  · restore points: the last {keep} are in the boot menu");
     let exe = crate::pkglock::hook_exe();
-    ctx.write_root(HOOK, &hook_text(keep, &exe))?;
+    ctx.write_root(HOOK, &hook_text(keep, esp, &exe))?;
     ctx.write_root(SERVICE, &service_text(esp, &exe))?;
     ctx.sudo("systemctl", &["enable", UNIT])
 }
@@ -534,9 +558,9 @@ fn any_left(ctx: &Ctx) -> bool {
     ctx.sudo_check("sh", &["-c", &format!("ls {}/{STORE}/*.json", quote(&esp()))])
 }
 
-fn hook_text(keep: u32, exe: &str) -> String {
+fn hook_text(keep: u32, esp: &str, exe: &str) -> String {
     format!(
-        "# Managed by Manifest OS: a restore point before packages change.\n{KEEPS}{keep}\n\
+        "# Managed by Manifest OS: a restore point before packages change.\n{KEEPS}{keep}\n{BOOTS_FROM}{esp}\n\
          [Trigger]\nType = Package\nOperation = Upgrade\nOperation = Remove\nTarget = *\n\n\
          [Action]\nDescription = Making a restore point...\nWhen = PreTransaction\nExec = {exe} restore-points before-packages\n"
     )
@@ -557,7 +581,15 @@ pub fn kept() -> Option<u32> {
 }
 
 fn esp() -> String {
+    if let Some(esp) = fs::read_to_string(HOOK).ok().and_then(|h| esp_in(&h)) {
+        return esp;
+    }
     crate::history::current().and_then(|m| m.boot).map_or_else(|| "/boot".into(), |b| b.esp)
+}
+
+/// Hooks from before it was in there don't say.
+fn esp_in(hook: &str) -> Option<String> {
+    hook.lines().find_map(|l| l.strip_prefix(BOOTS_FROM)).map(str::to_string)
 }
 
 /// Before `what`: a restore point, if this system makes them. That it couldn't
@@ -598,8 +630,9 @@ fn now() -> Result<(String, String)> {
         let out = Command::new("date").env("LC_ALL", "C").args(args).output()?;
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     };
-    let at = format!("@{}", date(&["+%s"])?);
-    Ok((date(&["-u", "-d", &at, "+%Y-%m-%d-%H%M%S"])?, date(&["-d", &at, "+%-d %b %H:%M"])?))
+    let now = date(&["+%s %-d %b %H:%M"])?;
+    let (at, made) = now.split_once(' ').context("`date` doesn't say what time it is")?;
+    Ok((date(&["-u", "-d", &format!("@{at}"), "+%Y-%m-%d-%H%M%S"])?, made.to_string()))
 }
 
 /// A title for a line in the boot menu. A manifest's name can be anything.
@@ -741,6 +774,29 @@ pub fn as_root_again() -> Option<Result<()>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hook_says_where_the_efi_partition_is() {
+        let hook = hook_text(5, "/efi", "/usr/bin/manifest");
+        assert_eq!(esp_in(&hook).as_deref(), Some("/efi"));
+        assert!(hook.contains("# Keeps: 5\n"));
+        assert_eq!(esp_in("# Keeps: 5\n[Trigger]\n"), None);
+    }
+
+    #[test]
+    fn checksums_are_in_the_order_asked_for() {
+        let dir = std::env::temp_dir().join(format!("manifest-checksums-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, len: usize| {
+            fs::write(dir.join(name), vec![b'a'; len]).unwrap();
+            dir.join(name)
+        };
+        let files = vec![file("large", 9_000_000), file("a b", 1), file("empty", 0)];
+        let sums = checksums(files.clone()).unwrap();
+        assert_eq!(sums[1..], ["ca978112ca1bbdca".to_string(), "e3b0c44298fc1c14".to_string()]);
+        assert!(checksums(vec![files[1].clone(), dir.join("none")]).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     const ENTRY: &str = "title   Manifest OS (Linux)\nsort-key manifest\nlinux   /vmlinuz-linux\ninitrd  /amd-ucode.img\ninitrd  /initramfs-linux.img\noptions root=PARTUUID=ab rw rootflags=subvol=@ quiet\n";
 

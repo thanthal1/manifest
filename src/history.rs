@@ -27,7 +27,7 @@
 //! password baked into a `files` entry, say), so the directory permissions are
 //! the real protection, not the scrub.
 
-use crate::exec::Ctx;
+use crate::exec::{as_root, Ctx};
 use crate::install::{self, Mode};
 use crate::manifest::Manifest;
 use crate::renew::Own;
@@ -35,7 +35,6 @@ use crate::{diff, drift, export, leftovers, load, pacman, placement, snapshot};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
-use std::process::Command;
 
 const DIR: &str = "/var/lib/manifest-os/history";
 const FILE: &str = "manifest.json";
@@ -648,16 +647,15 @@ pub fn scrub_secrets(json: &str) -> Result<String> {
 
 /// A file only root can read, as text.
 pub(crate) fn read_root(path: &str) -> Option<String> {
-    let out = Command::new("sudo").args(["cat", "--", path]).stderr(std::process::Stdio::null()).output().ok()?;
+    let out = as_root("cat").args(["--", path]).stderr(std::process::Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8(out.stdout).ok())?
 }
 
-/// Run `sudo git -C DIR <args>` and capture stdout. Read-only helper, so it
+/// Run `git -C DIR <args>` as root and capture stdout. Read-only helper, so it
 /// runs regardless of dry-run (rollback --dry-run still needs to read the
 /// target manifest to preview it).
 fn capture_git(args: &[&str]) -> Result<String> {
-    let out = Command::new("sudo")
-        .arg("git")
+    let out = as_root("git")
         .args(["-C", DIR])
         .args(args)
         .output()

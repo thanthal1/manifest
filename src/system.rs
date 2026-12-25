@@ -134,9 +134,23 @@ fn set_timezone(tz: &str, ctx: &Ctx) -> Result<()> {
 /// Best-effort. It fails where there is no hardware clock (some containers and
 /// chroots), which must not abort the install.
 fn sync_hardware_clock(ctx: &Ctx) {
+    // hwclock waits for a second to begin, half of one on average.
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if !ctx.dry_run && clock_is_right(&read("/sys/class/rtc/rtc0/since_epoch"), &read("/etc/adjtime"), now) {
+        println!("  · the hardware clock is right already");
+        return;
+    }
     if let Err(e) = ctx.sudo("hwclock", &["--systohc"]) {
         println!("  ! hwclock skipped (no hardware clock?): {e}");
     }
+}
+
+/// Whether the hardware clock, which the kernel shows as if it were UTC, says
+/// what it should. One that keeps local time is set again each time.
+fn clock_is_right(since_epoch: &str, adjtime: &str, now: u64) -> bool {
+    let local = adjtime.lines().nth(2).is_some_and(|l| l.trim() != "UTC");
+    !local && since_epoch.trim().parse::<u64>().is_ok_and(|clock| clock.abs_diff(now) <= 1)
 }
 
 /// Say in `/etc/adjtime`, which hwclock and systemd both read, what the
@@ -276,6 +290,15 @@ fn hosts_naming(hostname: &str, hosts: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_right_hardware_clock_is_left_alone() {
+        assert!(clock_is_right("1798239470\n", "", 1798239471));
+        assert!(clock_is_right("1798239470\n", "0.0 0 0.0\n0\nUTC\n", 1798239470));
+        assert!(!clock_is_right("1798239470\n", "0.0 0 0.0\n0\nLOCAL\n", 1798239470));
+        assert!(!clock_is_right("1798243070\n", "", 1798239470));
+        assert!(!clock_is_right("", "", 1798239470));
+    }
 
     #[test]
     fn systemd_accepts_the_line_that_turns_zswap_off() {
