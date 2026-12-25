@@ -115,6 +115,10 @@ else is optional and opt-in by presence.
   Arch's. Take one out of the manifest and the next sync removes it, and stops
   trusting its key.
 
+  Every package has to be signed. If the list of packages is signed as well,
+  that's checked too, except on a GitHub release, which can serve a new list
+  with the old signature for a minute after an upload.
+
   `snapshot` keeps the packages at those of a day, and `rolling` names the ones
   that stay at their newest all the same; see
   [Packages of one day](#packages-of-one-day).

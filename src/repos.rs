@@ -155,12 +155,24 @@ fn primary_keys(colons: &str) -> Vec<String> {
 fn file(repos: &[(&CustomRepo, Vec<String>)]) -> String {
     let mut out = String::from("# Written by manifest (repos.custom). Changes here are lost: edit the manifest.\n");
     for (r, keys) in repos {
-        out.push_str(&section(r, "Required DatabaseOptional"));
+        out.push_str(&section(r, sig_level(&r.server)));
         for k in keys {
             out.push_str(&format!("# key {k}\n"));
         }
     }
     out
+}
+
+/// Packages always have to be signed. The list of them is checked too if it's
+/// signed, but not on a GitHub release: that caches the list and its signature
+/// apart, so just after an upload they don't belong together, and pacman then
+/// refuses to install anything at all.
+fn sig_level(server: &str) -> &'static str {
+    if server.starts_with("https://github.com/") && server.contains("/releases/download/") {
+        "Required DatabaseNever"
+    } else {
+        "Required DatabaseOptional"
+    }
 }
 
 fn section(r: &CustomRepo, sig_level: &str) -> String {
@@ -226,6 +238,15 @@ mod tests {
 
     fn repo(name: &str, server: &str, key: &str) -> CustomRepo {
         CustomRepo { name: name.into(), server: server.into(), key: key.into() }
+    }
+
+    #[test]
+    fn a_github_releases_list_isnt_checked_but_its_packages_are() {
+        let level = |server: &str| file(&[(&repo("mine", server, KEY), vec![])]);
+        assert!(level("https://github.com/me/mine/releases/download/repo").contains("\nSigLevel = Required DatabaseNever\n"));
+        for other in ["https://example.org/releases/download/x", "https://github.com.example.org/a/releases/download/x", "https://me.github.io/repo"] {
+            assert!(level(other).contains("\nSigLevel = Required DatabaseOptional\n"), "{other}");
+        }
     }
 
     #[test]

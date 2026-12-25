@@ -19,6 +19,8 @@ for p in "${packages[@]}"; do
     [[ -f $p.sig ]] && gpg --verify "$p.sig" "$p" 2>/dev/null && continue
     gpg --batch --yes --local-user "$key" --output "$p.sig" --detach-sign "$p"
 done
+# Systems set up before 0.1.0.r316 check the list's signature. Leaving it out
+# wouldn't help them: pacman keeps the last one, and refuses every later list.
 repo-add --quiet --sign --key "$key" manifest.db.tar.gz "${packages[@]}"
 # Files where repo-add makes links: a GitHub release has no links.
 for f in db files; do

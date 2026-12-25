@@ -33,3 +33,16 @@ for p in "${packages[@]}"; do
 done
 gh release upload "$tag" --repo "$repo" --clobber manifest.{db,files}{,.sig}
 echo "published ${packages[*]}"
+
+# GitHub hands out what it had for a minute or so, each file for itself.
+echo "waiting until GitHub serves it"
+for _ in {1..30}; do
+    stale=
+    for f in manifest.{db,files}{,.sig}; do
+        curl -sfL "https://github.com/$repo/releases/download/$tag/$f" | cmp -s - "$f" || stale+=" $f"
+    done
+    [[ -z $stale ]] && { echo "it does"; exit 0; }
+    sleep 10
+done
+echo "GitHub still serves an older$stale" >&2
+exit 1
