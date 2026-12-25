@@ -78,7 +78,7 @@ fn ensure_waydroid(ctx: &Ctx) -> Result<()> {
     // which reads like a broken mirror but is really a partial upgrade. Refresh
     // and upgrade in the same transaction (the same rule as `pacman::sync_system`).
     ctx.shell(
-        &crate::pacman::with_retries("paru -Syu --needed --noconfirm --disable-download-timeout waydroid", crate::pacman::TRIES),
+        &crate::pacman::with_builds("paru -Syu --needed --noconfirm --disable-download-timeout waydroid"),
         false,
     )
 }

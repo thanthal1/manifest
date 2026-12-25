@@ -7,7 +7,7 @@
 
 use crate::brl;
 use crate::exec::Ctx;
-use crate::pacman::{with_retries, TRIES};
+use crate::pacman::{with_builds, with_retries, TRIES};
 use crate::strata;
 use anyhow::{bail, Result};
 use std::path::Path;
@@ -79,14 +79,14 @@ fn update_host(ctx: &Ctx) -> Result<()> {
             return Ok(());
         }
         let aur = format!("paru -S --needed --noconfirm --disable-download-timeout {}", aur.join(" "));
-        return ctx.shell(&with_retries(&aur, TRIES), false);
+        return ctx.shell(&with_builds(&aur), false);
     }
     // Arch's packagers' keys first. On a system that wasn't updated for months,
     // new packages are signed by people it doesn't know yet, and all are refused.
     ctx.shell(&with_retries("pacman -Sy --needed --noconfirm --disable-download-timeout archlinux-keyring", TRIES), true)?;
     if ctx.check("sh", &["-c", "command -v paru"]) {
         // paru runs as the user and escalates for the pacman half itself.
-        ctx.shell(&with_retries("paru -Syu --noconfirm --disable-download-timeout", TRIES), false)
+        ctx.shell(&with_builds("paru -Syu --noconfirm --disable-download-timeout"), false)
     } else {
         ctx.shell(&with_retries("pacman -Syu --noconfirm --disable-download-timeout", TRIES), true)
     }

@@ -177,6 +177,43 @@ pub fn sync_system(pinned: bool, moved: Moved, ctx: &Ctx) -> Result<()> {
     )
 }
 
+/// `build_jobs MB TRY` prints how many files to compile at a time when each may
+/// take that much memory. If memory runs out, the build is killed, or something
+/// else is. So 2 GB is left alone, and the rest is divided, up to one for each
+/// processor. Each try after a failed one takes half as many.
+///
+/// It also has makepkg leave out debugging information, which Arch turns on. It
+/// goes into packages of its own that paru doesn't install, and Rust programs
+/// take 45% longer to build with it. The rest comes from makepkg's usual
+/// settings: its own function reads them, the user's included.
+const BUILD_SETUP: &str = r#"build_jobs() {
+  jobs=$(awk -v each="$1" '/^MemAvailable/ { print int(($2 / 1024 - 2048) / each) }' /proc/meminfo)
+  cores=$(nproc)
+  [ "${jobs:-0}" -gt "$cores" ] && jobs=$cores
+  [ "${jobs:-0}" -lt 1 ] && jobs=1
+  jobs=$((jobs >> $2))
+  [ "$jobs" -lt 1 ] && jobs=1
+  echo "$jobs"
+}
+makepkg_conf=$(mktemp)
+trap 'rm -f "$makepkg_conf"' EXIT
+echo 'source_makepkg_config /etc/makepkg.conf; OPTIONS+=(!debug)' >"$makepkg_conf"
+export MAKEPKG_CONF="$makepkg_conf"
+"#;
+
+/// What compiling one file can take, in MB: rustc over 2 GB when it links, and
+/// C++ seldom more than 1.
+const RUST_MB: u32 = 2560;
+const C_MB: u32 = 1280;
+
+/// [`with_retries`] for a `paru` command, which may build packages. Left alone,
+/// `make` compiles one file at a time, however many processors there are. What
+/// someone set in makepkg.conf wins over this.
+pub fn with_builds(paru: &str) -> String {
+    let jobs = format!("MAKEFLAGS=-j$(build_jobs {C_MB} \"$n\") CARGO_BUILD_JOBS=$(build_jobs {RUST_MB} \"$n\")");
+    format!("{BUILD_SETUP}{}", with_retries(&format!("{jobs} {paru}"), TRIES))
+}
+
 /// How often a package command is tried: a poor connection drops more than once
 /// in an install of a thousand packages, and a try only fetches what's missing.
 pub const TRIES: u32 = 5;
@@ -338,24 +375,15 @@ pub fn bootstrap_paru(ctx: &Ctx) -> Result<()> {
     ctx.shell(&with_retries(&prereqs, TRIES), true)?;
 
     println!("  · building paru from the AUR");
-    // Parallelism sized to the machine, but CONSERVATIVELY: rustc can spike to
-    // ~2 GB+ per job at link time, and this runs mid-install with the live env /
-    // makepkg / chroot all using memory. Being too eager OOM-kills the build
-    // AND takes down the VM's guest daemon. So reserve 2 GB for the system, then
-    // one job per 2.5 GB of what's left, capped at nproc. A 6 GB VM stays at the
-    // safe -j1; a 16 GB+ machine gets real parallelism.
     let build = format!(
-        "cd \"$(mktemp -d)\" && \
+        "{BUILD_SETUP}cd \"$(mktemp -d)\" && \
          git clone --depth 1 {PARU_AUR} && \
          cd paru && \
          if command -v rustup >/dev/null 2>&1 && ! rustup default >/dev/null 2>&1; then \
              echo '  · configuring default rust toolchain for rustup'; \
              rustup default stable; \
          fi; \
-         mem_kb=$(awk '/MemAvailable/ {{print $2}}' /proc/meminfo); \
-         jobs=$(( (${{mem_kb:-0}} - 2097152) / 2621440 )); \
-         [ \"$jobs\" -lt 1 ] && jobs=1; \
-         [ \"$jobs\" -gt \"$(nproc)\" ] && jobs=$(nproc); \
+         jobs=$(build_jobs {RUST_MB} 0); \
          echo \"  · building with $jobs parallel job(s)\"; \
          MAKEFLAGS=-j$jobs CARGO_BUILD_JOBS=$jobs makepkg -si --noconfirm && \
          {{ sudo cp -f paru-[0-9]*.pkg.tar.* /var/cache/pacman/pkg/ 2>/dev/null || true; }}"
@@ -455,10 +483,7 @@ pub fn install(pkgs: &[String], ctx: &Ctx) -> Result<()> {
     bootstrap_paru(ctx)?;
     let list = aur.iter().map(|s| shell_quote(s)).collect::<Vec<_>>().join(" ");
     // don't let one slow mirror's trickle abort the whole desktop install
-    let cmd = format!(
-        "MAKEFLAGS=-j1 CARGO_BUILD_JOBS=1 paru -S --needed --noconfirm --disable-download-timeout {list}"
-    );
-    ctx.shell(&with_retries(&cmd, TRIES), false)
+    ctx.shell(&with_builds(&format!("paru -S --needed --noconfirm --disable-download-timeout {list}")), false)
 }
 
 /// Install those of `packages`, which Arch's repositories have, that are
@@ -664,6 +689,22 @@ Include = /etc/pacman.d/mirrorlist
         let failed = run("false");
         assert_eq!(failed.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&failed.stderr).contains("after 1 attempts"));
+    }
+
+    #[test]
+    fn builds_use_what_the_computer_has() {
+        let sh = |script: &str| {
+            let out = std::process::Command::new("sh").args(["-c", script]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let jobs = |mb: u32, attempt: u32| sh(&format!("{BUILD_SETUP}build_jobs {mb} {attempt}")).parse::<usize>().unwrap();
+        let cores = sh("nproc").parse::<usize>().unwrap();
+        assert!((1..=cores).contains(&jobs(1, 0)));
+        assert_eq!((jobs(1 << 30, 0), jobs(1, 9)), (1, 1));
+        let told = sh(&with_builds("sh -c 'echo $MAKEFLAGS $CARGO_BUILD_JOBS'"));
+        let (make, cargo) = told.split_once(' ').unwrap();
+        let (make, cargo): (usize, usize) = (make.strip_prefix("-j").unwrap().parse().unwrap(), cargo.parse().unwrap());
+        assert!(1 <= cargo && cargo <= make && make <= cores, "{told}");
     }
 
     #[test]
