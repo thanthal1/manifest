@@ -121,7 +121,7 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, name: &str, fw: Firmware, ctx: &Ct
     if let Some(subvol) = btrfs_subvolume(&mounted) {
         options.push_str(&format!(" rootflags=subvol={subvol}"));
     }
-    for c in &boot.cmdline {
+    for c in [MOUNT_BURST].into_iter().chain(boot.cmdline.iter().map(String::as_str)) {
         options.push(' ');
         options.push_str(c);
     }
@@ -233,6 +233,7 @@ fn grub(boot: &Boot, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
         // grub-mkconfig leaves other systems out unless told otherwise.
         ctx.shell(&grub_setting("GRUB_DISABLE_OS_PROBER", if list { "false" } else { "true" }), true)?;
     }
+    ctx.shell(&grub_option(MOUNT_BURST, "/etc/default/grub"), true)?;
     if !boot.cmdline.is_empty() {
         ctx.sudo("sed", &["-i", &set_quoted("GRUB_CMDLINE_LINUX_DEFAULT", &boot.cmdline.join(" ")), "/etc/default/grub"])?;
     }
@@ -306,6 +307,19 @@ fn menu_wait(boot: &Boot) -> Option<u32> {
 }
 
 /// Set `key` in /etc/default/grub, where it may be missing or commented out.
+/// systemd starts no mount for the rest of a second in which more than five
+/// changed, which a boot always has: the root filesystem waits for most of a
+/// second for nothing, and what's mounted later waits again. The kernel hands
+/// options it doesn't know to systemd as its environment, and the last one
+/// counts, so a manifest's own goes after this.
+const MOUNT_BURST: &str = "SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_BURST=100";
+
+/// Add a kernel option to whatever GRUB passes already, which can be what the
+/// system needs to start at all. It comes before the manifest's own.
+fn grub_option(option: &str, conf: &str) -> String {
+    format!("grep -qF '{option}' {conf} || echo 'GRUB_CMDLINE_LINUX=\"$GRUB_CMDLINE_LINUX {option}\"' >> {conf}")
+}
+
 fn grub_setting(key: &str, value: &str) -> String {
     let conf = "/etc/default/grub";
     format!(
@@ -443,6 +457,19 @@ mod tests {
         // Read the way grub-mkconfig does.
         let out = std::process::Command::new("sh").args(["-c", ". \"$1\"; printf %s \"$X\"", "sh"]).arg(&conf).output().unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap(), line);
+        std::fs::remove_file(&conf).unwrap();
+    }
+
+    #[test]
+    fn an_option_is_added_once_to_what_grub_has() {
+        let conf = std::env::temp_dir().join(format!("manifest-option-{}", std::process::id()));
+        std::fs::write(&conf, "GRUB_CMDLINE_LINUX=\"cryptdevice=UUID=ab:root\"\n").unwrap();
+        let sh = |script: &str| std::process::Command::new("sh").args(["-c", script, "sh"]).arg(&conf).output().unwrap();
+        for _ in 0..2 {
+            assert!(sh(&grub_option("A=1", &conf.display().to_string())).status.success());
+        }
+        let out = sh(". \"$1\"; printf %s \"$GRUB_CMDLINE_LINUX\"");
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "cryptdevice=UUID=ab:root A=1");
         std::fs::remove_file(&conf).unwrap();
     }
 

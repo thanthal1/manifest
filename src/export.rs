@@ -176,6 +176,16 @@ pub fn remove_stratum(root: &mut Value, name: &str) -> bool {
 
 /// Build the manifest describing the current system.
 fn capture() -> Value {
+    // These take the longest, and this runs after every package change, so they
+    // run beside the rest. Each `pacman` takes a quarter of a second on Bedrock
+    // Linux, so it's asked once for all of them. It names those nothing here is
+    // or provides (`niri-git` is a niri).
+    let missing = std::thread::spawn(|| {
+        let asked: Vec<&str> = ["-T", "dkms"].into_iter().chain(desktop::signatures()).collect();
+        lines_of(&pacman(&asked))
+    });
+    let services = std::thread::spawn(enabled_services);
+
     let mut m = Map::new();
     m.insert("schema_version".into(), json!("1.0.0"));
 
@@ -253,11 +263,7 @@ fn capture() -> Value {
     }
 
     // desktop + display manager.
-    // Asked once for all of them, as each `pacman` takes a quarter of a second
-    // on Bedrock Linux. It names those nothing here is or provides (`niri-git`
-    // is a niri).
-    let asked: Vec<&str> = ["-T", "dkms"].into_iter().chain(desktop::signatures()).collect();
-    let missing = lines_of(&pacman(&asked));
+    let missing = missing.join().unwrap_or_default();
     let is_installed = |p: &str| !installed.is_empty() && !missing.iter().any(|m| m == p);
     let desktop = desktop::detect_installed(is_installed);
     if let Some(d) = desktop {
@@ -315,7 +321,7 @@ fn capture() -> Value {
     }
 
     // user-enabled services (minus system/base + the display manager).
-    let mut services = enabled_services();
+    let mut services = services.join().unwrap_or_default();
     if prints {
         services.retain(|s| s != "avahi-daemon" && s != "cups");
     }
@@ -598,15 +604,12 @@ fn installed_explicit() -> Vec<String> {
 /// The package this program is in.
 pub(crate) const ENGINE: &str = "manifest";
 
-/// Packages the installer/base system provides implicitly — the members of the
-/// `base` and `base-devel` groups plus the fixed extras pacstrap/paru add. The
-/// user didn't "choose" these, so they're excluded from the exported list.
+/// Packages the installer/base system provides implicitly: what pacstrap and paru
+/// are asked for. The user didn't "choose" these, so they're excluded from the
+/// exported list. What `base` and `base-devel` bring is there as their
+/// dependencies, so it isn't listed as asked for to begin with.
 fn base_packages() -> Vec<String> {
-    let mut v = lines_of(&pacman(&["-Sqg", "base", "base-devel"]));
-    for p in ["base", "base-devel", "linux-firmware", "mkinitcpio", "sudo", "git", "curl", "paru", ENGINE] {
-        v.push(p.to_string());
-    }
-    v
+    ["base", "base-devel", "linux-firmware", "mkinitcpio", "sudo", "git", "curl", "paru", ENGINE].map(String::from).to_vec()
 }
 
 pub(crate) fn pacman_conf_has(section: &str) -> bool {
@@ -814,9 +817,7 @@ mod tests {
     }
 
     #[test]
-    fn base_denylist_includes_group_members_and_fixed_extras() {
-        // On a dev box `pacman -Sqg` returns nothing, but the fixed extras are
-        // always present so the filter never lets base/sudo/git leak through.
+    fn what_the_base_system_brings_isnt_exported() {
         let base = base_packages();
         for p in ["base", "base-devel", "sudo", "git", "paru", "linux-firmware"] {
             assert!(base.iter().any(|b| b == p), "missing {p}");
