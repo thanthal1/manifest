@@ -50,21 +50,38 @@ pub fn apply(system: &System, ctx: &Ctx) -> Result<()> {
 }
 
 const ZRAM_CONF: &str = "/etc/systemd/zram-generator.conf";
+const ZSWAP_CONF: &str = "/etc/tmpfiles.d/manifest-zram.conf";
 const ZRAM_MARK: &str = "# Managed by manifest (system.zram)";
 
 /// Compressed swap in memory, through zram-generator (which
 /// `pacman::wanted_packages` installs). Used before any swap on disk, since
 /// it's far faster. Takes effect at the next boot. Turning it off removes only
-/// a config written here.
+/// configs written here.
+///
+/// Some kernels (Arch's among them) also turn on zswap, which compresses pages
+/// on their way to swap. In front of zram that does the work twice and holds
+/// memory for nothing: with memory full, access takes 28% less time without it
+/// (whittle's tests/vm/swap.sh). So it's turned off at each boot, by systemd
+/// rather than on the kernel's command line, which depends on the boot loader.
 pub(crate) fn set_zram(on: bool, ctx: &Ctx) -> Result<()> {
     println!("  · compressed swap (zram): {}", if on { "on" } else { "off" });
     if !on {
-        return ctx.shell(&format!("if grep -qsxF '{ZRAM_MARK}' {ZRAM_CONF}; then rm -f {ZRAM_CONF}; fi"), true);
+        return ctx.shell(
+            &format!("for f in {ZRAM_CONF} {ZSWAP_CONF}; do if grep -qsxF '{ZRAM_MARK}' $f; then rm -f $f; fi; done"),
+            true,
+        );
     }
+    ctx.write_root(ZSWAP_CONF, &zswap_off())?;
     ctx.write_root(
         ZRAM_CONF,
         &format!("{ZRAM_MARK}\n[zram0]\nzram-size = min(ram, 8192)\ncompression-algorithm = zstd\nswap-priority = 100\n"),
     )
+}
+
+/// `w` writes only to a file that exists, so a kernel without zswap is fine, and
+/// the `-` keeps a failure from counting against the boot.
+fn zswap_off() -> String {
+    format!("{ZRAM_MARK}\n# zram compresses already, so zswap in front of it would do it twice.\nw- /sys/module/zswap/parameters/enabled - - - - N\n")
 }
 
 /// Whether [`set_zram`] turned it on here.
@@ -256,6 +273,33 @@ fn hosts_naming(hostname: &str, hosts: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn systemd_accepts_the_line_that_turns_zswap_off() {
+        let root = std::env::temp_dir().join(format!("manifest-zswap-{}", std::process::id()));
+        let run = || {
+            let conf = root.join("zram.conf");
+            std::fs::write(&conf, zswap_off()).unwrap();
+            std::process::Command::new("systemd-tmpfiles")
+                .arg("--create")
+                .arg(format!("--root={}", root.display()))
+                .arg(&conf)
+                .output()
+        };
+        let enabled = root.join("sys/module/zswap/parameters/enabled");
+        std::fs::create_dir_all(&root).unwrap();
+        // Not every machine that builds this has systemd.
+        if let Ok(without) = run() {
+            assert!(without.status.success(), "{without:?}");
+            assert!(!enabled.exists());
+            std::fs::create_dir_all(enabled.parent().unwrap()).unwrap();
+            std::fs::write(&enabled, "Y\n").unwrap();
+            let with = run().unwrap();
+            assert!(with.status.success(), "{with:?}");
+            assert!(std::fs::read_to_string(&enabled).unwrap().starts_with('N'));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn naming_the_computer_keeps_the_other_hosts() {
