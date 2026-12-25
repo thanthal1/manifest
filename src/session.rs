@@ -9,9 +9,10 @@
 //!
 //! So the engine installs them for every window manager (see
 //! [`packages`]), and writes one script, `manifest-session`, that the window
-//! manager's config starts once: `exec manifest-session`. Like
-//! `manifest-wallpaper`, nothing calls it unasked, so a setup with its own
-//! shell keeps doing things its own way.
+//! manager's config starts once: `exec manifest-session`. A setup with its own
+//! config decides about it there, so one with its own shell keeps doing things
+//! its own way. For the window manager's stock config the engine adds it, where
+//! that leaves a way to (see [`stock_start`]).
 
 use crate::desktop::Session;
 use crate::exec::Ctx;
@@ -67,12 +68,65 @@ fi
     )
 }
 
-/// `window_manager` is the name it goes by in `XDG_CURRENT_DESKTOP`.
-pub fn apply(window_manager: &str, ctx: &Ctx) -> Result<()> {
-    ctx.write_root(KEYRING_ENV_PATH, &keyring_env(window_manager))?;
+/// The file that starts the script for someone without a config of their own:
+/// one the window manager reads only then, or one its stock config reads.
+/// `None` where there's no such file (awesome, bspwm, Fluxbox, herbstluftwm,
+/// River, Wayfire, xmonad); most of those are no use without a config anyway.
+fn stock_start(desktop: &str) -> Option<(&'static str, &'static str)> {
+    Some(match desktop {
+        // /etc/sway/config ends by including this folder.
+        "sway" => ("/etc/sway/config.d/60-manifest-session.conf", "# Managed by Manifest OS\nexec manifest-session\n"),
+        // The rest have no such folder, so these load the stock config first.
+        "niri" => (
+            "/etc/niri/config.kdl",
+            "// Managed by Manifest OS: for accounts with no ~/.config/niri/config.kdl\n\
+             include \"/usr/share/doc/niri/default-config.kdl\"\n\
+             spawn-at-startup \"manifest-session\"\n",
+        ),
+        "hyprland" => (
+            "/etc/xdg/hypr/hyprland.lua",
+            "-- Managed by Manifest OS: for accounts with no ~/.config/hypr/hyprland.lua\n\
+             dofile(\"/usr/share/hypr/hyprland.lua\")\n\
+             hl.on(\"hyprland.start\", function() hl.exec_cmd(\"manifest-session\") end)\n",
+        ),
+        "qtile" => (
+            "/etc/xdg/qtile/config.py",
+            "# Managed by Manifest OS: for accounts with no ~/.config/qtile/config.py\n\
+             import subprocess\n\n\
+             from libqtile import hook\n\
+             from libqtile.resources.default_config import *  # noqa: F403\n\n\n\
+             @hook.subscribe.startup_once\n\
+             def manifest_session():\n    subprocess.Popen([\"manifest-session\"])\n",
+        ),
+        "labwc" => ("/etc/xdg/labwc/autostart", "# Managed by Manifest OS\nmanifest-session\n"),
+        // Its manual names /etc/icewm too, but Arch builds it to look in /usr/etc.
+        "icewm" => ("/usr/share/icewm/startup", "#!/bin/sh\n# Managed by Manifest OS\nmanifest-session\n"),
+        // Their stock configs run XDG autostart, given the program for it (see
+        // `extras` in the recipes). A file of the same name in
+        // ~/.config/autostart replaces this one.
+        "i3" | "openbox" => (
+            "/etc/xdg/autostart/manifest-session.desktop",
+            "# Managed by Manifest OS\n[Desktop Entry]\nType=Application\nName=Session services\n\
+             Exec=manifest-session\nOnlyShowIn=i3;OPENBOX;\nNoDisplay=true\n",
+        ),
+        _ => return None,
+    })
+}
+
+/// `desktop` is the recipe's key, `name` what it goes by in `XDG_CURRENT_DESKTOP`.
+pub fn apply(desktop: &str, name: &str, ctx: &Ctx) -> Result<()> {
+    ctx.write_root(KEYRING_ENV_PATH, &keyring_env(name))?;
     ctx.write_root(SCRIPT_PATH, SCRIPT)?;
     ctx.sudo("chmod", &["755", SCRIPT_PATH])?;
-    println!("  · session services: a window manager's config starts them with `manifest-session`");
+    if let Some((path, content)) = stock_start(desktop) {
+        ctx.write_root(path, content)?;
+        if content.starts_with("#!") {
+            ctx.sudo("chmod", &["755", path])?;
+        }
+        println!("  · session services: started for you, or by `manifest-session` in a config of your own");
+    } else {
+        println!("  · session services: a window manager's config starts them with `manifest-session`");
+    }
     Ok(())
 }
 
@@ -117,9 +171,12 @@ have xdg-user-dirs-update && xdg-user-dirs-update
 have manifest-theme && manifest-theme
 have manifest-wallpaper && manifest-wallpaper
 
-# Password prompts for administrator actions.
-wants passwords && for agent in /usr/lib/hyprpolkitagent/hyprpolkitagent /usr/lib/hyprpolkitagent \
-    /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1; do
+# Password prompts for administrator actions. Hyprland's own crashes at login on
+# other window managers, and stays installed when someone switches to one.
+gnome=/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1
+hypr="/usr/lib/hyprpolkitagent/hyprpolkitagent /usr/lib/hyprpolkitagent"
+case "$XDG_CURRENT_DESKTOP" in *Hyprland*) agents="$hypr $gnome" ;; *) agents="$gnome $hypr" ;; esac
+wants passwords && for agent in $agents; do
     if [ -f "$agent" ] && [ -x "$agent" ]; then
         start "$agent"
         break
@@ -150,6 +207,33 @@ mod tests {
         assert!(packages(Session::Wayland).contains(&"wl-clip-persist"));
         assert!(!packages(Session::X11).contains(&"wl-clip-persist"));
         assert!(packages(Session::X11).contains(&"udiskie"));
+    }
+
+    #[test]
+    fn a_stock_config_starts_them() {
+        for wm in crate::desktop::WINDOW_MANAGERS {
+            let Some((path, content)) = stock_start(wm) else { continue };
+            assert!(path.starts_with(if *wm == "icewm" { "/usr/share/" } else { "/etc/" }) && content.contains("manifest-session") && content.ends_with('\n'), "{wm}");
+            assert!(content.lines().take(2).any(|l| l.contains("Managed by Manifest OS")), "{wm}");
+        }
+        // What runs the autostart entry has to be there.
+        for (wm, runner) in [("i3", "dex"), ("openbox", "python-pyxdg")] {
+            assert!(stock_start(wm).unwrap().0.starts_with("/etc/xdg/autostart/"));
+            assert!(crate::desktop::recipe(wm).unwrap().extras.contains(&runner), "{wm}");
+        }
+    }
+
+    #[test]
+    fn hyprlands_password_prompt_is_for_hyprland() {
+        let agents = |env: &[(&str, &str)]| {
+            let part = SCRIPT.split_once("\ngnome=").unwrap().1.split_once("\nwants passwords").unwrap().0;
+            let script = format!("gnome={part}\necho $agents");
+            let out = std::process::Command::new("sh").args(["-c", &script]).env_clear().envs(env.iter().copied()).output().unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        // Hyprland's own variable outlives its session, so that isn't a sign.
+        assert!(agents(&[("XDG_CURRENT_DESKTOP", "niri"), ("HYPRLAND_INSTANCE_SIGNATURE", "x")]).starts_with("/usr/lib/polkit-gnome/"));
+        assert!(agents(&[("XDG_CURRENT_DESKTOP", "Hyprland")]).starts_with("/usr/lib/hyprpolkitagent/"));
     }
 
     #[test]

@@ -226,6 +226,7 @@ pub fn display_manager(key: &str) -> Option<DisplayManager> {
 
 /// A fully-expanded desktop setup ready to install and configure.
 pub struct Resolved {
+    pub key: &'static str,
     pub display_name: &'static str,
     pub packages: Vec<String>,
     pub dm: Option<DisplayManager>,
@@ -333,6 +334,7 @@ pub fn resolve(manifest: &Manifest) -> Result<Option<Resolved>> {
     }
 
     Ok(Some(Resolved {
+        key: r.key,
         display_name: r.display_name,
         packages,
         dm,
@@ -367,7 +369,7 @@ pub fn apply(d: &Resolved, ctx: &Ctx) -> Result<()> {
     // Even when empty: another desktop's may be there, and say it's that one.
     ctx.write_root("/etc/profile.d/manifest-desktop.sh", &env_dropin(&d.env))?;
     if d.window_manager {
-        crate::session::apply(&d.display_name.to_lowercase(), ctx)?;
+        crate::session::apply(d.key, &d.display_name.to_lowercase(), ctx)?;
     }
 
     // Software-rendering fallback for virtual / 3D-less GPUs. DESKTOP_BASE
@@ -794,7 +796,7 @@ const CATALOG: &[Recipe] = &[
         extras: &["kitty", "waybar", "wofi", "mako", "hyprpaper", "hyprlock", "hypridle", "network-manager-applet", "qt5-wayland", "qt6-wayland", "grim", "slurp"],
         services: &[],
         env: &[("XDG_CURRENT_DESKTOP", "Hyprland"), ("QT_QPA_PLATFORM", "wayland;xcb"), ("MOZ_ENABLE_WAYLAND", "1")],
-        session_exec: "Hyprland",
+        session_exec: "start-hyprland",
         aur: &[],
         notes: "Dynamic Wayland compositor. SDDM auto-detects the hyprland session; greetd works too.",
     },
@@ -887,7 +889,7 @@ const CATALOG: &[Recipe] = &[
         default_dm: Some("lightdm"),
         portals: &["xdg-desktop-portal-gtk"],
         polkit: Some("polkit-gnome"),
-        extras: &["dmenu", "rofi", "picom", "feh", "dunst", "alacritty", "network-manager-applet", "scrot"],
+        extras: &["dmenu", "rofi", "picom", "feh", "dunst", "alacritty", "network-manager-applet", "scrot", "dex"],
         services: &[],
         env: &[],
         session_exec: "i3",
@@ -947,7 +949,7 @@ const CATALOG: &[Recipe] = &[
         default_dm: Some("lightdm"),
         portals: &["xdg-desktop-portal-gtk"],
         polkit: Some("polkit-gnome"),
-        extras: &["obconf-qt", "tint2", "rofi", "picom", "feh", "dunst", "lxappearance", "network-manager-applet"],
+        extras: &["obconf-qt", "tint2", "rofi", "picom", "feh", "dunst", "lxappearance", "network-manager-applet", "python-pyxdg"],
         services: &[],
         env: &[],
         session_exec: "openbox-session",

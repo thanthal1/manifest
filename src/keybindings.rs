@@ -345,7 +345,7 @@ fn niri_combo(k: &Keys) -> String {
 }
 
 fn niri_config(bindings: &[Resolved]) -> String {
-    let mut out = String::from("// Managed by Manifest OS — keybindings\nbinds {\n");
+    let mut out = String::from("// Managed by Manifest OS — keybindings\nspawn-at-startup \"manifest-session\"\nbinds {\n");
     for r in bindings {
         let combo = niri_combo(&r.keys);
         match &r.effect {
@@ -369,7 +369,9 @@ fn kdl_escape(s: &str) -> String {
 
 /// Hyprland reads only Lua since 0.57: a `hyprland.conf` is ignored.
 fn hyprland_config(bindings: &[Resolved]) -> String {
-    let mut out = String::from("-- Managed by Manifest OS: keybindings\n");
+    let mut out = String::from(
+        "-- Managed by Manifest OS: keybindings\nhl.on(\"hyprland.start\", function() hl.exec_cmd(\"manifest-session\") end)\n",
+    );
     for r in bindings {
         let k = &r.keys;
         let mods = [(k.super_, "SUPER"), (k.ctrl, "CTRL"), (k.alt, "ALT"), (k.shift, "SHIFT")];
@@ -415,7 +417,7 @@ fn i3_mods(k: &Keys) -> String {
 
 /// Sway and i3 share the same `bindsym` syntax and modifier names.
 fn sway_i3_config(bindings: &[Resolved]) -> String {
-    let mut out = String::from("# Managed by Manifest OS — keybindings\n");
+    let mut out = String::from("# Managed by Manifest OS — keybindings\nexec manifest-session\n");
     for r in bindings {
         let combo = format!("{}{}", i3_mods(&r.keys), r.keys.key);
         match &r.effect {

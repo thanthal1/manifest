@@ -941,14 +941,18 @@ services, and any greeter/session config that has to be written:
 ### Window managers: `manifest-session`
 
 A full desktop starts many small services that a bare window manager doesn't.
-Every window manager recipe installs them, and one command starts them. Run it
-once from the window manager's config:
+Every window manager recipe installs them, and one command starts them. If your
+setup has a config for the window manager, run it once from there:
 
 ```
 exec manifest-session                                                # Sway, i3
 spawn-at-startup "manifest-session"                                  # niri
 hl.on("hyprland.start", function() hl.exec_cmd("manifest-session") end)  -- Hyprland
 ```
+
+Without one it's started for you on Hyprland, i3, IceWM, labwc, niri, Openbox,
+Qtile and Sway, on top of the window manager's stock config. The others leave no
+way to do that.
 
 - What you copy survives closing the window it came from, with a history in
   `cliphist`.
@@ -965,7 +969,9 @@ older sign they still look for. It's left out where `http_proxy` or the like is
 set, because Chromium and Electron would then ignore the proxy. Start such an
 app with `--password-store=gnome-libsecret` there.
 
-Nothing runs it unasked, so a setup with its own shell can go its own way. A
+A config of your own decides whether to run it, so a setup with its own shell can
+go its own way. (i3 and Openbox start it wherever autostart entries run. A
+`~/.config/autostart/manifest-session.desktop` of your own replaces that one.) A
 shell that does only some of this says which parts to leave to it:
 `--no-passwords`, `--no-clipboard`, `--no-history`, `--no-usb`,
 `--no-bluetooth`. See [`aqua.json`](examples/aqua.json), which starts it from
