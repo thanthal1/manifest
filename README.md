@@ -855,7 +855,9 @@ two other things:
   "conditional": [{ "when": { "work": true }, "disk": { "encrypted": true } }]
   ```
 
-  What the manifest itself says about a field comes before a `conditional`.
+  What the manifest itself says about a field comes before a `conditional`. A setup
+  that asks for [restore points](#restore-points) and names no filesystem gets
+  btrfs, which they need: `Wanted::filesystem` in what `wanted` returns says so.
 - **On a running system, it's a record.** Whatever the engine records says what the
   disk is, so the system's own manifest installs the same kind again. If the disk
   is changed later (encrypted in place, converted to btrfs), `manifest diff` shows
@@ -1124,8 +1126,9 @@ nothing.
   When less than a tenth of the disk is free, the oldest goes first.
 - **What it needs.** `/` on btrfs in a subvolume, `/home` outside that subvolume,
   no `subvol=` for `/` in `/etc/fstab`, and systemd-boot, with room on the EFI
-  partition: about 50 MB for every different kernel. Manifest OS sets a disk up
-  this way when btrfs is chosen. On anything else the engine says what's missing
+  partition: about 50 MB for every different kernel. Asking for them is enough to
+  get a disk like this from Manifest OS's installer, where the computer can start
+  from one. On anything else the engine says what's missing
   and makes none.
 - If one can't be made, the engine says so and carries on.
 - **It isn't a backup.** It's on the same disk.

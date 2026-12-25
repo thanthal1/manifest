@@ -6,7 +6,8 @@
 //! * **Before an install** it's what the setup would like ([`wanted`]). An
 //!   installer starts from it, the person has the last word, and what they chose
 //!   is written back. A question of the survey can decide it, with a
-//!   `conditional` that brings a `disk`.
+//!   `conditional` that brings a `disk`, and so can something else the setup
+//!   wants, which not every disk can do ([`Wanted::filesystem`]).
 //! * **On a system that exists** it's a record. Whatever gets recorded says what
 //!   the disk is ([`note`]), and one that was changed since (encrypted in place,
 //!   converted) shows up as a change made by hand ([`fold`]). So the system's own
@@ -67,10 +68,28 @@ impl Disk {
     }
 }
 
+/// What a setup would like of a disk.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Wanted {
+    /// What it says about the disk itself.
+    pub disk: Disk,
+    /// It wants [`crate::restore`] points in the boot menu.
+    pub restore_points: bool,
+}
+
+impl Wanted {
+    /// The filesystem it takes to give the setup what it wants: the one it names,
+    /// or else btrfs for restore points. `None` if any will do.
+    pub fn filesystem(&self) -> Option<&str> {
+        self.disk.filesystem.as_deref().or(self.restore_points.then_some(crate::restore::FILESYSTEM))
+    }
+}
+
 /// What the manifest `raw` would like of a disk, once these answers are in and
 /// its conditions are settled for this computer.
-pub fn wanted(raw: &str, answers: &serde_json::Map<String, Value>) -> Result<Disk> {
-    Ok(crate::load::load(raw, answers, false)?.manifest.disk.unwrap_or_default())
+pub fn wanted(raw: &str, answers: &serde_json::Map<String, Value>) -> Result<Wanted> {
+    let manifest = crate::load::load(raw, answers, false)?.manifest;
+    Ok(Wanted { restore_points: manifest.system.restore_points > Some(0), disk: manifest.disk.unwrap_or_default() })
 }
 
 pub(crate) fn check(disk: Option<&Disk>) -> Result<()> {
@@ -202,11 +221,28 @@ mod tests {
             "survey":[{"id":"work","type":"boolean","label":"Is this for work?","default":false}],
             "disk":{"filesystem":"btrfs"},
             "conditional":[{"when":{"work":true},"disk":{"filesystem":"xfs","encrypted":true}}]}"#;
-        let asked = |work: bool| wanted(raw, json!({"work": work}).as_object().unwrap()).unwrap();
+        let asked = |work: bool| wanted(raw, json!({"work": work}).as_object().unwrap()).unwrap().disk;
         assert_eq!(asked(false), disk(json!({"filesystem": "btrfs"})));
         // The manifest's own comes before a condition's.
         assert_eq!(asked(true), disk(json!({"filesystem": "btrfs", "encrypted": true})));
         assert_eq!(asked(true).asks(), ["btrfs", "encryption"]);
+    }
+
+    #[test]
+    fn restore_points_ask_for_btrfs() {
+        let asked = |rest: Value| {
+            let mut m = json!({"schema_version": "1.0.0"});
+            m.as_object_mut().unwrap().extend(rest.as_object().unwrap().clone());
+            wanted(&m.to_string(), &Default::default()).unwrap()
+        };
+        let filesystem = |rest: Value| asked(rest).filesystem().map(String::from);
+        let points = json!({"system": {"restore_points": 5}});
+        assert_eq!(filesystem(points.clone()).as_deref(), Some("btrfs"));
+        assert_eq!(asked(points).disk, Disk::default(), "it didn't name one");
+        assert_eq!(filesystem(json!({"system": {"restore_points": 0}})), None);
+        assert_eq!(filesystem(json!({})), None);
+        // One it names comes first.
+        assert_eq!(filesystem(json!({"system": {"restore_points": 5}, "disk": {"filesystem": "xfs"}})).as_deref(), Some("xfs"));
     }
 
     #[test]
@@ -231,7 +267,7 @@ mod tests {
         // And the answer that once asked for swap doesn't bring it back.
         root["schema_version"] = json!("1.0.0");
         root["conditional"] = json!([{"when": {}, "disk": {"swap_gb": 8}}]);
-        assert_eq!(wanted(&root.to_string(), &Default::default()).unwrap().swap_gb, Some(0));
+        assert_eq!(wanted(&root.to_string(), &Default::default()).unwrap().disk.swap_gb, Some(0));
         // One that never said is filled in, and nobody changed anything.
         let mut silent = json!({});
         assert!(fold(&mut silent, &seen).is_empty());

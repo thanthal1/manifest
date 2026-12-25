@@ -39,6 +39,8 @@ const UNIT: &str = "manifest-restore-point.service";
 const KEEPS: &str = "# Keeps: ";
 /// The process that's changing the system and has made its restore point.
 const HOLDER: &str = "/run/manifest-restore-point";
+/// The only filesystem they can be made on.
+pub const FILESYSTEM: &str = "btrfs";
 /// The folder on the EFI partition.
 const STORE: &str = "restore";
 /// The end of a subvolume's name while it's being made or deleted. Only these are
@@ -161,7 +163,7 @@ struct Place {
 fn here(esp: &str) -> Result<Place> {
     let find = crate::disk::mounted;
     let (fstype, options) = (find("FSTYPE", "/"), find("OPTIONS", "/"));
-    if fstype != "btrfs" {
+    if fstype != FILESYSTEM {
         bail!("they need btrfs, and this system is on {fstype}");
     }
     let Some(running) = crate::boot::btrfs_subvolume(&options) else {
