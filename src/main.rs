@@ -332,6 +332,8 @@ enum Command {
 enum RestoreAction {
     /// Start this one the next time: its number in the list, or its id.
     Use { which: String },
+    /// Forget the one picked with `use`: the next start is this system.
+    Stay,
     /// Make one of the system as it is now.
     Make {
         /// What's about to happen, for its name: "before ...".
@@ -643,6 +645,7 @@ fn run() -> Result<()> {
             match action {
                 None => restore::show(),
                 Some(RestoreAction::Use { which }) => restore::go_back_to(&which),
+                Some(RestoreAction::Stay) => restore::stay(),
                 Some(RestoreAction::Make { before, holder }) => restore::make(before.as_deref(), holder),
                 Some(RestoreAction::Delete { which }) => restore::delete(&which),
                 Some(RestoreAction::List) => {

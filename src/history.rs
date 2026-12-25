@@ -533,7 +533,9 @@ pub fn view(id: Option<&str>) -> Result<Value> {
         "held": crate::pkglock::pin_status(),
         "snapshot": snapshot::current(),
         "rolling": snapshot::rolling(),
+        // How many are kept, and those there are.
         "restore_points": crate::restore::kept(),
+        "points": crate::restore::view(),
     }))
 }
 

@@ -55,6 +55,18 @@
     <annotate key="org.freedesktop.policykit.exec.argv1">answers</annotate>
   </action>
 
+  <action id="os.manifest.restore">
+    <description>Make, delete or go back to a restore point</description>
+    <message>Authentication is needed to change this system's restore points</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/manifest</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">restore-points</annotate>
+  </action>
+
   <action id="os.manifest.versions">
     <description>Go back to earlier package versions</description>
     <message>Authentication is needed to go back to earlier versions</message>

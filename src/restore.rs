@@ -46,6 +46,8 @@ const STORE: &str = "restore";
 /// The end of a subvolume's name while it's being made or deleted. Only these are
 /// ever cleaned up without a point that says so.
 const PARTIAL: &str = ".partial";
+/// Where systemd-boot reads which entry to start just once.
+const ONCE: &str = "/sys/firmware/efi/efivars/LoaderEntryOneShot-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
 /// More would crowd the boot menu.
 pub const MOST: u32 = 20;
 /// With less than this part of the disk free, the oldest point makes way.
@@ -116,6 +118,26 @@ fn retarget(entry: &str, subvolume: &str, files: Option<&BTreeMap<String, String
         }
     }
     out
+}
+
+/// The name of a point's entry in the boot menu.
+fn entry_of(id: &str) -> String {
+    format!("restore-{id}.conf")
+}
+
+/// The point an EFI variable says to start: its attributes in four bytes, then
+/// the entry's name in UTF-16, with a zero at the end.
+fn point_in(variable: &[u8]) -> Option<String> {
+    let units: Vec<u16> = variable.get(4..)?.as_chunks().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    let name = String::from_utf16(&units).ok()?;
+    Some(name.trim_end_matches('\0').strip_prefix("restore-")?.strip_suffix(".conf")?.to_string())
+}
+
+/// When a point was made, from its name: `2026-12-25-123110` is
+/// `2026-12-25T12:31:10Z`.
+fn date_of(id: &str) -> Option<String> {
+    let (day, time) = (id.get(..10)?, id.get(11..17)?);
+    time.bytes().all(|b| b.is_ascii_digit()).then(|| format!("{day}T{}:{}:{}Z", &time[..2], &time[2..4], &time[4..]))
 }
 
 /// The boot menu's entry for a point.
@@ -271,12 +293,12 @@ impl Place {
 
     fn write_point(&self, p: &Point) -> Result<()> {
         replace(&self.store().join(format!("{}.json", p.id)), serde_json::to_string_pretty(p)?.as_bytes())?;
-        replace(&self.entry_path(&format!("restore-{}.conf", p.id)), menu_entry(p).as_bytes())
+        replace(&self.entry_path(&entry_of(&p.id)), menu_entry(p).as_bytes())
     }
 
     /// Take a point out of the menu. Its subvolume stays.
     fn forget(&self, id: &str) {
-        let _ = fs::remove_file(self.entry_path(&format!("restore-{id}.conf")));
+        let _ = fs::remove_file(self.entry_path(&entry_of(id)));
         let _ = fs::remove_file(self.store().join(format!("{id}.json")));
     }
 
@@ -623,16 +645,37 @@ pub fn show() -> Result<()> {
         println!("There are no restore points.");
         return Ok(());
     }
+    let next = next();
     for (n, p) in points.iter().enumerate() {
-        println!("  {:>2}  {}, {}", n + 1, p.made, p.title);
+        let picked = if next.as_ref() == Some(&p.id) { "  (picked for the next start)" } else { "" };
+        println!("  {:>2}  {}, {}{picked}", n + 1, p.made, p.title);
     }
     println!("\nGo back to one with `manifest restore-points use NUMBER`, or pick it in the boot menu.");
+    if next.is_some() {
+        println!("`manifest restore-points stay` forgets the one that's picked.");
+    }
     Ok(())
 }
 
 /// For front-ends: the points, newest first.
 pub fn list() -> Vec<Point> {
     here(&esp()).map(|h| h.points()).unwrap_or_default()
+}
+
+/// The one picked for the next start, if there is.
+fn next() -> Option<String> {
+    point_in(&fs::read(ONCE).ok()?)
+}
+
+/// [`list`] for a window: what someone has to know to pick one.
+pub fn view() -> serde_json::Value {
+    let next = next();
+    let of = |p: Point| {
+        serde_json::json!({
+            "id": p.id, "title": p.title, "date": date_of(&p.id), "left": p.left, "next": next.as_ref() == Some(&p.id),
+        })
+    };
+    list().into_iter().map(of).collect()
 }
 
 fn find(place: &Place, which: &str) -> Result<Point> {
@@ -646,17 +689,37 @@ fn find(place: &Place, which: &str) -> Result<Point> {
 /// Start `which` the next time, as if it was picked in the boot menu.
 pub fn go_back_to(which: &str) -> Result<()> {
     let point = find(&here(&esp())?, which)?;
-    let set = Command::new("bootctl").args(["set-oneshot", &format!("restore-{}.conf", point.id)]).status();
-    if !set.is_ok_and(|s| s.success()) {
+    if !start_once(&entry_of(&point.id)) {
         bail!("couldn't tell the boot menu. Restart, and pick it there");
     }
     println!("✓ The next start goes back to {}, {}. Restart the computer when you're ready.", point.made, point.title);
     Ok(())
 }
 
+/// Start this entry the next time, or with "" what always starts.
+fn start_once(entry: &str) -> bool {
+    Command::new("bootctl").args(["set-oneshot", entry]).status().is_ok_and(|s| s.success())
+}
+
+/// Forget which one was picked for the next start.
+pub fn stay() -> Result<()> {
+    if next().is_none() {
+        println!("No restore point is picked for the next start.");
+        return Ok(());
+    }
+    if !start_once("") {
+        bail!("couldn't tell the boot menu. Pick this system there when the computer starts");
+    }
+    println!("✓ The next start is this system, as always.");
+    Ok(())
+}
+
 pub fn delete(which: &str) -> Result<()> {
     let place = here(&esp())?;
     let point = find(&place, which)?;
+    if next().as_ref() == Some(&point.id) {
+        stay()?;
+    }
     place.delete(&point)?;
     println!("✓ Deleted the restore point of {}, {}.", point.made, point.title);
     Ok(())
@@ -717,6 +780,18 @@ mod tests {
         let text = read(p, &format!("loader/entries/{entry}"));
         let files = text.lines().filter_map(|l| l.strip_prefix("linux").or(l.strip_prefix("initrd"))).map(|f| read(p, f.trim().trim_start_matches('/')));
         (files.collect(), subvolume_in(&text).unwrap_or_default().to_string())
+    }
+
+    #[test]
+    fn whats_picked_for_the_next_start() {
+        let variable = |name: &str| -> Vec<u8> {
+            [7, 0, 0, 0].into_iter().chain(name.encode_utf16().chain([0]).flat_map(u16::to_le_bytes)).collect()
+        };
+        assert_eq!(point_in(&variable(&entry_of("2026-12-25-123110-left"))).as_deref(), Some("2026-12-25-123110-left"));
+        assert_eq!(point_in(&variable("manifest-linux.conf")), None);
+        assert_eq!(point_in(&[7, 0]), None);
+        assert_eq!(date_of("2026-12-25-123110-left").as_deref(), Some("2026-12-25T12:31:10Z"));
+        assert_eq!(date_of("yesterday"), None);
     }
 
     #[test]

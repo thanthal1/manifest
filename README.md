@@ -1136,6 +1136,7 @@ nothing.
 ```bash
 manifest restore-points             # list them
 manifest restore-points use 2       # go back to one at the next start
+manifest restore-points stay        # change your mind about that
 manifest restore-points make        # make one now
 manifest restore-points delete 3
 ```
@@ -1171,7 +1172,7 @@ manifest current                           # print this system's manifest: the l
 manifest history [--versions]              # applied manifests, or package-version snapshots
 manifest rollback [<ref> | N] [--dry-run]  # go back to an earlier manifest
 manifest restore-versions [<ref>]          # put back the package versions from a snapshot
-manifest restore-points [use N | make | delete N]   # the whole system as it was, in the boot menu
+manifest restore-points [use N | stay | make | delete N]   # the whole system as it was, in the boot menu
 manifest pin-versions [on | off]           # hold every package at its version, or resume
 manifest update [--dry-run]                # update Arch, strata, Bedrock Linux, Flatpak, Waydroid
 manifest bedrock [--dry-run]               # after converting to Bedrock Linux: apply what had to wait for it
