@@ -295,6 +295,8 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
             boot::forget(dropped, ctx)?;
             boot::apply(boot_cfg, kernel, manifest.branding.as_ref().map(|b| b.name.as_str()), ctx)?;
         }
+        // A manifest without a boot loader still gets its initramfs.
+        crate::initramfs::release(ctx)?;
         if let Some(keep) = manifest.system.restore_points {
             step("Setting up restore points");
             restore::set_up(keep, manifest.boot.as_ref().map_or("/boot", |b| &b.esp), ctx)?;

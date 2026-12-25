@@ -15,8 +15,9 @@
 //! that wants them anyway (to build modules by hand) lists them in `packages`.
 //!
 //! Installing a kernel package triggers pacman's mkinitcpio hook automatically,
-//! so the initramfs is (re)generated for us. Adding a *bootloader* entry is a
-//! separate concern owned by the ISO's boot step, not the manifest.
+//! so the initramfs is (re)generated for us ([`crate::initramfs`] has it wait
+//! during an install). Adding a *bootloader* entry is a separate concern owned
+//! by the ISO's boot step, not the manifest.
 
 use crate::exec::Ctx;
 use anyhow::Result;

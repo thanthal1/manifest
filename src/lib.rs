@@ -30,6 +30,7 @@ pub mod gestures;
 pub mod graphics;
 pub mod hardware;
 pub mod history;
+pub mod initramfs;
 pub mod install;
 pub mod keybindings;
 pub mod kernel;

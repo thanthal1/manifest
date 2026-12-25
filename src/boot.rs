@@ -107,6 +107,7 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, name: &str, fw: Firmware, ctx: &Ct
     if let Some(u) = ucode {
         crate::pacman::ensure(&[u], ctx)?;
     }
+    crate::initramfs::release(ctx)?;
 
     let entry_id = format!("manifest-{}", kernel.package);
     let timeout = boot.timeout.unwrap_or(3);
@@ -214,6 +215,7 @@ fn grub(boot: &Boot, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
         pkgs.extend(["os-prober", "fuse3"]);
     }
     crate::pacman::ensure(&pkgs, ctx)?;
+    crate::initramfs::release(ctx)?;
 
     // Brand the boot menu — the grub package ships GRUB_DISTRIBUTOR="Arch".
     ctx.sudo("sed", &["-i", &set_quoted("GRUB_DISTRIBUTOR", name), "/etc/default/grub"])?;

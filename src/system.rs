@@ -233,11 +233,14 @@ fn set_keymap(keymap: &str, ctx: &Ctx) -> Result<()> {
 /// the old layout, and refuse the right passphrase. Other systems type nothing
 /// there, so they skip the rebuild.
 fn rebuild_initramfs_for_keymap(ctx: &Ctx) -> Result<()> {
+    // While an install holds it, it's built later, with this keymap.
+    let held = crate::initramfs::held();
     ctx.shell(
-        "command -v mkinitcpio >/dev/null || exit 0\n\
+        &format!("command -v mkinitcpio >/dev/null || exit 0\n\
+         {held} && exit 0\n\
          grep -qsE '^[^#]*encrypt' /etc/mkinitcpio.conf /etc/mkinitcpio.conf.d/*.conf || exit 0\n\
          echo '  · rebuilding the initramfs: it asks for the disk passphrase with this keymap'\n\
-         mkinitcpio -P",
+         mkinitcpio -P"),
         true,
     )
 }
