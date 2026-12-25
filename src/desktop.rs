@@ -427,18 +427,21 @@ const GPU_FALLBACK: &str = r#"# Managed by Manifest OS — software rendering on
 # (full OpenGL in software) there. Real GPUs — and virtio-gpu with virgl —
 # are left alone.
 manifest_gpu_needs_software() {
-    _found=""
-    for _drv in /sys/class/drm/card*/device/driver; do
+    # Every login waits for this, so it starts no other programs.
+    for _drv in /sys/bus/*/drivers/vmwgfx /sys/bus/*/drivers/vboxvideo /sys/bus/*/drivers/qxl \
+        /sys/bus/*/drivers/bochs /sys/bus/*/drivers/bochs-drm /sys/bus/*/drivers/cirrus; do
         [ -e "$_drv" ] || continue
-        _found=1
-        case "$(basename "$(readlink -f "$_drv")")" in
-            vmwgfx|vboxvideo|qxl|bochs|bochs-drm|cirrus) return 0 ;;
-        esac
+        for _card in /sys/class/drm/card*/device/driver; do
+            [ "$_card" -ef "$_drv" ] && return 0
+        done
     done
     # A DRM card but no render node can't do hardware 3D either.
-    if [ -n "$_found" ] && ls /dev/dri/renderD* >/dev/null 2>&1; then
-        return 1
-    fi
+    for _card in /sys/class/drm/card*/device/driver; do
+        [ -e "$_card" ] || continue
+        for _node in /dev/dri/renderD*; do
+            [ -e "$_node" ] && return 1
+        done
+    done
     return 0
 }
 if manifest_gpu_needs_software; then
@@ -448,6 +451,7 @@ if manifest_gpu_needs_software; then
     export AQ_NO_HARDWARE_CURSORS=1  # ... and on Hyprland's aquamarine backend
 fi
 unset -f manifest_gpu_needs_software
+unset _drv _card _node
 "#;
 
 /// The display-manager unit currently set to start at boot — the target of the
@@ -1125,8 +1129,45 @@ mod tests {
         }
         // virtio-gpu can do real 3D via virgl — it must NOT be in the driver
         // match list (the prose comment may mention it; the case arm may not).
-        assert!(GPU_FALLBACK.contains("vmwgfx|vboxvideo|qxl|bochs|bochs-drm|cirrus)"));
-        assert!(!GPU_FALLBACK.contains("virtio)") && !GPU_FALLBACK.contains("|virtio"));
+    }
+
+    /// The fallback in a pretend /sys and /dev: a card with this driver, and
+    /// whether it can draw in 3D.
+    fn software_on(driver: Option<&str>, render_node: bool) -> bool {
+        use std::os::unix::fs::symlink;
+        let name = format!("manifest-gpu-{}-{}-{render_node}", std::process::id(), driver.unwrap_or("none"));
+        let root = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["bus/pci/drivers/i915", "bus/pci/drivers/bochs-drm", "bus/virtio/drivers/virtio_gpu", "dri"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        if let Some(driver) = driver {
+            let card = root.join("class/drm/card1/device");
+            std::fs::create_dir_all(&card).unwrap();
+            symlink(root.join("bus").join(driver), card.join("driver")).unwrap();
+        }
+        if render_node {
+            std::fs::write(root.join("dri/renderD128"), "").unwrap();
+        }
+        let at = root.to_str().unwrap();
+        let script = GPU_FALLBACK.replace("/sys/", &format!("{at}/")).replace("/dev/dri", &format!("{at}/dri"));
+        let out = std::process::Command::new("sh")
+            .args(["-c", &format!("PATH=/nowhere\n{script}\necho \"${{GSK_RENDERER-}}\"")])
+            .env_remove("GSK_RENDERER")
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+        out.stdout == b"cairo\n"
+    }
+
+    #[test]
+    fn only_gpus_without_3d_get_software_rendering() {
+        assert!(!software_on(Some("pci/drivers/i915"), true));
+        assert!(!software_on(Some("virtio/drivers/virtio_gpu"), true));
+        assert!(software_on(Some("pci/drivers/bochs-drm"), true));
+        assert!(software_on(Some("pci/drivers/i915"), false));
+        assert!(software_on(None, false));
     }
 
     #[test]
