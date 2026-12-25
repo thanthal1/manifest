@@ -87,7 +87,7 @@ pub struct Point {
 /// The subvolume a boot entry starts.
 fn subvolume_in(entry: &str) -> Option<&str> {
     let options = entry.lines().find_map(|l| l.trim().strip_prefix("options"))?;
-    options.split_whitespace().find_map(|o| o.strip_prefix("rootflags=subvol="))
+    options.split_whitespace().find_map(|o| o.strip_prefix("rootflags=subvol=")?.split(',').next())
 }
 
 /// Whether an entry starts the copies of kernel files, and not the usual ones.
@@ -106,7 +106,10 @@ fn retarget(entry: &str, subvolume: &str, files: Option<&BTreeMap<String, String
             ("options", _) => {
                 let options: Vec<String> = value
                     .split_whitespace()
-                    .map(|o| if o.starts_with("rootflags=subvol=") { format!("rootflags=subvol={subvolume}") } else { o.to_string() })
+                    .map(|o| match o.strip_prefix("rootflags=subvol=") {
+                        Some(now) => format!("rootflags=subvol={subvolume}{}", now.find(',').map_or("", |i| &now[i..])),
+                        None => o.to_string(),
+                    })
                     .collect();
                 out.push_str(&format!("options {}\n", options.join(" ")));
             }
@@ -865,6 +868,16 @@ mod tests {
         // The microcode is there once: 2 kernels, 2 initramfs, 1 of it, 2 lists.
         assert_eq!(fs::read_dir(p.store()).unwrap().count(), 7);
         fs::remove_dir_all(&p.esp).unwrap();
+    }
+
+    #[test]
+    fn other_mount_options_stay_when_the_subvolume_changes() {
+        let entry = "linux /vmlinuz-linux\noptions root=PARTUUID=ab rw rootflags=subvol=@,noatime quiet\n";
+        assert_eq!(subvolume_in(entry), Some("@"));
+        let point = retarget(entry, "@2026-12-01-120000", None);
+        assert_eq!(subvolume_in(&point), Some("@2026-12-01-120000"));
+        assert_eq!(point, entry.replace("subvol=@", "subvol=@2026-12-01-120000"));
+        assert_eq!(retarget(&point, "@", None), entry);
     }
 
     #[test]

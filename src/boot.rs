@@ -120,6 +120,11 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, name: &str, fw: Firmware, ctx: &Ct
     let mounted = ctx.output(false, "findmnt", &["-no", "OPTIONS", "/"])?;
     if let Some(subvol) = btrfs_subvolume(&mounted) {
         options.push_str(&format!(" rootflags=subvol={subvol}"));
+        // On Bedrock Linux the other distros are mounted before anything reads
+        // fstab, and take this from the root filesystem.
+        if mounted.trim().split(',').any(|o| o == "noatime") {
+            options.push_str(",noatime");
+        }
     }
     for c in [MOUNT_BURST].into_iter().chain(boot.cmdline.iter().map(String::as_str)) {
         options.push(' ');

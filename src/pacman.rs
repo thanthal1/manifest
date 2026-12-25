@@ -332,6 +332,15 @@ pub fn trust_cachyos(ctx: &Ctx) -> Result<()> {
 /// makepkg refuses to run as root, so the clone/build run at user level; only
 /// the dependency install uses sudo.
 pub fn bootstrap_paru(ctx: &Ctx) -> Result<()> {
+    // What every build needs, wherever paru came from: it doesn't ask for them
+    // itself, and a build without them fails.
+    let needed: Vec<&str> = ["base-devel", "git"].into_iter().filter(|p| !ctx.check("pacman", &["-Q", p])).collect();
+    if !needed.is_empty() {
+        println!("  · installing what builds need ({})", needed.join(", "));
+        let install = format!("pacman -S --needed --noconfirm --disable-download-timeout {}", needed.join(" "));
+        ctx.shell(&with_retries(&install, TRIES), true)?;
+    }
+
     if ctx.check("sh", &["-c", "command -v paru"]) {
         println!("  · paru already installed");
         return Ok(());
@@ -366,13 +375,10 @@ pub fn bootstrap_paru(ctx: &Ctx) -> Result<()> {
     // don't fight it (installing `rust` would conflict); the build step below
     // sets a default toolchain instead.
     let rustup_present = ctx.check("sh", &["-c", "pacman -Qq rustup >/dev/null 2>&1"]);
-    println!(
-        "  · installing build prerequisites (base-devel, git{})",
-        if rustup_present { "" } else { ", rust" }
-    );
-    let rust = if rustup_present { "" } else { " rust" };
-    let prereqs = format!("pacman -S --needed --noconfirm --disable-download-timeout base-devel git{rust}");
-    ctx.shell(&with_retries(&prereqs, TRIES), true)?;
+    if !rustup_present {
+        println!("  · installing rust to build it with");
+        ctx.shell(&with_retries("pacman -S --needed --noconfirm --disable-download-timeout rust", TRIES), true)?;
+    }
 
     println!("  · building paru from the AUR");
     let build = format!(
