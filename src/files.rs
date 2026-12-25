@@ -24,6 +24,11 @@ pub fn home_spec(primary_user: Option<&str>, rel_path: &str, content: String) ->
     FileSpec { path, content, source: None, mode: None, owner, when: None }
 }
 
+/// A file of root's.
+pub(crate) fn root_spec(path: &str, content: String) -> FileSpec {
+    FileSpec { path: path.into(), content, source: None, mode: None, owner: None, when: None }
+}
+
 /// `files` with `~/…` meaning the primary user's home, as it does everywhere
 /// else in a manifest. The engine may be running as someone else: a disk
 /// install runs as an account that's deleted afterwards.

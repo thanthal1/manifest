@@ -174,6 +174,9 @@ enum Command {
     /// a manual `manifest strata add` / `manifest android` re-run.
     #[command(name = "__refresh-integration", hide = true)]
     RefreshIntegration,
+    /// (internal) What applying the manifest on standard input would write as root.
+    #[command(name = "__files", hide = true)]
+    Files,
     /// Re-apply an edited manifest to the running system. Installs whatever the
     /// edit added — packages, a desktop, a theme, keybindings — and switches the
     /// default desktop if `desktop` changed. Services and `sudo` the edit took out
@@ -461,8 +464,9 @@ fn run() -> Result<()> {
             let ctx = Ctx::new(dry_run);
             update::run(&ctx)
         }
+        Command::Files => manifest::renew::print_plan(),
         Command::RefreshIntegration => {
-            let ctx = Ctx::new(false);
+            let mut ctx = Ctx::new(false);
             // Shell integration + .deb/.rpm handler + the GUI wrapper + defaults.
             // First, and deliberately: the package-version hook bakes an
             // absolute path to `manifest`, so it goes stale when the binary
@@ -474,10 +478,14 @@ fn run() -> Result<()> {
             pkglock::repair_hook(&ctx);
             export::repair_hook(&ctx);
             strata::refresh_enter_helpers(&ctx);
+            let wrote = manifest::drift::remembered().unwrap_or_default().own;
+            ctx.keep = manifest::renew::changed(&wrote).into_keys().collect();
             strata::write_cnf_handler(&ctx)?;
             // write_cnf_handler already refreshes the Android file handlers too
             // (they're registered even without Waydroid — opening an .apk offers
             // to set it up), so there's nothing extra to do here.
+            // Everything else the engine wrote for this system's manifest.
+            manifest::renew::after_update(&ctx);
             Ok(())
         }
         Command::WindowsSetup => {

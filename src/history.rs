@@ -30,6 +30,7 @@
 use crate::exec::Ctx;
 use crate::install::{self, Mode};
 use crate::manifest::Manifest;
+use crate::renew::Own;
 use crate::{diff, drift, export, leftovers, load, pacman, placement, snapshot};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
@@ -97,7 +98,9 @@ fn carry_out(
     // A system that never had a manifest has apps and services too. On one that's
     // being installed, what's there is what the installer put there.
     let now = current().or_else(|| (mode != Mode::Install).then(found));
-    let dropped = all_dropped(manifest, applied, now.as_ref(), state.left);
+    let mut dropped = all_dropped(manifest, applied, now.as_ref(), state.left);
+    // The engine's own files that were changed by hand are its again after this.
+    dropped.retain(|d| !(d.by_hand && d.category == diff::FILES && state.own.contains_key(&d.detail)));
 
     if ctx.dry_run {
         install::apply(manifest, mode, &dropped, ctx)?;
@@ -120,8 +123,8 @@ fn carry_out(
     // Not `ctx`: if someone cancelled this, that's still to be recorded.
     let ctx = &Ctx::new(false);
     let recorded = match &result {
-        Ok(left) => finish(json, title, begun.is_ok(), left.clone(), ctx),
-        Err(_) => scrub_secrets(json).and_then(|json| drift::remember(&json, None, dropped, Some(before), ctx)),
+        Ok(left) => finish(json, title, begun.is_ok(), left.clone(), state.own, mode, ctx),
+        Err(_) => scrub_secrets(json).and_then(|json| drift::remember(&json, None, dropped, Some(before), Own::new(), None, ctx)),
     };
     if let Err(e) = recorded {
         println!("  · note: couldn't record rollback history ({e:#})");
@@ -132,7 +135,7 @@ fn carry_out(
              or go back to the one before with `manifest rollback`."
         );
     }
-    result.map(|_| ())
+    result.map(|_| crate::renew::if_replaced())
 }
 
 /// Everything `manifest` doesn't name of the one `applied` last, of what was
@@ -202,7 +205,7 @@ fn begin(json: &str, title: &str, always: bool, left: &[diff::Dropped], before: 
 }
 
 /// Record that it's done.
-fn finish(json: &str, title: &str, begun: bool, left: Vec<diff::Dropped>, ctx: &Ctx) -> Result<()> {
+fn finish(json: &str, title: &str, begun: bool, left: Vec<diff::Dropped>, own: Own, mode: Mode, ctx: &Ctx) -> Result<()> {
     if !begun {
         write_entry(json, title, false, ctx)?;
     }
@@ -210,7 +213,7 @@ fn finish(json: &str, title: &str, begun: bool, left: Vec<diff::Dropped>, ctx: &
         ctx.sudo("git", &["-C", DIR, "commit", "-q", "--amend", "--allow-empty", "-m", title])?;
     }
     println!("  · recorded to manifest history (undo with `manifest rollback`)");
-    remember(&scrub_secrets(json)?, None, left, None, ctx);
+    remember(&scrub_secrets(json)?, None, left, None, own, Some(mode), ctx);
     Ok(())
 }
 
@@ -436,7 +439,7 @@ fn manifest_at(id: &str) -> Result<String> {
 
 /// A recorded manifest with its answers filled in, and its `when`s decided on
 /// *this* machine.
-fn resolved(json: &str) -> Result<Manifest> {
+pub(crate) fn resolved(json: &str) -> Result<Manifest> {
     Ok(load::again(json, &Default::default())?.manifest)
 }
 
@@ -576,7 +579,7 @@ fn commit(manifest_json: &str, message: &str, always: bool, seen: Option<&Value>
     }
     // Neither is changed by writing something down.
     let state = drift::remembered().unwrap_or_default();
-    remember(&scrub_secrets(manifest_json)?, seen, state.left, state.unfinished, ctx);
+    remember(&scrub_secrets(manifest_json)?, seen, state.left, state.unfinished, state.own, None, ctx);
     Ok(())
 }
 
@@ -595,8 +598,16 @@ fn write_entry(manifest_json: &str, message: &str, always: bool, ctx: &Ctx) -> R
 }
 
 /// Whatever is on the system now is what this manifest stands for.
-fn remember(manifest_json: &str, seen: Option<&Value>, left: Vec<diff::Dropped>, unfinished: Option<String>, ctx: &Ctx) {
-    if let Err(e) = drift::remember(manifest_json, seen, left, unfinished, ctx) {
+fn remember(
+    manifest_json: &str,
+    seen: Option<&Value>,
+    left: Vec<diff::Dropped>,
+    unfinished: Option<String>,
+    own: Own,
+    mode: Option<Mode>,
+    ctx: &Ctx,
+) {
+    if let Err(e) = drift::remember(manifest_json, seen, left, unfinished, own, mode, ctx) {
         println!("  · note: changes made by hand from here on can't be told apart ({e:#})");
     }
 }

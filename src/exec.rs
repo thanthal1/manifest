@@ -9,11 +9,12 @@
 //!   - paru and makepkg must NEVER run as root, so they go through `run`.
 
 use anyhow::{bail, Result};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// `sudo`, plus `-A` when there is no terminal to type a password into.
 ///
@@ -100,6 +101,10 @@ pub struct Ctx {
     /// An installer will convert this system to Bedrock Linux once the
     /// manifest is applied, so strata are built for it (see [`crate::brl`]).
     pub before_bedrock: bool,
+    /// Files [`Ctx::write_root`] leaves alone: someone changed them.
+    pub keep: BTreeSet<String>,
+    /// In a dry run that's to find them out: what `write_root` would write.
+    planned: Option<Mutex<BTreeMap<String, String>>>,
 }
 
 impl Ctx {
@@ -111,7 +116,18 @@ impl Ctx {
     /// worker thread running an install (e.g. Manifest OS's GUI Cancel
     /// button, in the main thread) can signal it.
     pub fn with_cancel_flag(dry_run: bool, cancelled: Arc<AtomicBool>) -> Self {
-        Self { dry_run, cancelled, before_bedrock: false }
+        Self { dry_run, cancelled, before_bedrock: false, keep: BTreeSet::new(), planned: None }
+    }
+
+    /// A dry run that takes note of what root's files would get ([`Ctx::planned`]).
+    pub(crate) fn planning() -> Self {
+        Self { planned: Some(Mutex::default()), ..Self::new(true) }
+    }
+
+    /// The files [`Ctx::write_root`] would have written, each as it would be in
+    /// the end.
+    pub(crate) fn planned(&self) -> BTreeMap<String, String> {
+        self.planned.as_ref().map(|p| p.lock().expect("nothing panics with it").clone()).unwrap_or_default()
     }
 
     pub(crate) fn check_cancelled(&self) -> Result<()> {
@@ -190,8 +206,14 @@ impl Ctx {
     /// package install.
     pub fn write_root(&self, path: &str, content: &str) -> Result<()> {
         self.check_cancelled()?;
+        if self.keep.contains(path) {
+            return Ok(());
+        }
         println!("  > write {path} ({} bytes, root)", content.len());
         if self.dry_run {
+            if let Some(planned) = &self.planned {
+                planned.lock().expect("nothing panics with it").insert(path.into(), content.into());
+            }
             return Ok(());
         }
         if let Some(parent) = std::path::Path::new(path).parent() {

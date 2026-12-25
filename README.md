@@ -1064,9 +1064,17 @@ from undone:
   - `sync`, `reconfigure` and `rollback` record them first, as an entry of their
     own, so there's always a way back to how things were.
   - It sees packages (Arch's, and those of Debian, Ubuntu, Alpine and Fedora
-    strata on Bedrock Linux), services, the `system` block, and the files a
-    manifest manages. It doesn't see users, themes, Flatpak or Android apps, a
+    strata on Bedrock Linux), services, the `system` block, the files a manifest
+    manages, and the engine's own scripts and login files. It doesn't see users, themes, Flatpak or Android apps, a
     managed file that was deleted, or anyone's own files.
+- **The engine's own files.** An apply writes scripts, login files and units that
+  come with the engine, such as the one that picks software rendering on a computer
+  without 3D. When the engine's package is updated, those get the new version's text.
+  - One that was changed by hand stays as it is, and `manifest diff` lists it. The
+    next apply records it, then puts the engine's back. To keep yours, write it into
+    the manifest with `manifest snapshot`.
+  - If a new version sets up something more, the update says so and changes none of
+    them. `manifest sync` does it all.
 - **The manifest is recorded as you wrote it.** `sync` and `reconfigure` never add
   anything to its lists. Nothing is uninstalled either: apps on the system that it
   doesn't name stay, and `manifest diff` lists them. To have them in the manifest,

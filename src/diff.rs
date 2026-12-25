@@ -44,6 +44,7 @@ pub struct Change {
 }
 
 pub const APPS: &str = "Apps";
+pub const FILES: &str = "Files";
 /// Categories that [`crate::leftovers`] knows how to take away.
 pub const SERVICES: &str = "Services";
 pub const USER_SERVICES: &str = "User services";
@@ -144,12 +145,12 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
         [paths(files), paths(&aside)].concat()
     };
     let (all_old, all_new) = (all(old, &files_old), all(new, &files_new));
-    list_changes(&mut out, "Files", &all_old, &all_new);
+    list_changes(&mut out, FILES, &all_old, &all_new);
     for f in &files_new {
         let was = files_old.iter().find(|o| o.path == f.path);
         let given = was.is_none() && all_old.contains(&f.path);
         if given || was.is_some_and(|o| (&o.content, &o.source, &o.mode, &o.owner) != (&f.content, &f.source, &f.mode, &f.owner)) {
-            out.push(changed("Files", &f.path));
+            out.push(changed(FILES, &f.path));
         }
     }
     for (what, same) in [

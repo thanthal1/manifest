@@ -15,10 +15,12 @@
 //! Every distribution counts the same. What it can't see: the user's own files,
 //! settings a desktop keeps itself, and Flatpak or Android apps.
 
-use crate::diff::{Change, ChangeKind, Dropped};
+use crate::diff::{self, Change, ChangeKind, Dropped};
 use crate::exec::Ctx;
+use crate::install::Mode;
 use crate::manifest::{FileSpec, Manifest};
 use crate::answers::{relined, replaces_a_secret};
+use crate::renew::{self, Own};
 use crate::{brl, export, files, history, load, placement};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -78,6 +80,9 @@ pub struct State {
     /// the history that was in force before it, if there was one.
     #[serde(default)]
     pub unfinished: Option<String>,
+    /// The engine's own files, as it wrote them. See [`crate::renew`].
+    #[serde(default)]
+    pub own: Own,
 }
 
 impl State {
@@ -123,6 +128,11 @@ fn managed(manifest: &Manifest) -> Vec<(usize, FileSpec)> {
         .enumerate()
         .filter(|(_, f)| f.source.is_none() && f.path.starts_with('/'))
         .collect()
+}
+
+/// The text of root's files, of those that are there.
+pub(crate) fn read_paths<'p>(paths: impl Iterator<Item = &'p String>) -> BTreeMap<String, String> {
+    read(paths.map(|p| files::root_spec(p, String::new())))
 }
 
 /// The managed files' text now, of those that are text. One in someone's home is
@@ -328,8 +338,23 @@ fn merge(root: &mut Value, then: Option<&State>, now: &State) -> Vec<Change> {
             if !replaces_a_secret(root, root["files"][i]["content"].as_str().unwrap_or_default(), &now) {
                 root["files"][i]["content"] = json!(now);
             }
-            note(ChangeKind::Changed, "Files", f.path);
+            note(ChangeKind::Changed, diff::FILES, f.path);
         }
+    }
+    found
+}
+
+/// Files of the engine's own that were `changed` by hand: from then on it's the
+/// manifest that says what's in them.
+fn own_changed(root: &mut Value, manifest: &Manifest, changed: BTreeMap<String, String>) -> Vec<Change> {
+    let named = |path: &str| manifest.files.iter().any(|f| f.path == path);
+    let mut found = Vec::new();
+    for (path, text) in changed.into_iter().filter(|(path, _)| !named(path)) {
+        if !root["files"].is_array() {
+            root["files"] = json!([]);
+        }
+        root["files"].as_array_mut().expect("just made").push(json!({ "path": path, "content": text }));
+        found.push(Change { kind: ChangeKind::Changed, category: diff::FILES.into(), detail: path });
     }
     found
 }
@@ -373,7 +398,9 @@ pub fn fold(root: &mut Value, seen: &Value) -> Vec<Change> {
     if then.as_ref().is_some_and(|t| t.unfinished.is_some() && t.packages.is_empty()) {
         return Vec::new();
     }
-    merge(root, then.as_ref(), &State::now(&manifest, seen))
+    let mut found = merge(root, then.as_ref(), &State::now(&manifest, seen));
+    found.extend(own_changed(root, &manifest, renew::changed(&then.unwrap_or_default().own)));
+    found
 }
 
 /// What was remembered last, if anything.
@@ -383,22 +410,36 @@ pub fn remembered() -> Option<State> {
 
 /// Remember what the system looks like now that `applied` is all there is to it,
 /// but for what's `left` of earlier manifests, and whether it's `unfinished`.
+/// `own` is what the engine wrote before, and `mode` how it was applied just now.
 pub fn remember(
     applied: &str,
     seen: Option<&Value>,
-    left: Vec<Dropped>,
+    mut left: Vec<Dropped>,
     unfinished: Option<String>,
+    own: Own,
+    mode: Option<Mode>,
     ctx: &Ctx,
 ) -> anyhow::Result<()> {
+    let own = renew::settle(applied, &own, mode, ctx).unwrap_or_else(|e| {
+        println!("  · note: a later update can't renew the engine's own files ({e:#})");
+        own
+    });
+    // Changed by hand once, and the engine's again.
+    left.retain(|d| d.category != diff::FILES || own.get(&d.detail).is_none_or(Option::is_none));
     let seen = seen.map_or_else(|| Cow::Owned(export::capture_value()), Cow::Borrowed);
-    let state = State { left, unfinished, ..State::now(&Manifest::from_str(&load::filled(applied)?)?, &seen) };
-    ctx.write_root(STATE, &(serde_json::to_string(&state)? + "\n"))
+    let state = State { left, unfinished, own, ..State::now(&Manifest::from_str(&load::filled(applied)?)?, &seen) };
+    write(&state, ctx)
+}
+
+/// Write down what's remembered.
+pub(crate) fn write(state: &State, ctx: &Ctx) -> anyhow::Result<()> {
+    ctx.write_root(STATE, &(serde_json::to_string(state)? + "\n"))
 }
 
 /// Remember, for if it's cut off, that an apply began.
 pub fn remember_begun(left: &[Dropped], before: &str, ctx: &Ctx) -> anyhow::Result<()> {
     let state = State { left: left.to_vec(), unfinished: Some(before.to_string()), ..State::default() };
-    ctx.write_root(STATE, &(serde_json::to_string(&state)? + "\n"))
+    write(&state, ctx)
 }
 
 /// Remember the distributions that joined since, and nothing else: anything
@@ -414,7 +455,7 @@ pub fn remember_new_strata(applied: &str, ctx: &Ctx) -> anyhow::Result<()> {
     if state.packages.len() == before {
         return Ok(());
     }
-    ctx.write_root(STATE, &(serde_json::to_string(&state)? + "\n"))
+    write(&state, ctx)
 }
 
 #[cfg(test)]
@@ -525,5 +566,17 @@ mod tests {
         assert_eq!(split(&out(&[&a, "/nonexistent", &empty, "/etc"]), 4).unwrap(), [text("x = 1\n\n"), None, text(""), None]);
         assert!(split(&out(&[&a, &binary]), 2).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_engines_file_changed_by_hand_becomes_the_manifests() {
+        let mut root = json!({"schema_version": "1.0.0", "files": [{"path": "/etc/named", "content": "a"}]});
+        let manifest = Manifest::from_str(&root.to_string()).unwrap();
+        let changed = [("/etc/named", "b"), ("/usr/local/bin/manifest-scale", "mine")];
+        let changed = changed.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect();
+        let found = own_changed(&mut root, &manifest, changed);
+        assert_eq!(found.iter().map(|c| c.detail.as_str()).collect::<Vec<_>>(), ["/usr/local/bin/manifest-scale"]);
+        assert_eq!(root["files"][1], json!({"path": "/usr/local/bin/manifest-scale", "content": "mine"}));
+        assert_eq!(root["files"][0]["content"], "a");
     }
 }

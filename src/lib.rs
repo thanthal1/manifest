@@ -43,6 +43,7 @@ pub mod pkglock;
 pub mod placement;
 pub mod plugins;
 pub mod printing;
+pub mod renew;
 pub mod repos;
 pub mod restore;
 pub mod scaling;
