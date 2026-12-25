@@ -54,14 +54,20 @@ fn planned(json: &str) -> Result<BTreeMap<String, String>> {
         bail!("this isn't the engine's own program");
     }
     // Not by name: an update may have put another version there while this one ran.
-    let mut child = exec::as_root(&format!("/proc/{}/exe", std::process::id()))
+    // The number is as `/proc` has it, which in a chroot can be from outside of it.
+    let me = std::fs::read_link("/proc/self")?;
+    let mut child = exec::as_root(&format!("/proc/{}/exe", me.display()))
         .arg("__files")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
-    child.stdin.take().expect("piped stdin").write_all(json.as_bytes())?;
+    // One that ends without reading it says why.
+    let _ = child.stdin.take().expect("piped stdin").write_all(json.as_bytes());
     let out = child.wait_with_output()?;
+    if !out.status.success() {
+        bail!("finding out what it writes: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
     let said = String::from_utf8_lossy(&out.stdout);
     let files: BTreeMap<String, String> =
         serde_json::from_str(said.trim_end().lines().last().unwrap_or_default()).context("what it would write")?;
