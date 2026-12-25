@@ -337,11 +337,21 @@ fn keep(now: &Now, before: &str, ctx: &Ctx) -> Result<()> {
     commit(&now.json, &format!("keep Changes made by hand, before {before} — {}", stamp(ctx)), true, Some(&now.seen), ctx)
 }
 
+/// Of what was `left` of earlier manifests, what's still there and isn't in the
+/// recorded one after all.
+fn left_over(left: Vec<diff::Dropped>) -> Result<Vec<diff::Dropped>> {
+    let left = leftovers::still_there(left);
+    Ok(match current_json() {
+        Some(json) if !left.is_empty() => diff::still_dropped(left, &resolved(&json)?),
+        _ => left,
+    })
+}
+
 /// Print what was changed by hand since the manifest was last applied.
 pub fn show_changes() -> Result<()> {
     let (_, changes) = with_changes()?;
     let state = drift::remembered().unwrap_or_default();
-    let left = leftovers::still_there(state.left);
+    let left = left_over(state.left)?;
     if state.unfinished.is_some() {
         println!(
             "✗ The newest manifest is only partly applied. Apply it again with `manifest sync`, or go back to the one \
@@ -407,6 +417,8 @@ fn look() -> Result<Now> {
             export::add_missing_strata(&mut root, &captured);
             let mut changes = drift::fold(&mut root, &captured);
             changes.extend(crate::disk::fold(&mut root, &captured));
+            // And one whose last package was removed by hand is still there.
+            export::add_missing_strata(&mut root, &captured);
             (crate::answers::write_back(&written, &filled, &root), changes)
         }
         None => (captured.clone(), Vec::new()),
@@ -514,7 +526,7 @@ pub fn view(id: Option<&str>) -> Result<Value> {
         "packages": now.packages.len(),
         "strata": crate::placement::strata(&now)?.iter().map(|s| &s.name).collect::<Vec<_>>(),
         "by_hand": by_hand,
-        "left": leftovers::still_there(state.left),
+        "left": left_over(state.left)?,
         "unfinished": state.unfinished.is_some(),
         "entries": entries(&log, title_of),
         "versions": crate::pkglock::entries(),
@@ -671,6 +683,29 @@ mod tests {
         let new = m(r#""desktop":"i3","system":{"zram":true},"gestures":[{"direction":"left","command":"x"}]"#);
         let left: Vec<_> = all_dropped(&new, Some(&old), None, vec![]).into_iter().map(|d| d.detail).collect();
         assert_eq!(left, ["htop", "waybar"]);
+    }
+
+    #[test]
+    fn a_stratum_that_a_package_names_isnt_left_over() {
+        let m = |rest: &str| Manifest::from_str(&format!(r#"{{"schema_version":"1.0.0",{rest}}}"#)).unwrap();
+        // As recorded before 2026-12-25, with the stratum written out.
+        let old = m(r#""packages":["alpine:figlet"],"strata":[{"name":"alpine","distro":"alpine"}]"#);
+        let new = m(r#""packages":["alpine:figlet"]"#);
+        assert!(all_dropped(&new, Some(&old), Some(&old), vec![]).is_empty());
+        for (new, now) in [(&new, &old), (&old, &new)] {
+            let told = difference(new, now);
+            assert_eq!((&told["changes"], &told["downloads"]), (&serde_json::json!([]), &serde_json::json!(false)));
+        }
+        let was = vec![diff::Dropped { category: "Strata".into(), detail: "alpine".into(), by_hand: false }];
+        assert!(diff::still_dropped(was.clone(), &new).is_empty());
+        // Another release of it is a change, and has to be downloaded.
+        let sid = m(r#""packages":["alpine:figlet"],"strata":[{"name":"alpine","distro":"alpine","suite":"edge"}]"#);
+        assert_eq!(difference(&sid, &new)["downloads"], true);
+        // Without the package it is.
+        let none = m(r#""packages":["htop"]"#);
+        assert_eq!(diff::still_dropped(was, &none).len(), 1);
+        let left: Vec<_> = all_dropped(&none, Some(&new), None, vec![]).into_iter().map(|d| d.detail).collect();
+        assert_eq!(left, ["alpine:figlet", "alpine"]);
     }
 
     #[test]

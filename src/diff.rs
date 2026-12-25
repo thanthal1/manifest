@@ -9,7 +9,8 @@
 
 use crate::files;
 use crate::gestures::required_packages;
-use crate::manifest::{FileSpec, Manifest, Theme, UserSpec, Wallpaper};
+use crate::manifest::{FileSpec, Manifest, Stratum, Theme, UserSpec, Wallpaper};
+use crate::placement;
 use crate::printing::Printing;
 use serde::{Deserialize, Serialize};
 
@@ -237,6 +238,7 @@ pub fn needs(new: &Manifest, old: &Manifest) -> Need {
     let more = |new: &[String], old: &[String]| new.iter().any(|x| !old.contains(x));
     let on = |new: Option<bool>, old: Option<bool>| new == Some(true) && old != new;
     let boot_was = old.boot.as_ref();
+    let had = placement::names(old);
 
     let install = more(packages, &old.packages)
         || more(
@@ -246,7 +248,7 @@ pub fn needs(new: &Manifest, old: &Manifest) -> Need {
         || more(pre_install, &old.pre_install)
         || more(post_install, &old.post_install)
         || dotfiles.iter().any(|d| !old.dotfiles.iter().any(|o| same(o, d)))
-        || strata.iter().any(|s| !old.strata.iter().any(|o| same(o, s)))
+        || strata.iter().any(|s| !old.strata.iter().any(|o| same(o, s)) && !(same(s, &Stratum::of(&s.name)) && had.contains(&s.name)))
         || (repos.multilib && !old.repos.multilib)
         || (repos.cachyos && !old.repos.cachyos)
         || (repos.cachy_optimized_packages && !old.repos.cachy_optimized_packages)
@@ -495,13 +497,12 @@ fn flatpak_changes(out: &mut Vec<Change>, old: &Manifest, new: &Manifest) {
     list_changes(out, "Flatpak remotes", &old_remotes, &new_remotes);
 }
 
-/// Strata added/removed (by name), plus an exposed-binary count change for a
-/// stratum present in both. Package/suite/snapshot edits don't get their own row
-/// here (they'd be noisy), but [`needs`] sees them.
+/// Strata added/removed (by name, those that only a package names too), plus an
+/// exposed-binary count change for a stratum present in both. Package/suite/
+/// snapshot edits don't get their own row here (they'd be noisy), but [`needs`]
+/// sees them.
 fn strata_changes(out: &mut Vec<Change>, old: &Manifest, new: &Manifest) {
-    let old_names: Vec<String> = old.strata.iter().map(|s| s.name.clone()).collect();
-    let new_names: Vec<String> = new.strata.iter().map(|s| s.name.clone()).collect();
-    list_changes(out, "Strata", &old_names, &new_names);
+    list_changes(out, "Strata", &placement::names(old), &placement::names(new));
 
     for ns in &new.strata {
         if let Some(os) = old.strata.iter().find(|s| s.name == ns.name) {

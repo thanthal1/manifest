@@ -71,6 +71,12 @@ pub fn strata(manifest: &Manifest) -> Result<Vec<Stratum>> {
     Ok(out)
 }
 
+/// The names of [`strata`], or of the declared ones where a package names a
+/// distro there isn't.
+pub fn names(manifest: &Manifest) -> Vec<String> {
+    strata(manifest).unwrap_or_else(|_| manifest.strata.clone()).into_iter().map(|s| s.name).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

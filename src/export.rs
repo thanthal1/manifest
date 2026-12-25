@@ -20,6 +20,7 @@
 //! needs root.
 
 use crate::exec::Ctx;
+use crate::manifest::Manifest;
 use crate::{desktop, kernel};
 use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
@@ -126,16 +127,20 @@ pub fn add_stratum(root: &mut Value, name: &str, distro: &str, suite: Option<&st
     arr.push(Value::Object(s));
 }
 
-/// Add to `root` the strata `other` has and it doesn't, by name. Pure.
+/// Add to `root` the strata `other` has and it doesn't, by name. One that a
+/// package of its names (`debian:htop`) is there already, unless `other` has
+/// programs of it to expose, which only `strata` can say. Pure.
 pub fn add_missing_strata(root: &mut Value, other: &Value) {
     let named = |v: &Value| v.get("name").and_then(Value::as_str).map(String::from);
     let have: Vec<Value> = root.get("strata").and_then(Value::as_array).cloned().unwrap_or_default();
+    let brought = Manifest::from_str(&root.to_string()).map(|m| crate::placement::names(&m)).unwrap_or_default();
+    let is_brought = |s: &Value| s.get("expose").is_none() && named(s).is_some_and(|name| brought.contains(&name));
     let missing: Vec<Value> = other
         .get("strata")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|s| !have.iter().any(|h| named(h) == named(s)))
+        .filter(|s| !have.iter().any(|h| named(h) == named(s)) && !is_brought(s))
         .cloned()
         .collect();
     if let (false, Some(obj)) = (missing.is_empty(), root.as_object_mut()) {
@@ -839,6 +844,11 @@ mod tests {
         add_missing_strata(&mut declared, &captured);
         assert_eq!(declared["strata"], json!([{"name": "debian", "distro": "debian", "suite": "trixie"}, {"name": "fedora", "distro": "fedora"}]));
         assert_eq!(declared["files"][0]["path"], "~/x");
+        // A package brings fedora, but can't say what to expose of alpine.
+        let mut packages = json!({"schema_version": "1.0.0", "packages": ["fedora:sl", "alpine:figlet"]});
+        let captured = json!({"strata": [{"name": "fedora", "distro": "fedora"}, {"name": "alpine", "distro": "alpine", "expose": ["apk"]}]});
+        add_missing_strata(&mut packages, &captured);
+        assert_eq!(packages["strata"], json!([{"name": "alpine", "distro": "alpine", "expose": ["apk"]}]));
         let mut none = json!({"files": []});
         add_missing_strata(&mut none, &json!({}));
         assert_eq!(none, json!({"files": []}));
