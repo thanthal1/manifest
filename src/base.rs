@@ -344,6 +344,8 @@ const NOT_THERE: &str = "-";
 /// Several where it splits one up. `tests::names` says which to look up when a
 /// new release comes.
 const DEBIAN: &[(&str, &str)] = &[
+    // With what opens it with the login password, or the first login asks for one.
+    ("gnome-keyring", "gnome-keyring libpam-gnome-keyring"),
     // The system.
     ("linux", "linux-image-amd64"),
     ("linux-headers", "linux-headers-amd64"),
@@ -392,7 +394,7 @@ const DEBIAN: &[(&str, &str)] = &[
     ("ly", NOT_THERE),
     ("cosmic-greeter", NOT_THERE),
     // Desktops, by recipe.
-    ("plasma-meta", "kde-plasma-desktop plasma-nm plasma-pa powerdevil bluedevil"),
+    ("plasma-meta", "kde-plasma-desktop plasma-nm plasma-pa powerdevil bluedevil libpam-kwallet5"),
     ("spectacle", "kde-spectacle"),
     ("cinnamon-translations", "cinnamon-l10n"),
     ("mate", "mate-desktop-environment-core"),
@@ -467,6 +469,8 @@ const UBUNTU: &[(&str, &str)] = &[
 
 /// The same for Fedora 45.
 const FEDORA: &[(&str, &str)] = &[
+    // With what opens it with the login password, or the first login asks for one.
+    ("gnome-keyring", "gnome-keyring gnome-keyring-pam"),
     // The system.
     ("linux", "kernel"),
     ("linux-headers", "kernel-devel-matched"),
@@ -508,7 +512,7 @@ const FEDORA: &[(&str, &str)] = &[
     ("greetd-tuigreet", "tuigreet"),
     ("lightdm-gtk-greeter", "lightdm-gtk"),
     // Desktops, by recipe.
-    ("plasma-meta", "plasma-desktop plasma-workspace plasma-nm plasma-pa powerdevil bluedevil kscreen"),
+    ("plasma-meta", "plasma-desktop plasma-workspace plasma-nm plasma-pa powerdevil bluedevil kscreen pam-kwallet"),
     ("xfce4", "xfce4-session xfce4-panel xfwm4 xfdesktop xfce4-settings xfce4-appfinder thunar"),
     ("xfce4-goodies", "xfce4-notifyd xfce4-power-manager xfce4-pulseaudio-plugin xfce4-screenshooter xfce4-taskmanager"),
     ("mate", "mate-desktop mate-session-manager mate-panel mate-control-center marco caja mate-settings-daemon mate-menus mate-notification-daemon"),
@@ -564,6 +568,8 @@ const FEDORA: &[(&str, &str)] = &[
 
 /// openSUSE Tumbleweed's.
 const OPENSUSE: &[(&str, &str)] = &[
+    // With what opens it with the login password, or the first login asks for one.
+    ("gnome-keyring", "gnome-keyring gnome-keyring-pam"),
     // The system.
     ("linux", "kernel-default"),
     ("linux-headers", "kernel-default-devel"),
@@ -599,7 +605,7 @@ const OPENSUSE: &[(&str, &str)] = &[
     ("greetd-tuigreet", "tuigreet"),
     ("ly", NOT_THERE),
     // Desktops, by recipe.
-    ("plasma-meta", "plasma6-desktop plasma6-workspace plasma6-session plasma6-nm plasma6-pa powerdevil6 bluedevil6 kscreen6"),
+    ("plasma-meta", "plasma6-desktop plasma6-workspace plasma6-session plasma6-nm plasma6-pa powerdevil6 bluedevil6 kscreen6 pam_kwallet6"),
     ("xfce4", "xfce4-session xfce4-panel xfwm4 xfdesktop xfce4-settings xfce4-appfinder thunar"),
     ("xfce4-goodies", "xfce4-notifyd xfce4-power-manager xfce4-pulseaudio-plugin xfce4-screenshooter xfce4-taskmanager"),
     ("mate", "mate-desktop mate-session-manager mate-panel mate-control-center marco caja mate-settings-daemon mate-menus mate-notification-daemon"),
