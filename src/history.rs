@@ -285,7 +285,10 @@ pub fn show() -> Result<()> {
 /// The rolled-back manifest is re-synced and then itself recorded, so history
 /// is append-only and you can always roll forward again.
 pub fn rollback(reference: Option<&str>, dry_run: bool) -> Result<()> {
-    let refspec = refspec(reference)?;
+    let refspec = match reference {
+        Some(_) => refspec(reference)?,
+        None => format!("HEAD~{}", last_finished(&capture_git(&["log", "--format=%s"]).unwrap_or_default())),
+    };
     // By its own name: saving what was changed by hand moves the others along.
     let id = capture_git(&["rev-parse", "--verify", "--quiet", &format!("{refspec}^{{commit}}")]).with_context(|| {
         format!("no recorded manifest at `{refspec}` — run `manifest history` to see what's available")
@@ -447,6 +450,12 @@ fn manifest_at(id: &str) -> Result<String> {
 /// *this* machine.
 pub(crate) fn resolved(json: &str) -> Result<Manifest> {
     Ok(load::again(json, &Default::default())?.manifest)
+}
+
+/// How many entries back the last manifest before this one is that was applied in
+/// full: one that failed is no place to go back to, unless it's asked for.
+fn last_finished(subjects: &str) -> usize {
+    subjects.lines().skip(1).position(|s| !s.starts_with(UNFINISHED)).unwrap_or(0) + 1
 }
 
 /// A git revision from what someone typed: a short number N is "N ago". Refuses
@@ -757,6 +766,9 @@ mod tests {
 
     #[test]
     fn a_reference_is_a_count_or_a_revision_and_never_an_option() {
+        assert_eq!(last_finished("apply b\napply a"), 1);
+        assert_eq!(last_finished("apply c\nunfinished apply b\nunfinished apply b\napply a"), 3);
+        assert_eq!((last_finished("apply a"), last_finished("unfinished apply b\nunfinished apply a")), (1, 1));
         let of = |r| refspec(r).unwrap();
         assert_eq!(of(None), "HEAD~1");
         assert_eq!(of(Some("3")), "HEAD~3");
