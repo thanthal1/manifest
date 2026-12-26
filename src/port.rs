@@ -435,9 +435,13 @@ mod tests {
                         println!("{} on {}: {changes:#?}", file.display(), base.name());
                         let mut doc: Value = serde_json::from_str(&raw).unwrap();
                         to(doc.as_object_mut().unwrap(), &Spec { distro: base, ..Spec::default() }, None).unwrap();
-                        for p in doc["packages"].as_array().unwrap().iter().filter_map(Value::as_str) {
-                            let there = p.strip_prefix("arch:").map_or_else(|| has.contains(p), |p| arch.contains(p));
-                            assert!(there, "{}: {p} on {}", file.display(), base.name());
+                        let from_arch = doc["packages"].as_array().unwrap().iter().filter_map(|p| p.as_str()?.strip_prefix("arch:"));
+                        for p in from_arch {
+                            assert!(arch.contains(p), "{}: {p} of Arch", file.display());
+                        }
+                        let m = crate::load::load(&doc.to_string(), &Map::new(), false).unwrap().manifest;
+                        for p in crate::install::packages(&m).unwrap().0 {
+                            assert!(has.contains(&p), "{}: {p} on {}", file.display(), base.name());
                         }
                     }
                 }

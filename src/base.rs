@@ -469,6 +469,7 @@ const UBUNTU: &[(&str, &str)] = &[
 
 /// The same for Fedora 45.
 const FEDORA: &[(&str, &str)] = &[
+    ("print-manager", "plasma-print-manager"),
     // With what opens it with the login password, or the first login asks for one.
     ("gnome-keyring", "gnome-keyring gnome-keyring-pam"),
     // The system.
@@ -568,6 +569,7 @@ const FEDORA: &[(&str, &str)] = &[
 
 /// openSUSE Tumbleweed's.
 const OPENSUSE: &[(&str, &str)] = &[
+    ("print-manager", "plasma6-print-manager"),
     // With what opens it with the login password, or the first login asks for one.
     ("gnome-keyring", "gnome-keyring gnome-keyring-pam"),
     // The system.
@@ -752,9 +754,11 @@ mod tests {
         .collect();
         asked.extend(base.names().filter(|(_, d)| *d != NOT_THERE).flat_map(|(_, d)| d.split_whitespace()).map(String::from));
         for r in crate::desktop::catalog() {
-            let m = manifest(&format!(r#","base":"{}","desktop":"{}""#, base.key(), r.key)).unwrap();
-            match crate::desktop::resolve(&m) {
-                Ok(d) => asked.extend(d.unwrap().packages),
+            // All that an install asks for, printing and the login screen included.
+            let raw = format!(r#"{{"schema_version":"1.0.0","base":"{}","desktop":"{}"}}"#, base.key(), r.key);
+            let m = crate::load::load(&raw, &serde_json::Map::new(), false).unwrap().manifest;
+            match crate::install::packages(&m) {
+                Ok((packages, _)) => asked.extend(packages),
                 Err(e) => println!("{}: {e}", r.key),
             }
         }

@@ -7,7 +7,7 @@
 //! conditional overlay — and drops every `when`-gated file that doesn't match —
 //! into a plain [`Manifest`] the rest of the pipeline applies unchanged.
 //!
-//! Detection is read-only (`lspci`, `/proc/cpuinfo`, `systemd-detect-virt`,
+//! Detection is read-only (`/sys/bus/pci`, `/proc/cpuinfo`, `systemd-detect-virt`,
 //! `/sys/firmware/efi`), so it runs the same in `--dry-run` — a preview shows
 //! exactly which conditionals would fire. On a non-Linux dev box the probes
 //! find nothing and every hardware fact reads `unknown`/`none`/`bios`.
@@ -293,22 +293,11 @@ fn cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
 }
 
 /// GPU vendor: nvidia / amd / intel / virtio / vmware / qemu / vbox / unknown.
-/// Prefers `lspci`; falls back to PCI vendor ids under `/sys/class/drm`.
+/// From the PCI bus, or else from the first DRM card with a known vendor.
 fn detect_gpu() -> String {
-    if let Some(out) = cmd_stdout("lspci", &[]) {
-        for line in out.lines() {
-            let l = line.to_ascii_lowercase();
-            if l.contains("vga compatible controller")
-                || l.contains("3d controller")
-                || l.contains("display controller")
-            {
-                if let Some(v) = gpu_vendor_from_text(&l) {
-                    return v.into();
-                }
-            }
-        }
+    if let Some(v) = main_gpu(&display_vendor_ids()) {
+        return v.into();
     }
-    // Fallback: PCI vendor id of the first DRM card.
     if let Ok(cards) = std::fs::read_dir("/sys/class/drm") {
         for card in cards.flatten() {
             let vid = card.path().join("device/vendor");
@@ -322,44 +311,37 @@ fn detect_gpu() -> String {
     "unknown".into()
 }
 
-fn gpu_vendor_from_text(l: &str) -> Option<&'static str> {
-    if l.contains("nvidia") {
-        Some("nvidia")
-    } else if l.contains("amd") || l.contains("advanced micro devices") || l.contains("ati ") || l.contains("radeon") {
-        Some("amd")
-    } else if l.contains("intel") {
-        Some("intel")
-    } else if l.contains("vmware") {
-        Some("vmware")
-    } else if l.contains("virtio") || l.contains("red hat") {
-        Some("virtio")
-    } else if l.contains("virtualbox") || l.contains("innotek") {
-        Some("vbox")
-    } else if l.contains("qxl") || l.contains("cirrus") || l.contains("bochs") {
-        Some("qemu")
-    } else {
-        None
-    }
+/// The one GPU a `when` goes by: the first whose vendor is known. QEMU's own
+/// card counts only if there's no other, so a card handed to a virtual machine
+/// is the one that's named. QXL is Red Hat's, like virtio.
+fn main_gpu(ids: &[String]) -> Option<&'static str> {
+    let known = |id: &String| match id.as_str() {
+        "0x1b36" => Some("virtio"),
+        "0x1013" => Some("qemu"), // Cirrus, which QEMU imitates
+        id => gpu_vendor_from_pci_id(id),
+    };
+    ids.iter().filter(|id| *id != "0x1234").find_map(known).or_else(|| ids.iter().find_map(known))
 }
 
-/// Every GPU vendor on the PCI bus (display-class devices, `0x03xxxx`), in bus
-/// order, without repeats. Unlike `detect_gpu`, which names one GPU for `when`
-/// conditions, this sees both halves of a hybrid laptop (Intel + NVIDIA).
-pub fn gpu_vendors() -> Vec<&'static str> {
-    let mut out: Vec<&'static str> = Vec::new();
-    let Ok(devs) = std::fs::read_dir("/sys/bus/pci/devices") else { return out };
+/// The PCI vendor id of each display device (class `0x03xxxx`), in bus order.
+/// The kernel remembers these. `lspci` asks each device again, and waking the
+/// ones that sleep takes a quarter of a second on some laptops.
+fn display_vendor_ids() -> Vec<String> {
+    let Ok(devs) = std::fs::read_dir("/sys/bus/pci/devices") else { return Vec::new() };
     let mut devs: Vec<_> = devs.flatten().map(|d| d.path()).collect();
     devs.sort();
-    for dev in devs {
-        let class = std::fs::read_to_string(dev.join("class")).unwrap_or_default();
-        if !class.trim().starts_with("0x03") {
-            continue;
-        }
-        let vendor = std::fs::read_to_string(dev.join("vendor")).unwrap_or_default();
-        if let Some(v) = gpu_vendor_from_pci_id(vendor.trim()) {
-            if !out.contains(&v) {
-                out.push(v);
-            }
+    let read = |dev: &Path, file: &str| std::fs::read_to_string(dev.join(file)).unwrap_or_default().trim().to_ascii_lowercase();
+    devs.iter().filter(|d| read(d, "class").starts_with("0x03")).map(|d| read(d, "vendor")).collect()
+}
+
+/// Every GPU vendor on the PCI bus, in bus order, without repeats. Unlike
+/// `detect_gpu`, which names one GPU for `when` conditions, this sees both
+/// halves of a hybrid laptop (Intel + NVIDIA).
+pub fn gpu_vendors() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for v in display_vendor_ids().iter().filter_map(|id| gpu_vendor_from_pci_id(id)) {
+        if !out.contains(&v) {
+            out.push(v);
         }
     }
     out
@@ -471,6 +453,18 @@ mod tests {
 
     fn parse(json: &str) -> Manifest {
         Manifest::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn one_gpu_is_named_whichever_others_there_are() {
+        let named = |ids: &[&str]| main_gpu(&ids.iter().map(|i| i.to_string()).collect::<Vec<_>>());
+        assert_eq!(named(&["0x8086", "0x10de"]), Some("intel"), "the first on the bus");
+        assert_eq!(named(&["0x1a03", "0x1002"]), Some("amd"), "a server's own screen has no name here");
+        assert_eq!(named(&["0x1234"]), Some("qemu"));
+        assert_eq!(named(&["0x1234", "0x10de"]), Some("nvidia"), "handed to a virtual machine");
+        assert_eq!(named(&["0x1b36"]), Some("virtio"));
+        assert_eq!(named(&["0x1013"]), Some("qemu"));
+        assert_eq!((named(&["0x1a03"]), named(&[])), (None, None));
     }
 
     #[test]
