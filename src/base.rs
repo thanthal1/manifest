@@ -200,6 +200,11 @@ impl Base {
         }
     }
 
+    /// Why this base doesn't have a desktop that its distro does have.
+    pub(crate) fn too_old(self, package: &str) -> Option<&'static str> {
+        (self == Base::Ubuntu && package == "hyprland").then_some("Ubuntu's Hyprland is too old: it can't read settings in Lua, like this setup's")
+    }
+
     /// The release a new system gets when the manifest doesn't say.
     fn release(self) -> &'static str {
         match self {
@@ -344,6 +349,9 @@ const NOT_THERE: &str = "-";
 /// Several where it splits one up. `tests::names` says which to look up when a
 /// new release comes.
 const DEBIAN: &[(&str, &str)] = &[
+    // What our theme draws with, and a small one of SDDM's own: without a theme by
+    // name it brings one of a whole desktop, with that one's settings.
+    ("sddm", "sddm sddm-theme-maldives qml6-module-qtquick-controls"),
     // With what opens it with the login password, or the first login asks for one.
     ("gnome-keyring", "gnome-keyring libpam-gnome-keyring"),
     // The system.
@@ -453,12 +461,15 @@ const DEBIAN: &[(&str, &str)] = &[
 
 /// Where Ubuntu 26.04 differs from that.
 const UBUNTU: &[(&str, &str)] = &[
+    // Ubuntu's doesn't say that it needs an X server for the login screen.
+    ("sddm", "sddm xserver-xorg xauth sddm-theme-maldives qml6-module-qtquick-controls"),
     ("linux", "linux-image-generic"),
     ("linux-headers", "linux-headers-generic"),
     ("linux-firmware", "linux-firmware firmware-sof-signed"),
     // Its Mesa has the video drivers in it. A package by their name came later.
     ("mesa", "libgl1-mesa-dri libegl-mesa0 libglx-mesa0"),
-    ("hyprland", "hyprland"),
+    // 0.53, which can't read the settings that everything here is written in.
+    ("hyprland", NOT_THERE),
     ("hyprpicker", "hyprpicker"),
     ("ttf-nunito", "fonts-nunito"),
     // Its own is only a way to get the snap, which wants Ubuntu's own init.

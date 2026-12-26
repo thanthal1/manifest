@@ -275,6 +275,9 @@ pub fn resolve(manifest: &Manifest) -> Result<Option<Resolved>> {
     let base = manifest.base.distro;
     let own = r.core.iter().copied().chain(dm.as_ref().map(|dm| dm.package));
     if let Some(p) = own.into_iter().find(|p| base.named(p).is_none()) {
+        if let Some(why) = base.too_old(p) {
+            bail!("{why}");
+        }
         let why = if p == r.key { String::new() } else { format!(": `{p}` isn't there") };
         bail!("{} doesn't have {}{why}", base.name(), if why.is_empty() { r.display_name } else { "all it takes" });
     }
@@ -654,10 +657,8 @@ fn configure_sddm(login: Option<&crate::manifest::Login>, ctx: &Ctx) -> Result<(
     let chosen = login.and_then(|l| l.theme.as_deref()).unwrap_or("manifest");
     if chosen != "manifest" {
         // Use a theme the manifest installed itself — don't ship or clobber it.
-        return ctx.write_root(
-            "/etc/sddm.conf.d/10-manifest-theme.conf",
-            &format!("[Theme]\nCurrent={chosen}\n"),
-        );
+        ctx.sudo("rm", &["-f", "/etc/sddm.conf.d/99-manifest-keyboard.conf"])?;
+        return sddm_theme(chosen, ctx);
     }
     let get = |f: fn(&crate::manifest::Login) -> Option<&str>, default: &'static str| {
         login.and_then(f).unwrap_or(default).to_string()
@@ -672,7 +673,17 @@ fn configure_sddm(login: Option<&crate::manifest::Login>, ctx: &Ctx) -> Result<(
     ctx.write_root("/usr/share/sddm/themes/manifest/Main.qml", SDDM_THEME_QML)?;
     ctx.write_root("/usr/share/sddm/themes/manifest/theme.conf", &theme_conf)?;
     ctx.write_root("/usr/share/sddm/themes/manifest/metadata.desktop", SDDM_THEME_METADATA)?;
-    ctx.write_root("/etc/sddm.conf.d/10-manifest-theme.conf", "[Theme]\nCurrent=manifest\n")
+    // SDDM shows an on-screen keyboard wherever Qt's is installed, and this theme
+    // has no room for one: it would cover the password.
+    ctx.write_root("/etc/sddm.conf.d/99-manifest-keyboard.conf", "[General]\nInputMethod=\n")?;
+    sddm_theme("manifest", ctx)
+}
+
+/// Say which theme SDDM uses. The last file counts, and packages bring theirs.
+fn sddm_theme(name: &str, ctx: &Ctx) -> Result<()> {
+    ctx.write_root("/etc/sddm.conf.d/99-manifest-theme.conf", &format!("[Theme]\nCurrent={name}\n"))?;
+    // Where it was until 2026-12-26.
+    ctx.sudo("rm", &["-f", "/etc/sddm.conf.d/10-manifest-theme.conf"])
 }
 
 /// The drop-in with the desktop's environment variables, read at login.
@@ -1133,6 +1144,13 @@ mod tests {
         assert!(!needs_dm_switch(Some("gdm.service"), target));
         // A different one is live — that is the case worth acting on.
         assert!(needs_dm_switch(Some("sddm.service"), target));
+    }
+
+    #[test]
+    fn a_desktop_thats_too_old_is_refused() {
+        let on = |base: &str| resolve(&Manifest::from_str(&format!(r#"{{"schema_version":"1.0.0","desktop":"hyprland","base":"{base}"}}"#)).unwrap());
+        assert!(on("ubuntu").err().unwrap().to_string().contains("too old"));
+        assert!(on("opensuse").is_ok() && on("debian").err().unwrap().to_string().contains("doesn't have Hyprland"));
     }
 
     #[test]

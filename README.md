@@ -211,7 +211,7 @@ should differ from base to base goes under `conditional`:
 Everything else says the same on each. A `desktop`, printing, compressed swap or
 restore points bring the base's own packages, whatever those are called there. A
 few desktops aren't on every base: Debian has no Hyprland, niri, river, COSMIC or
-Deepin, Ubuntu the same but Hyprland, Fedora no Hyprland or Deepin, and openSUSE
+Deepin, Ubuntu the same (its Hyprland is too old for settings in Lua), Fedora no Hyprland or Deepin, and openSUSE
 no river or Deepin. The group
 that administers the system is `wheel` in a manifest on every base, whatever the
 base calls it. A repository of `repos.custom`
