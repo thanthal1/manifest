@@ -170,6 +170,25 @@ impl Base {
         }
     }
 
+    /// This system as a manifest's `base`: with its release, if a new system
+    /// would get another.
+    pub(crate) fn written(self) -> serde_json::Value {
+        let spec = Spec { distro: self, ..Spec::default() };
+        let has = match self {
+            Base::Arch | Base::OpenSuse => self.release().into(),
+            Base::Debian | Base::Ubuntu => crate::apt::suite(&spec),
+            Base::Fedora => crate::dnf::release(&spec),
+        };
+        self.as_written(&has)
+    }
+
+    fn as_written(self, suite: &str) -> serde_json::Value {
+        if suite == self.release() {
+            return self.key().into();
+        }
+        serde_json::json!({ "distro": self.key(), "suite": suite })
+    }
+
     /// Whether its packages are Debian's kind, which [`crate::apt`] handles.
     pub fn apt(self) -> bool {
         matches!(self, Base::Debian | Base::Ubuntu)
@@ -486,6 +505,14 @@ mod tests {
 
     fn manifest(rest: &str) -> Result<Manifest> {
         Manifest::from_str(&format!(r#"{{"schema_version":"1.0.0"{rest}}}"#))
+    }
+
+    #[test]
+    fn another_release_is_written_down() {
+        assert_eq!(Base::Debian.as_written("trixie"), serde_json::json!("debian"));
+        let sid = Base::Debian.as_written("sid");
+        let read: Spec = serde_json::from_value(sid).unwrap();
+        assert_eq!((read.distro, read.suite.as_deref()), (Base::Debian, Some("sid")));
     }
 
     #[test]

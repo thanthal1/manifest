@@ -168,7 +168,7 @@ for another base is refused. Packages from any other distro still fit beside it,
 | | Arch | Debian | Ubuntu | Fedora | openSUSE |
 |---|---|---|---|---|---|
 | Packages | pacman, and the AUR through paru | apt | apt | dnf | zypper |
-| Release (`suite`) unless it says another | none, it rolls | `trixie` (13) | `resolute` (26.04) | `45` | `tumbleweed`, which rolls. Leap doesn't work yet |
+| Release (`suite`) unless it says another | none, it rolls | `trixie` (13); `sid` rolls | `resolute` (26.04) | `45` | `tumbleweed`, which rolls. Leap doesn't work yet |
 | `repos.snapshot` (packages of one day) | yes | yes | yes | no: Fedora keeps no archive by day | no: openSUSE keeps only the last few weeks |
 | `manifest restore-versions` | yes | yes | yes | yes | yes, for those weeks |
 | Restore points | yes | yes | yes | yes | yes |

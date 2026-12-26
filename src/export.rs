@@ -197,7 +197,7 @@ fn capture() -> Value {
     m.insert("schema_version".into(), json!("1.0.0"));
     let base = Base::here();
     if base != Base::default() {
-        m.insert("base".into(), json!(base.key()));
+        m.insert("base".into(), base.written());
     }
 
     let mut meta = Map::new();

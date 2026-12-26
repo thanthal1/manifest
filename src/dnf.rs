@@ -90,7 +90,8 @@ fn here() -> Option<String> {
     release.lines().find_map(|l| l.strip_prefix("VERSION_ID=")).map(|v| v.trim_matches('"').to_string())
 }
 
-fn release(spec: &Spec) -> String {
+/// The release to have: the manifest's, or this system's, or for a new one the engine's.
+pub(crate) fn release(spec: &Spec) -> String {
     spec.suite.clone().or_else(here).unwrap_or_else(|| RELEASE.into())
 }
 

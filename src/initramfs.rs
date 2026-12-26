@@ -32,7 +32,7 @@ pub fn hold(root: &str, ctx: &Ctx) -> Result<()> {
 pub(crate) fn release(ctx: &Ctx) -> Result<()> {
     match ctx.base {
         Base::Arch => ctx.shell(&release_script(""), true),
-        Base::Debian | Base::Ubuntu => ctx.shell(DEBIAN_RELEASE, true),
+        Base::Debian | Base::Ubuntu => ctx.shell(&format!("rm -f {}; {DEBIAN_RELEASE}", crate::apt::INSTALLING), true),
         Base::Fedora => ctx.shell(&fedora_release(), true),
         Base::OpenSuse => ctx.shell(&format!("[ -e {0} ] || exit 0\nrm {0}\necho '  · building the initramfs, now that everything it needs is there'\n{OPENSUSE_REBUILD}", crate::zypp::HELD), true),
     }

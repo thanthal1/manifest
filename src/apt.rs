@@ -68,8 +68,17 @@ const DAY: &str = "# snapshot ";
 /// apt for a script: it asks nothing, and a config file someone changed stays as
 /// it is. It waits for another apt that's at work. Ubuntu gives some updates to a
 /// few computers first, by chance: the same manifest is the same system.
-const APT: &str = "LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive UCF_FORCE_CONFFOLD=1 apt-get -y -o Dpkg::Options::=--force-confdef \
+const APT: &str = "LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive UCF_FORCE_CONFFOLD=1 \
+     env $([ ! -e /etc/dpkg/dpkg.cfg.d/manifest-installing ] || echo NM_ONLINE_TIMEOUT=1) apt-get -y -o Dpkg::Options::=--force-confdef \
      -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 -o APT::Get::Always-Include-Phased-Updates=true";
+
+/// Keeps dpkg from waiting for the disk after every file while a new system is
+/// installed, which takes longer than all the rest of it. It goes when the
+/// initramfs is built ([`crate::initramfs::release`]).
+///
+/// Ubuntu's NetworkManager also waits half a minute for itself to be online when
+/// it's installed. In a new system it isn't running, so [`APT`] has it not wait.
+pub(crate) const INSTALLING: &str = "/etc/dpkg/dpkg.cfg.d/manifest-installing";
 
 /// What a new system starts with, before anything a manifest asks for: enough to
 /// start, to be online and for the engine to run in, beside its kernel. By apt's names.
@@ -132,7 +141,7 @@ fn suite_in(sources: &str) -> Option<&str> {
 
 /// The release to have: the manifest's, or the one the system has, or for a new
 /// one the engine's.
-fn suite(spec: &Spec) -> String {
+pub(crate) fn suite(spec: &Spec) -> String {
     let has = || {
         if Base::here() != spec.distro {
             return None;
@@ -489,6 +498,7 @@ pub fn build(manifest: &Manifest, root: &str, more: &[&str], cache: Option<&str>
     let mut wanted: Vec<String> = BASE_PACKAGES.iter().map(|p| p.to_string()).collect();
     wanted.extend(base.need(&["linux", "linux-firmware"])?);
     wanted.extend(base.need(more)?);
+    ctx.write_root(&format!("{root}{INSTALLING}"), "# Until the system is installed: a new one is begun again after a power cut.\nforce-unsafe-io\n")?;
     let archives = format!("{root}/var/cache/apt/archives");
     ctx.sudo("mkdir", &["-p", &archives])?;
     if let Some(cache) = cache {
@@ -527,6 +537,11 @@ mod tests {
 
     fn spec(suite: Option<&str>, mirror: Option<&str>) -> Spec {
         Spec { distro: Base::Debian, suite: suite.map(String::from), mirror: mirror.map(String::from) }
+    }
+
+    #[test]
+    fn apt_knows_a_new_system_by_the_file_thats_there() {
+        assert!(APT.contains(&format!("[ ! -e {INSTALLING} ]")));
     }
 
     #[test]
