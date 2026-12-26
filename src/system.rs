@@ -248,7 +248,8 @@ fn layout_for(keymap: &str, map: &str) -> Option<String> {
 }
 
 /// Debian's console makes its keymap from an XKB layout itself, at each start.
-/// An encrypted disk's question has a copy of it.
+/// An encrypted disk's question has a copy of it, which Ubuntu takes from the
+/// keymap that's saved here.
 fn set_console_layout(layout: &str, ctx: &Ctx) -> Result<()> {
     const CONF: &str = "/etc/default/keyboard";
     let conf = format!(
@@ -258,7 +259,9 @@ fn set_console_layout(layout: &str, ctx: &Ctx) -> Result<()> {
     ctx.write_root(CONF, &conf)?;
     if changed {
         ctx.shell(
-            "rm -f /etc/console-setup/cached_*; grep -qs '^[^#]' /etc/crypttab || exit 0\n\
+            "rm -f /etc/console-setup/cached_*\n\
+             ! command -v setupcon >/dev/null || setupcon --save-only </dev/null || exit 1\n\
+             grep -qs '^[^#]' /etc/crypttab || exit 0\n\
              echo '  · rebuilding the initramfs: it asks for the disk passphrase with this layout'\n\
              update-initramfs -u",
             true,
