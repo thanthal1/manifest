@@ -18,12 +18,13 @@ inside it.
 
 ## Status
 
-Working end-to-end on **Arch Linux** (pacman + the AUR via paru). That's the
-only package backend today; the next step is putting package management behind
-a backend interface so the same manifest can drive apt, dnf and others, with
-Arch-only features (the AUR, CachyOS repos, kernel switching, package-version
-pinning) saying so instead of failing. The manifest lifecycle (`export` /
-`diff` / `sync` / `history` / `rollback`) is implemented.
+A system is built on **Arch**, **Debian** or **Fedora**: the manifest's
+[`base`](#the-distribution-underneath-base) says which, and pacman, apt or dnf does the
+work. The manifest lifecycle (`export` / `diff` / `sync` / `history` /
+`rollback`) works on all three. Some things only work on Arch yet (the AUR,
+CachyOS, kernel switching, Secure Boot, NVIDIA's own driver, Android and Windows
+apps). A manifest that asks for one on another base is refused before anything
+is changed.
 
 Beyond the host's own packages, a manifest can also declare **foreign
 software**: a `strata` block runs **Debian/Ubuntu/Fedora/Alpine** apps beside
@@ -33,7 +34,7 @@ a Windows VM whose apps show up as ordinary windows. All of them launch from you
 normal menu. See [Foreign software](#foreign-software-run-non-arch-apps) below
 and [HANDOFF.md](https://github.com/thanthal1/manifest-os/blob/main/HANDOFF.md) for the full map and what's verified.
 
-Every `pacman` run also snapshots the exact package versions, so a bad update
+Every package change also snapshots the exact package versions, so a bad update
 is one `manifest restore-versions` away from undone
 ([History, rollback and package versions](#history-rollback-and-package-versions)).
 
@@ -56,7 +57,8 @@ The core install flow:
 ## Contents
 
 - [A manifest at a glance](#a-manifest-at-a-glance): every top-level field
-- Setting up the system: [Bootloader](#bootloader) ·
+- Setting up the system: [The distribution underneath](#the-distribution-underneath-base) ·
+  [Bootloader](#bootloader) ·
   [Dotfiles](#dotfiles) · [Declarative config](#declarative-config-instead-of-hooks) ·
   [Theme, wallpaper and keybindings](#theme-wallpaper-and-keybindings) ·
   [System basics](#system-basics) · [The disk](#the-disk) · [Kernels](#kernels-always-one-switchable) ·
@@ -67,7 +69,7 @@ The core install flow:
   [Login screen](#login-screen) · [Branding](#branding) ·
   [Bedrock Linux](#bedrock-linux) · [Touchpad gestures](#touchpad-gestures) ·
   [Plugins](#plugins-new-blocks-without-bloating-the-core)
-- Beyond Arch: [Foreign software](#foreign-software-run-non-arch-apps)
+- Beyond the base: [Foreign software](#foreign-software-run-non-arch-apps)
   (strata, Android, [Windows apps](#windows-apps)) ·
   [Missing commands and foreign files](#missing-commands-and-foreign-files)
 - Done for you: [Hardware fixes](#hardware-fixes-automatic)
@@ -148,6 +150,49 @@ Every top-level field:
 | `strata`, `android`, `windows` | Debian/Fedora/…, Android and Windows apps | [Foreign software](#foreign-software-run-non-arch-apps) |
 | `plugins` (and any block a plugin defines) | new blocks such as `docker`, `tailscale` | [Plugins](#plugins-new-blocks-without-bloating-the-core) |
 | `pre_install`, `post_install` | shell hooks, the escape hatch | [Declarative config](#declarative-config-instead-of-hooks) |
+
+## The distribution underneath (`base`)
+
+```json
+"base": "debian"
+"base": { "distro": "debian", "suite": "trixie", "mirror": "https://deb.debian.org/debian" }
+"base": { "distro": "fedora", "suite": "45" }
+```
+
+`base` is the distro the kernel, the init system and the plain `packages` come
+from. Left out, it's Arch. It's chosen when a system is installed, by
+[Manifest OS](https://github.com/thanthal1/manifest-os), and stays: a manifest
+for another base is refused. Packages from any other distro still fit beside it,
+[with its name in front](#packages-from-another-distro).
+
+| | Arch | Debian | Fedora |
+|---|---|---|---|
+| Packages | pacman, and the AUR through paru | apt | dnf |
+| Releases (`suite`) | none, it rolls | `trixie` unless it says another | `45` unless it says another |
+| `repos.snapshot` (packages of one day) | yes | yes | no: Fedora keeps no archive by day |
+| `manifest restore-versions` | yes | yes | yes |
+| Restore points | yes | yes | yes |
+| `system.kernel` | all | its own | its own |
+| `system.nvidia` | NVIDIA's or nouveau | nouveau | nouveau |
+| `repos.multilib`, `repos.cachyos`, `boot.secure_boot`, `android`, `windows` | yes | not yet | not yet |
+
+**`packages` has the names the base gives them**: `network-manager` on Debian is
+`networkmanager` on Arch and `NetworkManager` on Fedora. So one manifest for
+several bases puts those under `conditional`:
+
+```json
+"conditional": [
+  { "when": { "base": "arch" },   "packages": ["networkmanager"] },
+  { "when": { "base": "debian" }, "packages": ["network-manager"] }
+]
+```
+
+Everything else says the same on each. A `desktop`, printing, compressed swap or
+restore points bring the base's own packages, whatever those are called there. A
+few desktops aren't on every base: Debian has no Hyprland, niri, river, COSMIC or
+Deepin, and Fedora no Hyprland or Deepin. The group that administers the system is `wheel` in a
+manifest on every base, and `sudo` on a Debian. A repository of `repos.custom`
+says which base it's for (`"base": "debian"`), and is passed over on another.
 
 ## Bootloader
 

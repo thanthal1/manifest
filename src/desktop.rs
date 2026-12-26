@@ -22,6 +22,7 @@
 //! Package names are real Arch package names. AUR-only packages are flagged in
 //! `aur` so the user (and a future auditor) knows what crosses into the AUR.
 
+use crate::base::Base;
 use crate::exec::Ctx;
 use crate::manifest::Manifest;
 use anyhow::{bail, Result};
@@ -180,7 +181,12 @@ pub fn detect_installed(is_installed: impl Fn(&str) -> bool) -> Option<&'static 
 /// polkit + extras + its display manager) — everything `resolve` would install.
 /// Used by export to subtract desktop-implied packages from the user's list.
 pub fn implied_packages(key: &str) -> Vec<String> {
-    let json = format!(r#"{{"schema_version":"1.0.0","desktop":"{key}","repos":{{"multilib":true}}}}"#);
+    let base = Base::here();
+    let json = format!(
+        r#"{{"schema_version":"1.0.0","base":"{}","desktop":"{key}","repos":{{"multilib":{}}}}}"#,
+        base.key(),
+        base == Base::Arch
+    );
     Manifest::from_str(&json)
         .ok()
         .and_then(|m| resolve(&m).ok().flatten())
@@ -235,6 +241,8 @@ pub struct Resolved {
     pub env: Vec<(&'static str, &'static str)>,
     pub window_manager: bool,
     pub aur: Vec<&'static str>,
+    /// What it goes without: the base doesn't have these.
+    pub without: Vec<&'static str>,
     /// The manifest's optional login-screen appearance settings.
     pub login: Option<crate::manifest::Login>,
 }
@@ -262,12 +270,26 @@ pub fn resolve(manifest: &Manifest) -> Result<Option<Resolved>> {
         None => None,
     };
 
+    // It's nothing without its own packages, or a way to log in. It can do
+    // without any of the rest.
+    let base = manifest.base.distro;
+    let own = r.core.iter().copied().chain(dm.as_ref().map(|dm| dm.package));
+    if let Some(p) = own.into_iter().find(|p| base.named(p).is_none()) {
+        bail!("{} doesn't have `{p}`, so `{}` can't be set up on a {} base", base.name(), r.key, base.name());
+    }
     // Assemble the package set, de-duplicated, order preserved.
     let mut packages: Vec<String> = Vec::new();
-    let push = |p: &str, packages: &mut Vec<String>| {
-        if !packages.iter().any(|x| x == p) {
-            packages.push(p.to_string());
+    let mut without: Vec<&'static str> = Vec::new();
+    let mut push = |p: &'static str, packages: &mut Vec<String>| match base.named(p) {
+        Some(names) => {
+            for name in names {
+                if !packages.iter().any(|x| x == name) {
+                    packages.push(name.to_string());
+                }
+            }
         }
+        None if without.contains(&p) => {}
+        None => without.push(p),
     };
     for &p in DESKTOP_BASE {
         push(p, &mut packages);
@@ -281,7 +303,7 @@ pub fn resolve(manifest: &Manifest) -> Result<Option<Resolved>> {
     // computer.
     if manifest.repos.multilib {
         for p in ["mesa", "vulkan-swrast"].iter().chain(&gpus) {
-            push(&format!("lib32-{p}"), &mut packages);
+            packages.push(format!("lib32-{p}"));
         }
     }
     // Command-line clipboard tools, matched to the session type. Without these,
@@ -342,7 +364,8 @@ pub fn resolve(manifest: &Manifest) -> Result<Option<Resolved>> {
         services,
         env: r.env.to_vec(),
         window_manager: r.is_wm(),
-        aur: r.aur.to_vec(),
+        aur: if base == Base::Arch { r.aur.to_vec() } else { Vec::new() },
+        without,
         login: manifest.login.clone(),
     }))
 }
@@ -350,6 +373,9 @@ pub fn resolve(manifest: &Manifest) -> Result<Option<Resolved>> {
 /// Perform the non-package setup: enable services, enable + configure the
 /// display manager, and write session environment variables.
 pub fn apply(d: &Resolved, ctx: &Ctx) -> Result<()> {
+    if !d.without.is_empty() {
+        println!("  · {} doesn't have {}, so it goes without", ctx.base.name(), d.without.join(", "));
+    }
     // Extra system services (NetworkManager, etc.). The DM is handled below.
     for svc in &d.services {
         ctx.sudo("systemctl", &["enable", svc])?;
@@ -363,6 +389,9 @@ pub fn apply(d: &Resolved, ctx: &Ctx) -> Result<()> {
         // the conflicting symlink. `switch_default` disables the old DM first
         // on sync, but --force also covers the case where that DM's package is
         // already gone.
+        if ctx.base == Base::Debian {
+            chosen_in_debian(dm, ctx)?;
+        }
         ctx.sudo("systemctl", &["enable", "--force", dm.service])?;
     }
 
@@ -392,8 +421,19 @@ pub fn apply(d: &Resolved, ctx: &Ctx) -> Result<()> {
     // agent, or the agent doesn't grab focus) — so the exact same power button
     // "randomly" does nothing depending on session count. This is the standard
     // Arch Wiki fix (Polkit § Allow users in wheel group to run power actions).
-    ctx.write_root(POLKIT_POWER_PATH, POLKIT_POWER_RULE)?;
+    ctx.write_root(POLKIT_POWER_PATH, &power_rule(ctx.base))?;
     Ok(())
+}
+
+/// Debian's login managers start only if this file names them.
+fn chosen_in_debian(dm: &DisplayManager, ctx: &Ctx) -> Result<()> {
+    let program = match dm.key {
+        "gdm" => "/usr/sbin/gdm3",
+        "lightdm" => "/usr/sbin/lightdm",
+        "sddm" => "/usr/bin/sddm",
+        _ => return Ok(()),
+    };
+    ctx.write_root("/etc/X11/default-display-manager", &format!("{program}\n"))
 }
 
 const GPU_FALLBACK_PATH: &str = "/etc/profile.d/manifest-gpu-fallback.sh";
@@ -419,6 +459,10 @@ polkit.addRule(function(action, subject) {
     }
 });
 "#;
+
+fn power_rule(base: Base) -> String {
+    POLKIT_POWER_RULE.replace("wheel", base.administrators())
+}
 
 const GPU_FALLBACK: &str = r#"# Managed by Manifest OS — software rendering on virtual / 3D-less GPUs.
 # VirtualBox (vboxvideo/vmwgfx), VMware (vmwgfx) and QEMU (qxl/bochs/cirrus)
@@ -537,7 +581,7 @@ pub fn check_greeter(d: &Resolved, ctx: &Ctx) -> Result<()> {
     }
     println!("  · warning: the login screen `{program}` isn't installed; using tuigreet instead");
     let theme = login.and_then(|l| l.tuigreet_theme.as_deref());
-    ctx.write_root(GREETD_CONFIG, &greetd_config(&greetd_command(None, theme, d.session_exec)))
+    ctx.write_root(GREETD_CONFIG, &greetd_config(&greetd_command(None, theme, d.session_exec), ctx.base))
 }
 
 /// `-` skips a line whose module isn't installed.
@@ -547,8 +591,14 @@ const GREETD_KEYRING: &str = "grep -q pam_gnome_keyring /etc/pam.d/greetd || pri
 
 const GREETD_CONFIG: &str = "/etc/greetd/config.toml";
 
-fn greetd_config(command: &str) -> String {
-    format!("[terminal]\nvt = 1\n\n[default_session]\ncommand = \"{command}\"\nuser = \"greeter\"\n")
+fn greetd_config(command: &str, base: Base) -> String {
+    // The account its package makes for the login screen.
+    let user = match base {
+        Base::Arch => "greeter",
+        Base::Debian => "_greetd",
+        Base::Fedora => "greetd",
+    };
+    format!("[terminal]\nvt = 1\n\n[default_session]\ncommand = \"{command}\"\nuser = \"{user}\"\n")
 }
 
 const SDDM_THEME_QML: &str = include_str!("../assets/sddm-theme/Main.qml");
@@ -583,7 +633,7 @@ fn configure_display_manager(
                 login.and_then(|l| l.tuigreet_theme.as_deref()),
                 session_exec,
             );
-            ctx.write_root(GREETD_CONFIG, &greetd_config(&command))?;
+            ctx.write_root(GREETD_CONFIG, &greetd_config(&command, ctx.base))?;
             // Unlock saved passwords with the login password. Arch's gdm, sddm
             // and lightdm do; its greetd doesn't, so every browser would ask
             // for the password again.

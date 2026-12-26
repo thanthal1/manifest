@@ -4,6 +4,7 @@
 //! tedious and too security-sensitive to leave as raw shell. Idempotent: an
 //! existing user is kept, and only gains the declared groups it lacks.
 
+use crate::base::Base;
 use crate::exec::Ctx;
 use crate::manifest::UserSpec;
 use anyhow::{bail, Result};
@@ -77,7 +78,8 @@ pub(crate) fn has_password(user: &str, ctx: &Ctx) -> bool {
 
 fn create(u: &UserSpec, ctx: &Ctx) -> Result<()> {
     println!("  · creating user {}", u.name);
-    let groups = u.groups.join(",");
+    let groups = groups(u).join(",");
+    make_groups(u, ctx)?;
     let mut args: Vec<&str> = vec!["-m"];
     if !u.groups.is_empty() {
         args.push("-G");
@@ -94,6 +96,33 @@ fn create(u: &UserSpec, ctx: &Ctx) -> Result<()> {
     args.push("--");
     args.push(&u.name);
     ctx.sudo("useradd", &args)
+}
+
+/// What the base calls a group. Manifests say `wheel` for those who administer
+/// the system.
+pub(crate) fn group(name: &str) -> &str {
+    on(Base::here(), name)
+}
+
+fn on(base: Base, name: &str) -> &str {
+    if name == "wheel" { base.administrators() } else { name }
+}
+
+fn groups(u: &UserSpec) -> Vec<String> {
+    u.groups.iter().map(|g| group(g).to_string()).collect()
+}
+
+/// Debian lacks some that Arch always has (`storage`, `network`), and a manifest
+/// written for one can say those.
+fn make_groups(u: &UserSpec, ctx: &Ctx) -> Result<()> {
+    if ctx.base == Base::Arch || ctx.dry_run {
+        return Ok(());
+    }
+    for g in groups(u).iter().filter(|g| !ctx.check("getent", &["group", g])) {
+        println!("  · {} has no group {g}: making it", ctx.base.name());
+        ctx.sudo("groupadd", &["--system", "--", g])?;
+    }
+    Ok(())
 }
 
 /// With root locked, systemd's rescue and emergency modes would ask for a
@@ -117,10 +146,11 @@ fn add_missing_groups(u: &UserSpec, ctx: &Ctx) -> Result<()> {
         return Ok(());
     }
     let current = ctx.output(false, "id", &["-nG", "--", &u.name]).unwrap_or_default();
-    let missing = missing_groups(&u.groups, &current);
+    let missing = missing_groups(&groups(u), &current);
     if missing.is_empty() {
         return Ok(());
     }
+    make_groups(u, ctx)?;
     let list = missing.join(",");
     println!("  · adding {} to {list}", u.name);
     ctx.sudo("usermod", &["-aG", &list, "--", &u.name])

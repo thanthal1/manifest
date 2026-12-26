@@ -1,6 +1,6 @@
 //! The install pipeline — the heart of Manifest OS.
 //!
-//! Implements the Phase 1 flow against an already-running Arch system:
+//! Implements the Phase 1 flow against an already-running system:
 //!   3. add required repos       6. install packages (paru)
 //!   4. bootstrap paru           7. install + link dotfiles
 //!   5. run pre_install hooks     8. enable services
@@ -13,6 +13,7 @@
 use crate::advice;
 use crate::android;
 use crate::windows as winapps;
+use crate::base::{self, Base};
 use crate::bedrock;
 use crate::boot;
 use crate::branding;
@@ -30,6 +31,7 @@ use crate::gestures;
 use crate::keybindings;
 use crate::kernel;
 use crate::manifest::Manifest;
+use crate::packages;
 use crate::pacman;
 use crate::placement;
 use crate::printing;
@@ -79,8 +81,10 @@ impl Mode {
 /// can't hold. Every apply starts with this, and an installer calls it before
 /// it erases a disk.
 pub fn check(manifest: &Manifest) -> Result<()> {
+    base::check(manifest)?;
     kernel::resolve(manifest.system.kernel.as_deref())?;
-    desktop::resolve(manifest)?;
+    // Which also finds out what the base doesn't have.
+    packages(manifest)?;
     system::check(&manifest.system)?;
     restore::check(manifest)?;
     crate::disk::check(manifest.disk.as_ref())?;
@@ -96,24 +100,24 @@ pub fn check(manifest: &Manifest) -> Result<()> {
     Ok(())
 }
 
-/// What an install asks pacman and the AUR for, dependencies not included, and
-/// the repositories it adds to Arch's. For something that wants to fetch or
+/// What an install asks the base's package manager (and the AUR) for, by its own
+/// names and dependencies not included, and the repositories it adds to Arch's. For something that wants to fetch or
 /// check them ahead of time.
 pub fn packages(manifest: &Manifest) -> Result<(Vec<String>, Vec<&'static str>)> {
     let kernel = kernel::resolve(manifest.system.kernel.as_deref())?;
     let desktop = desktop::resolve(manifest)?;
-    let mut wanted = pacman::wanted_packages(manifest, kernel, &desktop_packages(desktop.as_ref()));
-    for tool in strata::host_tools(&placement::strata(manifest)?) {
-        if !wanted.iter().any(|w| w == tool) {
-            wanted.push(tool.into());
-        }
-    }
-    for p in graphics::packages(manifest, kernel) {
+    let base = manifest.base.distro;
+    let mut wanted = packages::wanted(manifest, kernel, &desktop_packages(desktop.as_ref()))?;
+    let tools = base.need(&strata::host_tools(&placement::strata(manifest)?))?;
+    let driver = graphics::packages(manifest, kernel);
+    let driver = base.need(&driver.iter().map(String::as_str).collect::<Vec<_>>())?;
+    for p in tools.into_iter().chain(driver) {
         if !wanted.contains(&p) {
             wanted.push(p);
         }
     }
-    Ok((wanted, pacman::extra_repos(manifest, kernel)))
+    let repos = if base == Base::Arch { pacman::extra_repos(manifest, kernel) } else { Vec::new() };
+    Ok((wanted, repos))
 }
 
 /// The desktop recipe's own packages, plus any AUR ones it declares (e.g.
@@ -129,7 +133,8 @@ fn desktop_packages(desktop: Option<&desktop::Resolved>) -> Vec<String> {
 /// refuses.
 pub fn check_here(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     check(manifest)?;
-    crate::snapshot::check_here(manifest.repos.snapshot.as_deref(), ctx)?;
+    base::check_here(manifest, ctx.dry_run)?;
+    crate::snapshot::check_here(manifest, ctx)?;
     strata::check_here(&placement::strata(manifest)?, ctx)?;
     crate::secureboot::check_here(manifest.boot.as_ref(), ctx)
 }
@@ -138,6 +143,14 @@ pub fn check_here(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
 /// set up and this one doesn't name. Returns what of that is still there.
 /// [`crate::history::apply`] is how to do this and have it recorded.
 pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], ctx: &Ctx) -> Result<Vec<diff::Dropped>> {
+    let other;
+    let ctx = if manifest.base.distro == ctx.base {
+        ctx
+    } else {
+        // Only a dry run gets here (`base::check_here`).
+        other = ctx.as_on(manifest.base.distro);
+        &other
+    };
     let strata = placement::strata(manifest)?;
     let m = &manifest.meta;
     let full = matches!(mode, Mode::Install | Mode::Sync);
@@ -176,10 +189,10 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
 
     if full {
         step("Enabling repositories");
-        let moved = pacman::enable_repos(manifest, kernel, ctx)?;
+        let moved = packages::enable_repos(manifest, kernel, ctx)?;
 
         step("Updating system");
-        pacman::sync_system(manifest.repos.snapshot.is_some(), moved, ctx)?;
+        packages::sync_system(manifest, manifest.repos.snapshot.is_some(), moved, ctx)?;
 
         // paru is no longer bootstrapped up front — `install_packages` builds it
         // lazily, and only if the manifest actually needs an AUR package (that
@@ -201,7 +214,9 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
         if let Some(d) = &desktop {
             println!("  · desktop: {} (+{} packages)", d.display_name, d.packages.len());
         }
-        pacman::install_packages(manifest, kernel, &desktop_pkgs, ctx)?;
+        let wanted = packages::wanted(manifest, kernel, &desktop_pkgs)?;
+        println!("  {} package(s) total", wanted.len());
+        packages::install(&wanted, ctx)?;
     }
 
     // Now that the groups and shells they name are there, and before anything
@@ -300,7 +315,7 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
         crate::initramfs::release(ctx)?;
         if let Some(keep) = manifest.system.restore_points {
             step("Setting up restore points");
-            restore::set_up(keep, manifest.boot.as_ref().map_or("/boot", |b| &b.esp), ctx)?;
+            restore::set_up(keep, manifest.boot.as_ref().map_or(ctx.base.esp(), |b| &b.esp), ctx)?;
         }
     }
 

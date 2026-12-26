@@ -12,6 +12,7 @@
 //! declared one over it at each boot; on a system without Bedrock it's skipped.
 //! `/etc/bedrock-release`, where Bedrock keeps its version, is left alone.
 
+use crate::base::Base;
 use crate::exec::Ctx;
 use crate::files;
 use crate::manifest::{Branding, FileSpec};
@@ -24,7 +25,12 @@ const FASTFETCH: &str = "/etc/xdg/fastfetch/config.jsonc";
 const UNIT: &str = "manifest-branding.service";
 
 pub fn apply(b: &Branding, ctx: &Ctx) -> Result<()> {
-    let content = os_release(b)?;
+    let content = os_release(b, ctx.base, codename(ctx.base).as_deref())?;
+    if ctx.base == Base::Debian {
+        // Debian's own link there comes back with each update of its package,
+        // unless that has another name for it.
+        ctx.sudo("dpkg-divert", &["--local", "--no-rename", "--divert", "/etc/os-release.debian", "--add", OS_RELEASE])?;
+    }
 
     // Written beside it, then moved over it: writing to the path itself would
     // follow the link into the package's file.
@@ -60,7 +66,7 @@ pub fn apply(b: &Branding, ctx: &Ctx) -> Result<()> {
 
     if let Some(logo) = &b.logo {
         ctx.write_root(LOGO, &format!("{}\n", logo.trim_end()))?;
-        ctx.write_root(FASTFETCH, &fastfetch_config())?;
+        ctx.write_root(FASTFETCH, &fastfetch_config(&b.pretty_name()))?;
     }
     println!("  · this system is \"{}\"", b.name);
     Ok(())
@@ -76,12 +82,15 @@ pub fn name_bedrock(ctx: &Ctx) -> Result<()> {
 }
 
 /// fastfetch's config: our logo, and the lines it shows by default. Those have
-/// to be listed, because with a config that has no `modules` it shows none.
-fn fastfetch_config() -> String {
+/// to be listed, because with a config that has no `modules` it shows none. The
+/// name too: Debian 13's says "Bedrock Linux" on every Bedrock, whatever its
+/// os-release says.
+fn fastfetch_config(name: &str) -> String {
+    let os = serde_json::json!({ "type": "os", "format": format!("{} {{arch}}", name.replace('{', "{{")) });
     let config = serde_json::json!({
         "logo": { "type": "file", "source": LOGO },
         "modules": [
-            "title", "separator", "os", "host", "kernel", "uptime", "packages", "shell", "display", "de", "wm",
+            "title", "separator", os, "host", "kernel", "uptime", "packages", "shell", "display", "de", "wm",
             "wmtheme", "theme", "icons", "font", "cursor", "terminal", "terminalfont", "cpu", "gpu", "memory",
             "swap", "disk", "localip", "battery", "poweradapter", "locale", "break", "colors"
         ]
@@ -91,11 +100,21 @@ fn fastfetch_config() -> String {
 
 /// Whether an os-release file can hold this, without writing one.
 pub fn check(b: &Branding) -> Result<()> {
-    os_release(b).map(|_| ())
+    os_release(b, Base::Arch, None).map(|_| ())
+}
+
+/// The base's release, for what looks for packages made for it.
+fn codename(base: Base) -> Option<String> {
+    if base != Base::Debian {
+        return None;
+    }
+    let release = std::fs::read_to_string("/usr/lib/os-release").ok()?;
+    release.lines().find_map(|l| l.strip_prefix("VERSION_CODENAME=")).map(|c| c.trim_matches('"').to_string())
 }
 
 /// The os-release file for `b`.
-fn os_release(b: &Branding) -> Result<String> {
+fn os_release(b: &Branding, base: Base, codename: Option<&str>) -> Result<String> {
+    let id_like = b.id_like.as_deref().unwrap_or(base.key());
     let id = b.id();
     let word = |s: &str| {
         !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
@@ -103,21 +122,18 @@ fn os_release(b: &Branding) -> Result<String> {
     if !word(&id) {
         bail!("branding: `{id}` can't be an os-release ID; set `id` using only a-z, 0-9, `.`, `_` and `-`");
     }
-    if !b.id_like.split_whitespace().all(word) {
-        bail!("branding: `id_like` is a list of os-release IDs separated by spaces, not `{}`", b.id_like);
+    if !id_like.split_whitespace().all(word) {
+        bail!("branding: `id_like` is a list of os-release IDs separated by spaces, not `{id_like}`");
     }
-    let pretty = match &b.version {
-        Some(v) => format!("{} {v}", b.name),
-        None => b.name.clone(),
-    };
     let mut lines = vec![
         ("NAME", Some(b.name.clone())),
-        ("PRETTY_NAME", Some(pretty)),
+        ("PRETTY_NAME", Some(b.pretty_name())),
         ("ID", Some(id.clone())),
-        ("ID_LIKE", Some(b.id_like.clone()).filter(|s| !s.is_empty())),
+        ("ID_LIKE", Some(id_like.to_string()).filter(|s| !s.is_empty())),
         ("VERSION_ID", b.version.clone()),
         // os-release's own word for a system with no versions.
-        ("BUILD_ID", b.version.is_none().then(|| "rolling".into())),
+        ("BUILD_ID", (b.version.is_none() && base == Base::Arch).then(|| "rolling".into())),
+        ("VERSION_CODENAME", codename.map(String::from)),
         ("HOME_URL", b.home_url.clone()),
         ("SUPPORT_URL", b.support_url.clone()),
     ];
@@ -172,7 +188,7 @@ mod tests {
 
     #[test]
     fn a_name_is_enough() {
-        let text = os_release(&branding(r#"{"name":"My OS"}"#)).unwrap();
+        let text = os_release(&branding(r#"{"name":"My OS"}"#), Base::Arch, None).unwrap();
         assert_eq!(
             text,
             "NAME=\"My OS\"\nPRETTY_NAME=\"My OS\"\nID=\"myos\"\nID_LIKE=\"arch\"\nBUILD_ID=\"rolling\"\n"
@@ -180,10 +196,17 @@ mod tests {
     }
 
     #[test]
+    fn its_base_shows_through() {
+        let text = os_release(&branding(r#"{"name":"My OS"}"#), Base::Debian, Some("trixie")).unwrap();
+        assert!(text.contains("ID_LIKE=\"debian\"\n") && text.contains("VERSION_CODENAME=\"trixie\"\n"), "{text}");
+        assert!(!text.contains("rolling"));
+    }
+
+    #[test]
     fn a_version_and_an_icon_show_up() {
         let text = os_release(&branding(
             r#"{"name":"My OS","id":"mine","version":"2","icon":"<svg/>","home_url":"https://example.org"}"#,
-        ))
+        ), Base::Arch, None)
         .unwrap();
         for line in ["PRETTY_NAME=\"My OS 2\"", "VERSION_ID=\"2\"", "LOGO=\"mine\"", "HOME_URL=\"https://example.org\""] {
             assert!(text.lines().any(|l| l == line), "{line} missing from:\n{text}");
@@ -194,16 +217,16 @@ mod tests {
     #[test]
     fn values_cant_run_or_add_lines() {
         assert_eq!(quote(r#"a"b$(c)`d`\"#), r#""a\"b\$(c)\`d\`\\""#);
-        assert!(os_release(&branding(r#"{"name":"x\nID=arch"}"#)).is_err());
-        assert!(os_release(&branding(r#"{"name":"x","id":"../x"}"#)).is_err());
-        assert!(os_release(&branding(r#"{"name":"!!"}"#)).is_err());
+        assert!(os_release(&branding(r#"{"name":"x\nID=arch"}"#), Base::Arch, None).is_err());
+        assert!(os_release(&branding(r#"{"name":"x","id":"../x"}"#), Base::Arch, None).is_err());
+        assert!(os_release(&branding(r#"{"name":"!!"}"#), Base::Arch, None).is_err());
     }
 
     #[test]
     fn fastfetch_keeps_its_lines() {
-        let config: serde_json::Value = serde_json::from_str(&fastfetch_config()).unwrap();
+        let config: serde_json::Value = serde_json::from_str(&fastfetch_config("My {OS}")).unwrap();
         assert_eq!(config["logo"]["source"], LOGO);
-        assert!(config["modules"].as_array().unwrap().iter().any(|m| m == "os"));
+        assert!(config["modules"].as_array().unwrap().iter().any(|m| m["type"] == "os" && m["format"] == "My {{OS} {arch}"));
     }
 
     #[test]

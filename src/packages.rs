@@ -1,0 +1,161 @@
+//! The base's package manager, whichever it is.
+//!
+//! Two kinds of names go in here. What the *engine* needs has one name, Arch's,
+//! and the base's own is looked up ([`Base::named`]): [`ensure`], [`has`]. What a
+//! *manifest* lists is as the base calls it, and stays that: [`install`].
+
+use crate::base::Base;
+use crate::exec::Ctx;
+use crate::kernel::Kernel;
+use crate::manifest::Manifest;
+use crate::snapshot::Moved;
+use crate::{apt, dnf, pacman, placement};
+use anyhow::Result;
+use std::collections::BTreeMap;
+
+/// Install what the engine needs for a job, if it's missing.
+pub fn ensure(packages: &[&str], ctx: &Ctx) -> Result<()> {
+    match ctx.base {
+        Base::Arch => pacman::ensure(packages, ctx),
+        Base::Debian => apt::ensure(&ctx.base.need(packages)?, ctx),
+        Base::Fedora => dnf::ensure(&ctx.base.need(packages)?, ctx),
+    }
+}
+
+/// Whether what the engine calls `package` is installed.
+pub fn has(package: &str, ctx: &Ctx) -> bool {
+    match ctx.base {
+        Base::Arch => ctx.check("pacman", &["-Q", package]),
+        base => !ctx.dry_run && base.named(package).is_some_and(|names| names.iter().all(|n| is_installed(n))),
+    }
+}
+
+/// Whether a package is installed, by the base's own name for it.
+pub fn is_installed(package: &str) -> bool {
+    match Base::here() {
+        Base::Arch => std::process::Command::new("pacman")
+            .args(["-Q", "--", package])
+            .output()
+            .is_ok_and(|o| o.status.success()),
+        Base::Debian => apt::has(package),
+        Base::Fedora => dnf::has(package),
+    }
+}
+
+/// Everything to install: the kernel, then the `desktop`'s packages, then the
+/// manifest's own list, then what the engine itself needs. De-duplicated, first
+/// occurrence wins. The kernel's headers join only when something here builds
+/// modules with DKMS (see kernel.rs).
+///
+/// git is the engine's own need: the applied-manifest history and the package
+/// snapshots are git repositories, so without it there is no rollback.
+pub fn wanted(manifest: &Manifest, kernel: &Kernel, desktop: &[String]) -> Result<Vec<String>> {
+    let base = manifest.base.distro;
+    let mut needed = vec!["git".to_string()];
+    if manifest.system.zram == Some(true) {
+        needed.push("zram-generator".to_string());
+    }
+    if manifest.system.restore_points > Some(0) {
+        needed.push("btrfs-progs".to_string());
+    }
+    needed.extend(crate::gestures::required_packages(&manifest.gestures, manifest.desktop.as_deref()));
+    needed.extend(crate::printing::packages(manifest).into_iter().map(String::from));
+    let needed = base.need(&needed.iter().map(String::as_str).collect::<Vec<_>>())?;
+
+    let mut pkgs = base.need(&[kernel.package])?;
+    for p in desktop.iter().chain(&placement::on_host(manifest)).chain(&needed) {
+        if !pkgs.contains(p) {
+            pkgs.push(p.clone());
+        }
+    }
+    if crate::kernel::builds_modules(&pkgs) {
+        for headers in base.need(&[kernel.headers])? {
+            if !pkgs.contains(&headers) {
+                pkgs.insert(1, headers);
+            }
+        }
+    }
+    Ok(pkgs)
+}
+
+/// Install those of `packages` that are missing, by the base's own names.
+pub fn install(packages: &[String], ctx: &Ctx) -> Result<()> {
+    match ctx.base {
+        Base::Arch => pacman::install(packages, ctx),
+        Base::Debian => apt::install(packages, ctx),
+        Base::Fedora => dnf::install(packages, ctx),
+    }
+}
+
+/// Have the package manager read the repositories `manifest` asks for. Says
+/// where that moved the packages, if `repos.snapshot` changed.
+pub fn enable_repos(manifest: &Manifest, kernel: &Kernel, ctx: &Ctx) -> Result<Moved> {
+    match ctx.base {
+        Base::Arch => pacman::enable_repos(manifest, kernel, ctx),
+        Base::Debian => apt::enable_repos(manifest, ctx),
+        Base::Fedora => dnf::enable_repos(manifest, ctx).map(|()| Moved::Not),
+    }
+}
+
+/// Bring everything to the version those have.
+pub fn sync_system(manifest: &Manifest, pinned: bool, moved: Moved, ctx: &Ctx) -> Result<()> {
+    match ctx.base {
+        Base::Arch => pacman::sync_system(pinned, moved, ctx),
+        Base::Debian => apt::sync_system(pinned, ctx),
+        Base::Fedora => dnf::sync_system(manifest, ctx),
+    }
+}
+
+/// Refuse, before anything is changed, what this can't install for whoever runs it.
+pub fn check_as_root(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
+    match ctx.base {
+        Base::Arch => pacman::check_aur_as_root(manifest, ctx),
+        Base::Debian | Base::Fedora => Ok(()),
+    }
+}
+
+/// The version of every installed package.
+pub fn versions() -> BTreeMap<String, String> {
+    match Base::here() {
+        Base::Arch => pacman::versions(),
+        Base::Debian => apt::versions(),
+        Base::Fedora => dnf::versions(),
+    }
+}
+
+/// Build a system for `manifest` in `root`, on any base but Arch, whose is the
+/// installer's to build. `more` are packages by the engine's names, and `cache` is
+/// a folder with packages downloaded earlier.
+pub fn build(manifest: &Manifest, root: &str, more: &[&str], cache: Option<&str>, ctx: &Ctx) -> Result<()> {
+    match manifest.base.distro {
+        Base::Arch => anyhow::bail!("the engine doesn't build Arch's base system"),
+        Base::Debian => apt::build(manifest, root, more, cache, ctx),
+        Base::Fedora => dnf::build(manifest, root, more, cache, ctx),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wanted_by(json: &str, desktop: &[&str]) -> Vec<String> {
+        let kernel = crate::kernel::resolve_bootable(None).unwrap();
+        let desktop: Vec<String> = desktop.iter().map(|d| d.to_string()).collect();
+        wanted(&Manifest::from_str(json).unwrap(), kernel, &desktop).unwrap()
+    }
+
+    #[test]
+    fn git_is_always_installed_for_rollback() {
+        assert_eq!(wanted_by(r#"{"schema_version":"1.0.0","packages":["htop"]}"#, &["niri"]), ["linux", "niri", "htop", "git"]);
+        assert_eq!(wanted_by(r#"{"schema_version":"1.0.0","packages":["git","niri"]}"#, &["niri"]), ["linux", "niri", "git"]);
+    }
+
+    #[test]
+    fn the_engines_names_are_translated_and_the_manifests_are_not() {
+        let json = r#"{"schema_version":"1.0.0","base":"debian","packages":["linux","debian:htop","foo-dkms"],"system":{"zram":true}}"#;
+        assert_eq!(
+            wanted_by(json, &[]),
+            ["linux-image-amd64", "linux-headers-amd64", "linux", "htop", "foo-dkms", "git", "systemd-zram-generator"]
+        );
+    }
+}

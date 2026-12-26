@@ -16,7 +16,7 @@
 
 use crate::exec::{self, Ctx};
 use crate::manifest::Manifest;
-use crate::{answers, diff, history, install, load, merge, pacman, survey, update, users};
+use crate::{answers, diff, history, install, load, merge, packages, survey, update, users};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -653,7 +653,7 @@ pub fn pull(how: Pull, ctx: &Ctx) -> Result<()> {
     }
 
     let manifest = &new.loaded.manifest;
-    let ready = install::check(manifest).and_then(|()| pacman::check_aur_as_root(manifest, ctx));
+    let ready = install::check(manifest).and_then(|()| packages::check_as_root(manifest, ctx));
     match ready {
         Err(e) if scheduled => return leave(changes, Some(format!("{e:#}"))),
         ready => ready?,
@@ -823,6 +823,7 @@ fn unfinished() -> bool {
 /// Why now isn't the time to change the system with nobody there. If it was a
 /// version from there that didn't finish, a newer one may well put that right.
 fn busy(state: &State) -> Option<&'static str> {
+    // apt has its own way: whoever comes later waits.
     if Path::new("/var/lib/pacman/db.lck").exists() {
         return Some("Something is being installed at the moment");
     }

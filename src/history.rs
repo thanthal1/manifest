@@ -31,7 +31,7 @@ use crate::exec::{as_root, Ctx};
 use crate::install::{self, Mode};
 use crate::manifest::Manifest;
 use crate::renew::Own;
-use crate::{diff, drift, export, leftovers, load, pacman, placement, snapshot};
+use crate::{diff, drift, export, leftovers, load, packages, placement, snapshot};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
@@ -191,7 +191,7 @@ pub fn keep_apps(manifest: &mut Manifest, json: String) -> Result<String> {
     let apps = all_dropped(manifest, None, Some(&now), left).into_iter().filter(|d| d.category == diff::APPS).collect();
     // A stratum it doesn't have would have to be made for one of its apps.
     let fits = |app: &str| match app.split_once(':') {
-        Some((place, _)) => place == placement::HOST || places.iter().any(|s| s.name == place),
+        Some((place, _)) => place == placement::host() || places.iter().any(|s| s.name == place),
         None => true,
     };
     let apps: Vec<String> = leftovers::still_there(apps).into_iter().map(|d| d.detail).filter(|app| fits(app)).collect();
@@ -296,7 +296,7 @@ pub fn rollback(reference: Option<&str>, dry_run: bool) -> Result<()> {
     let manifest = loaded.manifest;
     let label = if manifest.meta.name.is_empty() { "(unnamed)".into() } else { manifest.meta.name.clone() };
     let ctx = Ctx::new(dry_run);
-    pacman::check_aur_as_root(&manifest, &ctx)?;
+    packages::check_as_root(&manifest, &ctx)?;
 
     println!("↩ Rolling back to {refspec}: \"{label}\"\n");
     if let Some(note) = note {

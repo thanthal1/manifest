@@ -56,13 +56,13 @@ pub struct Packages {
     all: BTreeSet<String>,
     /// What someone asked for, not what came along with it.
     #[serde(skip)]
-    asked: BTreeSet<String>,
+    pub(crate) asked: BTreeSet<String>,
 }
 
 /// What a system looks like, as far as changes made by hand go.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
-    /// By stratum; the host's are under [`placement::HOST`].
+    /// By stratum; the host's are under [`placement::host`].
     #[serde(default)]
     packages: BTreeMap<String, Packages>,
     #[serde(default)]
@@ -94,7 +94,7 @@ impl State {
         };
         let all = crate::pkglock::capture().into_keys().collect();
         let mut packages =
-            BTreeMap::from([(placement::HOST.to_string(), Packages { all, asked: words(&seen["packages"]) })]);
+            BTreeMap::from([(placement::host().to_string(), Packages { all, asked: words(&seen["packages"]) })]);
         if brl::running() {
             for (name, root) in brl::others() {
                 if let Some(p) = in_stratum(&name, &root) {
@@ -209,7 +209,7 @@ fn lines(text: &str) -> BTreeSet<String> {
 }
 
 /// Debian's lists: paragraphs of `Field: value`.
-fn dpkg(status: &str, extended: &str) -> Packages {
+pub(crate) fn dpkg(status: &str, extended: &str) -> Packages {
     let field = |paragraph: &str, name: &str| {
         paragraph.lines().find_map(|l| Some(l.strip_prefix(name)?.strip_prefix(':')?.trim().to_string()))
     };
@@ -259,7 +259,7 @@ fn merge(root: &mut Value, then: Option<&State>, now: &State) -> Vec<Change> {
     let strata = Value::Array(list(root, None, "strata"));
     let mut wanted = list(root, None, "packages");
     for (place, have) in &now.packages {
-        let host = place == placement::HOST;
+        let host = place == placement::host();
         let before = then.and_then(|t| t.packages.get(place));
         // Without a "before", a stratum's base system looks asked for.
         if !host && before.is_none() {
@@ -361,7 +361,7 @@ fn own_changed(root: &mut Value, manifest: &Manifest, changed: BTreeMap<String, 
 
 /// The packages the manifest puts in `place`.
 fn declared(manifest: &Manifest, place: &str) -> BTreeSet<String> {
-    if place == placement::HOST {
+    if place == placement::host() {
         return placement::on_host(manifest).into_iter().collect();
     }
     let strata = placement::strata(manifest).unwrap_or_default();
@@ -379,7 +379,7 @@ fn names(strata: &Value, entry: &str, place: &str, name: &str) -> bool {
     else {
         return false;
     };
-    if place == placement::HOST {
+    if place == placement::host() {
         return !placement::on_host(&only).is_empty();
     }
     placement::strata(&only).is_ok_and(|s| s.iter().any(|s| s.name == place && s.named.iter().any(|n| n == name)))

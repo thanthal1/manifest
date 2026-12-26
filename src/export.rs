@@ -19,6 +19,7 @@
 //! capture runs as a normal user; only `--install-hook` (writing under `/etc`)
 //! needs root.
 
+use crate::base::Base;
 use crate::exec::Ctx;
 use crate::manifest::Manifest;
 use crate::{desktop, kernel};
@@ -40,7 +41,7 @@ pub fn run(output: Option<&Path>, install_hook: bool, ctx: &Ctx) -> Result<()> {
         install_the_hook(ctx)?;
         // The hook regenerates SYSTEM_MANIFEST; seed it now.
         ctx.write_root(SYSTEM_MANIFEST, &json)?;
-        println!("✓ Exported to {SYSTEM_MANIFEST} and installed the auto-update pacman hook.");
+        println!("✓ Exported to {SYSTEM_MANIFEST} and installed the hook that keeps it so.");
         println!("  It will refresh after every package install/remove/upgrade.");
         return Ok(());
     }
@@ -181,6 +182,12 @@ fn capture() -> Value {
     // Linux, so it's asked once for all of them. It names those nothing here is
     // or provides (`niri-git` is a niri).
     let missing = std::thread::spawn(|| {
+        if Base::here() != Base::Arch {
+            let has = crate::packages::versions();
+            let there = |p: &str| Base::here().named(p).is_some_and(|names| names.iter().all(|n| has.contains_key(*n)));
+            let asked = ["dkms"].into_iter().chain(desktop::signatures());
+            return asked.filter(|p| !there(p)).map(String::from).collect();
+        }
         let asked: Vec<&str> = ["-T", "dkms"].into_iter().chain(desktop::signatures()).collect();
         lines_of(&pacman(&asked))
     });
@@ -188,6 +195,10 @@ fn capture() -> Value {
 
     let mut m = Map::new();
     m.insert("schema_version".into(), json!("1.0.0"));
+    let base = Base::here();
+    if base != Base::default() {
+        m.insert("base".into(), json!(base.key()));
+    }
 
     let mut meta = Map::new();
     meta.insert("name".into(), json!(hostname().unwrap_or_else(|| "Exported system".into())));
@@ -215,7 +226,8 @@ fn capture() -> Value {
     if let Some(k) = detect_kernel(&installed) {
         system.insert("kernel".into(), json!(k));
     }
-    let nvidia = crate::graphics::capture(&installed);
+    // The one driver there is on another base comes with every desktop.
+    let nvidia = if base == Base::Arch { crate::graphics::capture(&installed) } else { None };
     if let Some((driver, _)) = &nvidia {
         system.insert("nvidia".into(), json!(driver));
     }
@@ -286,7 +298,7 @@ fn capture() -> Value {
 
     // packages: explicit installs minus base + desktop-implied + kernel, and minus
     // what the engine installs to do what the other blocks say.
-    let mut skip = base_packages();
+    let mut skip = base_packages(base);
     skip.extend(crate::boot::brought(&installed).into_iter().map(String::from));
     if zram {
         skip.push("zram-generator".into());
@@ -311,6 +323,8 @@ fn capture() -> Value {
             skip.push(k.headers.to_string());
         }
     }
+    // Those are the engine's names for them.
+    let skip: Vec<String> = skip.iter().flat_map(|p| base.named(p).unwrap_or_default()).map(String::from).collect();
     let packages: Vec<String> = installed
         .iter()
         .filter(|p| !skip.contains(p))
@@ -595,6 +609,11 @@ fn active_dm_key() -> Option<String> {
 /// declaring one makes a later `paru -S` fail with "could not find all required
 /// packages". Never something a manifest should carry.
 fn installed_explicit() -> Vec<String> {
+    match Base::here() {
+        Base::Arch => {}
+        Base::Debian => return crate::apt::asked_for(),
+        Base::Fedora => return crate::dnf::asked_for(),
+    }
     let mut v = lines_of(&pacman(&["-Qqe"]));
     v.retain(|p| !p.ends_with("-debug"));
     v.sort();
@@ -608,7 +627,12 @@ pub(crate) const ENGINE: &str = "manifest";
 /// are asked for. The user didn't "choose" these, so they're excluded from the
 /// exported list. What `base` and `base-devel` bring is there as their
 /// dependencies, so it isn't listed as asked for to begin with.
-fn base_packages() -> Vec<String> {
+fn base_packages(base: Base) -> Vec<String> {
+    match base {
+        Base::Arch => {}
+        Base::Debian => return crate::apt::brought(),
+        Base::Fedora => return crate::dnf::brought(),
+    }
     ["base", "base-devel", "linux-firmware", "mkinitcpio", "sudo", "git", "curl", "paru", ENGINE].map(String::from).to_vec()
 }
 
@@ -678,16 +702,48 @@ fn linked_services(dir: &Path) -> Vec<String> {
     services.filter(|n| n.ends_with(".service")).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
 }
 
+/// It has a file for each link they made, in folders like systemd's own.
+fn switched_on_by_packages(list: &Path) -> std::collections::BTreeSet<String> {
+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let links = entries(list).into_iter().filter(|p| p.is_dir()).flat_map(|d| entries(&d));
+    links.filter_map(|l| l.file_name()?.to_str().map(String::from)).collect()
+}
+
+/// Those the engine writes and switches on itself, for what a manifest says
+/// elsewhere.
+const ITS_OWN: &[&str] = &[
+    "manifest-branding.service",
+    "manifest-follow.service",
+    "manifest-restore-point.service",
+    "manifest-sign-kernels.service",
+    "manifest-strata.service",
+    "manifest-wifi-recover.service",
+];
+
+/// The units Fedora switches on when their package is installed.
+fn preset(dir: &Path) -> std::collections::BTreeSet<String> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|f| std::fs::read_to_string(f.path()).ok());
+    let units = |text: String| text.lines().filter_map(|l| Some(l.strip_prefix("enable ")?.split_whitespace().next()?.to_string())).collect::<Vec<_>>();
+    files.flat_map(units).filter(|u| !u.contains('*')).collect()
+}
+
 /// Enabled system services worth recording — everything `systemctl` reports as
 /// enabled, minus base/system units and the display manager (those come from
 /// the base install or the `desktop` recipe, not a user choice).
 fn enabled_services() -> Vec<String> {
     let dm = desktop::active_dm_unit();
+    // Debian's packages switch their own on, and keep a list of that.
+    let mut by_packages = switched_on_by_packages(Path::new("/var/lib/systemd/deb-systemd-helper-enabled"));
+    if Base::here() == Base::Fedora {
+        by_packages.extend(preset(Path::new("/usr/lib/systemd/system-preset")));
+    }
     enabled_units()
         .iter()
+        .filter(|u| !by_packages.contains(*u))
         .map(String::as_str)
         .filter(|u| {
-            !u.starts_with("systemd-")
+            !ITS_OWN.contains(u)
+                && !u.starts_with("systemd-")
                 && !u.starts_with("getty@")
                 && !u.starts_with("user@")
                 && !u.starts_with("dbus")
@@ -744,7 +800,9 @@ fn user_groups(user: &str) -> Vec<String> {
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
         .unwrap_or_default();
-    out.split_whitespace().filter(|g| *g != user).map(String::from).collect()
+    // Manifests say `wheel`, whatever the base calls it.
+    let named = |g: &str| if g == Base::here().administrators() { "wheel".to_string() } else { g.to_string() };
+    out.split_whitespace().filter(|g| *g != user).map(named).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -756,13 +814,13 @@ fn user_groups(user: &str) -> Vec<String> {
 /// `/etc/manifest-os/system.json` current from first boot. Idempotent.
 pub fn enable_tracking(ctx: &Ctx) -> Result<()> {
     if ctx.dry_run {
-        println!("  · would install a pacman hook keeping {SYSTEM_MANIFEST} in sync with packages");
+        println!("  · would keep {SYSTEM_MANIFEST} in sync with packages, from a hook");
         return Ok(());
     }
     install_the_hook(ctx)?;
     let json = serde_json::to_string_pretty(&capture())? + "\n";
     ctx.write_root(SYSTEM_MANIFEST, &json)?;
-    println!("  · package tracking on — {SYSTEM_MANIFEST} refreshes on every pacman change");
+    println!("  · package tracking on — {SYSTEM_MANIFEST} refreshes whenever packages change");
     // Also start version-history tracking (a second hook), so a bad `-Syu` is
     // revertible. Best-effort — its own failure shouldn't fail the install.
     if let Err(e) = crate::pkglock::enable_hook(ctx) {
@@ -780,6 +838,11 @@ pub fn repair_hook(ctx: &Ctx) {
 }
 
 fn install_the_hook(ctx: &Ctx) -> Result<()> {
+    match ctx.base {
+        Base::Arch => {}
+        Base::Debian => return crate::apt::track(ctx),
+        Base::Fedora => return crate::dnf::track(ctx),
+    }
     // The engine's package has this hook. One written here would go before it,
     // and name a program that may move.
     if Path::new(PACKAGED_HOOK).exists() {
@@ -810,6 +873,9 @@ fn install_the_hook(ctx: &Ctx) -> Result<()> {
 /// The desktop keyboard layout systemd-localed keeps, from the X11 keyboard
 /// config (`Option "XkbLayout" "gb"`).
 pub(crate) fn xkb_layout() -> Option<String> {
+    if Base::here() == Base::Debian {
+        return kv("/etc/default/keyboard", "XKBLAYOUT").filter(|l| l != "us");
+    }
     let text = std::fs::read_to_string("/etc/X11/xorg.conf.d/00-keyboard.conf").ok()?;
     text.lines().find_map(|l| {
         let rest = l.trim().strip_prefix("Option")?.trim().strip_prefix("\"XkbLayout\"")?;
@@ -862,7 +928,7 @@ mod tests {
 
     #[test]
     fn what_the_base_system_brings_isnt_exported() {
-        let base = base_packages();
+        let base = base_packages(Base::Arch);
         for p in ["base", "base-devel", "sudo", "git", "paru", "linux-firmware"] {
             assert!(base.iter().any(|b| b == p), "missing {p}");
         }

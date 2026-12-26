@@ -43,7 +43,7 @@ fn ensure_flatpak(ctx: &Ctx) -> Result<()> {
         return Ok(());
     }
     println!("  * installing flatpak");
-    crate::pacman::ensure(&["flatpak"], ctx)
+    crate::packages::ensure(&["flatpak"], ctx)
 }
 
 fn add_remote(name: &str, url: &str, ctx: &Ctx) -> Result<()> {

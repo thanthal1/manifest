@@ -16,6 +16,7 @@
 //! NOTE: this is the one area that cannot be exercised in a container (no ESP,
 //! no real disk, no EFI variables) — it must be tested in a VM.
 
+use crate::base::Base;
 use crate::exec::Ctx;
 use crate::kernel::Kernel;
 use crate::manifest::Boot;
@@ -79,6 +80,30 @@ fn detect_firmware(ctx: &Ctx) -> Firmware {
 // systemd-boot
 // ---------------------------------------------------------------------------
 
+/// Shell that has the firmware start `loader`, a file on the EFI partition at
+/// `esp`, before anything else. An entry of ours for another one there goes, and
+/// so do those older versions left behind that point at no disk.
+pub(crate) fn firmware_entry(esp: &str, loader: &str) -> String {
+    format!(
+        r#"if [ -d /sys/firmware/efi/efivars ] && command -v efibootmgr >/dev/null; then
+    esp={esp}
+    id=$(findmnt -nro PARTUUID "$esp") dev=$(findmnt -nvro SOURCE "$esp")
+    nowhere='HD(0,GPT,00000000-0000-0000-0000-000000000000,'
+    efibootmgr -v | grep -F "$nowhere" | sed -n 's/^Boot\([0-9A-Fa-f]\{{4\}}\)[* ] *\(Fallback \)\{{0,1\}}Linux Boot Manager[[:space:]].*/\1/p' |
+        while read -r n; do efibootmgr -q -b "$n" -B; done
+    if [ -n "$id" ] && ! efibootmgr -v | grep -i "$id" | grep -i '^Boot[0-9A-Fa-f]*[* ] *ManifestOS[[:space:]]' | grep -qiF '{file}'; then
+        efibootmgr -v | grep -i "$id" | sed -n 's/^Boot\([0-9A-Fa-f]\{{4\}}\)[* ] *\(ManifestOS\|Linux Boot Manager\)[[:space:]].*/\1/p' |
+            while read -r n; do efibootmgr -q -b "$n" -B; done
+        efibootmgr -q -c -d "/dev/$(lsblk -ndo PKNAME "$dev")" -p "$(cat "/sys/class/block/${{dev##*/}}/partition")" \
+            -L ManifestOS -l '\{file}' ||
+            echo '  · note: this computer took no boot entry for Manifest OS. It starts from the disk itself'
+    fi
+fi"#,
+        esp = crate::exec::quote(esp),
+        file = loader.replace('/', "\\"),
+    )
+}
+
 /// Where `bootctl install` puts it.
 const SYSTEMD_BOOT: &str = "EFI/systemd/systemd-bootx64.efi";
 
@@ -97,17 +122,35 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, name: &str, fw: Firmware, ctx: &Ct
     if secure(boot, fw) {
         secureboot::prepare(ctx)?;
     }
-    // Asked for outright: in a chroot, which is how an installer runs this,
-    // bootctl otherwise leaves the firmware without a boot entry. For Secure
-    // Boot the entry is shim's.
-    let variables = if secure(boot, fw) { "--variables=no" } else { "--variables=yes" };
-    ctx.sudo("bootctl", &[variables, "--graceful", "install"])?;
+    // The firmware's entry is made below, and for Secure Boot it's shim's. In a
+    // chroot, which is how an installer runs this, bootctl takes the system for a
+    // container: it makes none, or if told to, one that points at no disk.
+    let bootctl = if ctx.base == Base::Debian {
+        // Not Debian's `systemd-boot`, which would write entries of its own.
+        crate::packages::ensure(&["systemd-boot", "efibootmgr"], ctx)?;
+        // Its bootctl is from before `--variables`.
+        "--no-variables"
+    } else {
+        // Arch has it in systemd itself.
+        let more: &[&str] = if ctx.base == Base::Arch { &[] } else { &["systemd-boot"] };
+        crate::packages::ensure(&[&["efibootmgr"], more].concat(), ctx)?;
+        "--variables=no"
+    };
+    ctx.sudo("bootctl", &[bootctl, "--graceful", &format!("--esp-path={}", boot.esp), "install"])?;
+    if !secure(boot, fw) {
+        ctx.shell(&firmware_entry(&boot.esp, SYSTEMD_BOOT), true)?;
+    }
 
-    let ucode = detect_ucode();
+    let mut ucode = detect_ucode();
     if let Some(u) = ucode {
-        crate::pacman::ensure(&[u], ctx)?;
+        crate::packages::ensure(&[u], ctx)?;
     }
     crate::initramfs::release(ctx)?;
+    if ctx.base != Base::Arch {
+        crate::esp::set_up(&boot.esp, ctx)?;
+        // It's in the initramfs already.
+        ucode = None;
+    }
 
     let entry_id = format!("manifest-{}", kernel.package);
     let timeout = systemd_boot_wait(boot, lists_windows(&boot.esp, ctx));
@@ -214,15 +257,36 @@ fn grub(boot: &Boot, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
     if let Firmware::Uefi = fw {
         pkgs.push("efibootmgr");
     }
+    if ctx.base == Base::Debian {
+        // Its other GRUB packages run grub-install themselves, for their own
+        // choice of disk.
+        pkgs.push(if let Firmware::Uefi = fw { "grub-efi-amd64-bin" } else { "grub-pc-bin" });
+    }
+    if ctx.base == Base::Fedora {
+        pkgs.push(if let Firmware::Uefi = fw { "grub2-efi-x64-modules" } else { "grub2-pc-modules" });
+    }
     if boot.other_systems == Some(true) {
         // It looks into the other partitions with grub-mount, which needs fuse3.
         // Without it, it finds nothing, and says nothing.
         pkgs.extend(["os-prober", "fuse3"]);
     }
-    crate::pacman::ensure(&pkgs, ctx)?;
+    crate::packages::ensure(&pkgs, ctx)?;
     crate::initramfs::release(ctx)?;
 
-    // Brand the boot menu — the grub package ships GRUB_DISTRIBUTOR="Arch".
+    if ctx.base == Base::Debian {
+        ctx.shell("[ -e /etc/default/grub ] || cp /usr/share/grub/default/grub /etc/default/grub", true)?;
+        crate::esp::undo(ctx)?;
+    }
+    if ctx.base == Base::Fedora {
+        // Fedora's own installer writes this file. The menu is made the way every
+        // other distro makes it: Fedora's has entries of its own beside it.
+        ctx.shell(&format!("[ -e /etc/default/grub ] || printf '{FEDORA_GRUB}' > /etc/default/grub"), true)?;
+        ctx.shell(&grub_setting("GRUB_ENABLE_BLSCFG", "false"), true)?;
+        crate::esp::undo(ctx)?;
+    }
+    let (install, folder) = if ctx.base == Base::Fedora { ("grub2-install", "/boot/grub2") } else { ("grub-install", "/boot/grub") };
+
+    // Brand the boot menu — the grub package names the distro.
     ctx.sudo("sed", &["-i", &set_quoted("GRUB_DISTRIBUTOR", name), "/etc/default/grub"])?;
 
     let wait = grub_wait(boot);
@@ -254,27 +318,37 @@ fn grub(boot: &Boot, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
                 // Into a folder of its own: the one that starts the computer
                 // is only ever replaced by a signed one.
                 args.extend(["--bootloader-id=ManifestOS.unsigned", "--no-nvram"]);
-                ctx.sudo("grub-install", &args)?;
+                ctx.sudo(install, &args)?;
                 let file = "EFI/ManifestOS.unsigned/grubx64.efi";
                 secureboot::build_grub(&format!("{}/{file}", boot.esp.trim_end_matches('/')), ctx)?;
                 secureboot::finish(&boot.esp, file, ctx)?;
                 ctx.sudo("rm", &["-r", &format!("{}/EFI/ManifestOS.unsigned", boot.esp.trim_end_matches('/'))])?;
             } else {
                 args.push("--bootloader-id=ManifestOS");
-                ctx.sudo("grub-install", &args)?;
+                if ctx.base == Base::Fedora {
+                    // It would rather have Fedora's signed one used, which only
+                    // knows Fedora's own menu.
+                    args.push("--force");
+                }
+                ctx.sudo(install, &args)?;
             }
             fallback_note(fallback(&boot.esp, secure(boot, fw), true, ctx));
         }
         Firmware::Bios => {
             let disk = root_disk(ctx)?;
-            ctx.sudo("grub-install", &["--target=i386-pc", &disk])?;
+            ctx.sudo(install, &["--target=i386-pc", &disk])?;
         }
     }
-    ctx.sudo("grub-mkconfig", &["-o", "/boot/grub/grub.cfg"])?;
+    ctx.sudo("mkdir", &["-p", folder])?;
+    ctx.sudo(&install.replace("install", "mkconfig"), &["-o", &format!("{folder}/grub.cfg")])?;
     Ok(())
 }
 
-/// Put back Arch's own values for what an earlier manifest set in
+/// /etc/default/grub as Arch and Debian start it, with a line for each thing the
+/// engine sets in place.
+const FEDORA_GRUB: &str = "GRUB_DEFAULT=0\\nGRUB_TIMEOUT=5\\nGRUB_DISTRIBUTOR=\"Fedora\"\\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\\nGRUB_CMDLINE_LINUX=\"\"\\n";
+
+/// Put back the base's own values for what an earlier manifest set in
 /// /etc/default/grub and this one leaves open. [`apply`] does the rest.
 /// systemd-boot's files are written whole every time.
 pub fn forget(dropped: &[crate::diff::Dropped], ctx: &Ctx) -> Result<()> {
@@ -283,7 +357,7 @@ pub fn forget(dropped: &[crate::diff::Dropped], ctx: &Ctx) -> Result<()> {
     }
     for d in dropped {
         let (key, value) = match d.category.as_str() {
-            crate::diff::KERNEL_OPTIONS => ("GRUB_CMDLINE_LINUX_DEFAULT", "\"loglevel=3 quiet\""),
+            crate::diff::KERNEL_OPTIONS => ("GRUB_CMDLINE_LINUX_DEFAULT", if ctx.base == Base::Arch { "\"loglevel=3 quiet\"" } else { "\"quiet\"" }),
             crate::diff::OTHER_SYSTEMS => ("GRUB_DISABLE_OS_PROBER", "true"),
             _ => continue,
         };

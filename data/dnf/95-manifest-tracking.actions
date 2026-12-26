@@ -1,0 +1,6 @@
+# From the engine's package: keep /etc/manifest-os/system.json in sync with the
+# installed packages, and every version there was, so that a bad update can be
+# taken back with `manifest restore-versions`. After the change, and never a
+# reason for it to fail. What they print would be taken for dnf's settings.
+post_transaction:::enabled=host-only:/bin/sh -c /usr/bin/manifest\ export\ --output\ /etc/manifest-os/system.json\ >/dev/null\ 2>&1
+post_transaction:::enabled=host-only:/bin/sh -c /usr/bin/manifest\ snapshot-packages\ >/dev/null\ 2>&1

@@ -4,6 +4,7 @@
 //! after the system upgrade, or paru does after half an hour of building
 //! itself, and for an installer both come after the disk was erased.
 
+use crate::base::Base;
 use crate::exec::Ctx;
 use crate::manifest::{Manifest, Repos, Stratum};
 use crate::{install, pacman, placement, strata};
@@ -29,25 +30,19 @@ pub fn check(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
         return Ok(());
     }
     if let Some(date) = &manifest.repos.snapshot {
-        crate::snapshot::exists(date)?;
+        crate::snapshot::exists(date, &manifest.base)?;
     }
-    let dir = std::env::temp_dir().join(format!("manifest-lookup-{}", std::process::id()));
-    std::fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let mut found = look_up(&wanted, &repos, &manifest.repos, &dir.join("day"), ctx);
-    if let (Ok(unknown), Some(_)) = (&found, &manifest.repos.snapshot) {
-        // One that rolls can be newer than the day.
-        let (rolling, rest): (Vec<_>, Vec<_>) = unknown.iter().cloned().partition(|n| manifest.repos.rolling.contains(n));
-        if !rolling.is_empty() {
-            let newest = Repos { snapshot: None, ..manifest.repos.clone() };
-            found = look_up(&rolling, &repos, &newest, &dir.join("newest"), ctx).map(|more| [rest, more].concat());
-        }
-    }
-    // pacman's files in there are root's.
-    let _ = ctx.output(true, "rm", &["-rf", "--", &dir.to_string_lossy()]);
     let mut problems = Vec::new();
-    let unknown = found?;
+    let unknown = match manifest.base.distro {
+        Base::Arch => in_arch(manifest, &wanted, &repos, ctx)?,
+        Base::Debian => not_in(&crate::apt::list_command(manifest), &wanted, "Debian")?,
+        Base::Fedora => not_in(&crate::dnf::list_command(manifest), &wanted, "Fedora")?,
+    };
     if !unknown.is_empty() {
-        problems.push(not_found(&unknown));
+        problems.push(match manifest.base.distro {
+            Base::Arch => not_found(&unknown),
+            base => format!("{} has no package called {}", base.name(), unknown.join(", ")),
+        });
     } else {
         println!("  · all {} packages exist", wanted.len());
     }
@@ -68,25 +63,55 @@ pub fn check(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
+/// Those that aren't in the lists `command` prints, which are `whose`.
+fn not_in(command: &str, wanted: &[String], whose: &str) -> Result<Vec<String>> {
+    let list = names_from(command).with_context(|| format!("couldn't download {whose}'s package lists"))?;
+    Ok(wanted.iter().filter(|p| plain_name(p).is_some_and(|n| !list.contains(n))).cloned().collect())
+}
+
+/// Those neither Arch nor the AUR has.
+fn in_arch(manifest: &Manifest, wanted: &[String], repos: &[&'static str], ctx: &Ctx) -> Result<Vec<String>> {
+    let dir = std::env::temp_dir().join(format!("manifest-lookup-{}", std::process::id()));
+    std::fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let mut found = look_up(wanted, repos, &manifest.repos, &dir.join("day"), ctx);
+    if let (Ok(unknown), Some(_)) = (&found, &manifest.repos.snapshot) {
+        // One that rolls can be newer than the day.
+        let (rolling, rest): (Vec<_>, Vec<_>) = unknown.iter().cloned().partition(|n| manifest.repos.rolling.contains(n));
+        if !rolling.is_empty() {
+            let newest = Repos { snapshot: None, ..manifest.repos.clone() };
+            found = look_up(&rolling, repos, &newest, &dir.join("newest"), ctx).map(|more| [rest, more].concat());
+        }
+    }
+    // pacman's files in there are root's.
+    let _ = ctx.output(true, "rm", &["-rf", "--", &dir.to_string_lossy()]);
+    found
+}
+
 /// Those of a stratum's packages its distro doesn't have, or None if that can't
 /// be found out from here. A list that can't be downloaded is an error where
 /// the stratum would come from that very place: a mirror that's down or a
 /// release that doesn't exist.
 fn in_stratum(s: &Stratum) -> Result<Option<Vec<String>>> {
     let Some(list) = strata::package_list(s) else { return Ok(None) };
-    let out = Command::new("bash")
-        .args(["-o", "pipefail", "-ec", &list.command])
-        .env("LC_ALL", "C") // far quicker for grep, and all names are ASCII
-        .output().context("running bash")?;
-    if !out.status.success() {
-        if !list.its_mirror {
-            return Ok(None);
-        }
-        let why = String::from_utf8_lossy(&out.stderr);
-        bail!("stratum '{}': couldn't read {}'s package list: {}", s.name, s.distro, why.trim());
-    }
-    let has = names_provided(&String::from_utf8_lossy(&out.stdout));
+    let has = match names_from(&list.command) {
+        Ok(has) => has,
+        Err(_) if !list.its_mirror => return Ok(None),
+        Err(e) => bail!("stratum '{}': couldn't read {}'s package list: {e}", s.name, s.distro),
+    };
     Ok(Some(s.packages.iter().filter(|p| plain_name(p).is_some_and(|n| !has.contains(n))).cloned().collect()))
+}
+
+/// The names in the package list that `command` prints.
+fn names_from(command: &str) -> Result<HashSet<String>> {
+    let out = Command::new("bash")
+        .args(["-o", "pipefail", "-ec", command])
+        .env("LC_ALL", "C") // far quicker for grep, and all names are ASCII
+        .output()
+        .context("running bash")?;
+    if !out.status.success() {
+        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(names_provided(&String::from_utf8_lossy(&out.stdout)))
 }
 
 /// The package a request like `git=1:2.4`, `git/sid` or `git@edge` is for. None

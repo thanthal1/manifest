@@ -22,26 +22,41 @@
 //!
 //! The boot entry says which subvolume is the system. Nothing is renamed.
 
+use crate::base::Base;
 use crate::exec::{self, as_root, quote, Ctx};
 use crate::manifest::Manifest;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const HOOK: &str = "/etc/pacman.d/hooks/05-manifest-restore-point.hook";
+/// What the package manager runs before it changes anything.
+fn hook() -> &'static str {
+    hook_for(Base::here())
+}
+
+fn hook_for(base: Base) -> &'static str {
+    match base {
+        Base::Arch => "/etc/pacman.d/hooks/05-manifest-restore-point.hook",
+        Base::Debian => "/etc/apt/apt.conf.d/05manifest-restore-point",
+        Base::Fedora => "/etc/dnf/libdnf5-plugins/actions.d/05-manifest-restore-point.actions",
+    }
+}
+
 const SERVICE: &str = "/etc/systemd/system/manifest-restore-point.service";
 const UNIT: &str = "manifest-restore-point.service";
 /// The start of the hook's line that says how many are kept.
-const KEEPS: &str = "# Keeps: ";
+const KEEPS: &str = "Keeps: ";
 /// Where the hook says the EFI partition is. The manifest does too, but to have
 /// all of that read takes longer than the rest of what's looked up.
-const BOOTS_FROM: &str = "# EFI partition: ";
+const BOOTS_FROM: &str = "EFI partition: ";
 /// The process that's changing the system and has made its restore point.
 const HOLDER: &str = "/run/manifest-restore-point";
+/// Fedora's hook makes this when a package is replaced or goes.
+const REPLACES: &str = "/run/manifest-packages-change";
 /// The only filesystem they can be made on.
 pub const FILESYSTEM: &str = "btrfs";
 /// The folder on the EFI partition.
@@ -380,7 +395,9 @@ impl Place {
              case \"$s\" in */.snapshots | */.snapshots/*) continue ;; \"$run\"/*) s=${{s#\"$run\"/}} ;; *) continue ;; esac\n\
              rmdir \"$new/$s\"\nbtrfs subvolume snapshot \"$top/$run/$s\" \"$new/$s\"\ndone\n\
              for p in \"$new\" \"$new\"/bedrock/strata/*; do\n\
-             if [ -L \"$p\" ] || [ ! -d \"$p/var/lib/pacman\" ]; then continue; fi\n\
+             if [ -L \"$p\" ]; then continue; fi\n\
+             if [ -d \"$p/var/lib/dpkg\" ] && [ \"$(realpath \"$p/var/cache/apt/archives\")\" = \"$p/var/cache/apt/archives\" ]; then find \"$p/var/cache/apt/archives\" -name '*.deb' -delete; fi\n\
+             if [ ! -d \"$p/var/lib/pacman\" ]; then continue; fi\n\
              if [ -d \"$p/var/cache/pacman/pkg\" ] && [ \"$(realpath \"$p/var/cache/pacman/pkg\")\" = \"$p/var/cache/pacman/pkg\" ]; then find \"$p/var/cache/pacman/pkg\" -mindepth 1 -delete; fi\n\
              if [ \"$(realpath \"$p/var/lib/pacman\")\" = \"$p/var/lib/pacman\" ]; then rm -f \"$p/var/lib/pacman/db.lck\"; fi\ndone\n\
              mv -T \"$new\" \"$top\"/{subvolume}\nsync -f \"$top\"\n\
@@ -531,9 +548,9 @@ fn replace(path: &Path, content: &[u8]) -> Result<()> {
 /// Turn them on, keeping this many, or off with 0. Points that exist stay.
 pub fn set_up(keep: u32, esp: &str, ctx: &Ctx) -> Result<()> {
     if keep == 0 {
-        if ctx.dry_run || Path::new(HOOK).exists() {
+        if ctx.dry_run || Path::new(hook()).exists() {
             println!("  · restore points: off. Those there are stay in the boot menu; `manifest restore-points` lists them");
-            ctx.sudo("rm", &["-f", HOOK])?;
+            ctx.sudo("rm", &["-f", hook()])?;
         }
         // Someone who picks an old one can come back, so this system must
         // notice when it was picked.
@@ -551,7 +568,7 @@ pub fn set_up(keep: u32, esp: &str, ctx: &Ctx) -> Result<()> {
     }
     println!("  · restore points: the last {keep} are in the boot menu");
     let exe = crate::pkglock::hook_exe();
-    ctx.write_root(HOOK, &hook_text(keep, esp, &exe))?;
+    ctx.write_root(hook_for(ctx.base), &hook_text(ctx.base, keep, esp, &exe))?;
     ctx.write_root(SERVICE, &service_text(esp, &exe))?;
     ctx.sudo("systemctl", &["enable", UNIT])
 }
@@ -561,9 +578,27 @@ fn any_left(ctx: &Ctx) -> bool {
     ctx.sudo_check("sh", &["-c", &format!("ls {}/{STORE}/*.json", quote(&esp()))])
 }
 
-fn hook_text(keep: u32, esp: &str, exe: &str) -> String {
+fn hook_text(base: Base, keep: u32, esp: &str, exe: &str) -> String {
+    if base == Base::Debian {
+        // apt gives a program that asks for the second version what it's about to
+        // do ([`changes`]). It's asked by the program's name.
+        return format!(
+            "// Managed by Manifest OS: a restore point before packages change.\n// {KEEPS}{keep}\n// {BOOTS_FROM}{esp}\n\
+             DPkg::Pre-Install-Pkgs {{ \"{exe} restore-points before-packages || true\"; }};\n\
+             DPkg::Tools::Options::{exe}::Version \"2\";\n"
+        );
+    }
+    if base == Base::Fedora {
+        // The first line is once for each package that goes or is replaced, and
+        // the same command isn't run twice. The second is once, whatever changes.
+        return format!(
+            "# Managed by Manifest OS: a restore point before packages change.\n# {KEEPS}{keep}\n# {BOOTS_FROM}{esp}\n\
+             pre_transaction:*:out:enabled=host-only:/usr/bin/touch {REPLACES}\n\
+             pre_transaction:::enabled=host-only:/bin/sh -c {exe}\\ restore-points\\ before-packages\\ >&2\n"
+        );
+    }
     format!(
-        "# Managed by Manifest OS: a restore point before packages change.\n{KEEPS}{keep}\n{BOOTS_FROM}{esp}\n\
+        "# Managed by Manifest OS: a restore point before packages change.\n# {KEEPS}{keep}\n# {BOOTS_FROM}{esp}\n\
          [Trigger]\nType = Package\nOperation = Upgrade\nOperation = Remove\nTarget = *\n\n\
          [Action]\nDescription = Making a restore point...\nWhen = PreTransaction\nExec = {exe} restore-points before-packages\n"
     )
@@ -580,19 +615,32 @@ fn service_text(esp: &str, exe: &str) -> String {
 
 /// How many this system keeps, if it makes any.
 pub fn kept() -> Option<u32> {
-    fs::read_to_string(HOOK).ok()?.lines().find_map(|l| l.strip_prefix(KEEPS))?.trim().parse().ok()
+    said(&fs::read_to_string(hook()).ok()?, KEEPS)?.parse().ok()
 }
 
 fn esp() -> String {
-    if let Some(esp) = fs::read_to_string(HOOK).ok().and_then(|h| esp_in(&h)) {
+    if let Some(esp) = fs::read_to_string(hook()).ok().and_then(|h| said(&h, BOOTS_FROM)) {
         return esp;
     }
-    crate::history::current().and_then(|m| m.boot).map_or_else(|| "/boot".into(), |b| b.esp)
+    crate::history::current().and_then(|m| m.boot).map_or_else(|| Base::here().esp().into(), |b| b.esp)
 }
 
-/// Hooks from before it was in there don't say.
-fn esp_in(hook: &str) -> Option<String> {
-    hook.lines().find_map(|l| l.strip_prefix(BOOTS_FROM)).map(str::to_string)
+/// What a comment of the hook says after `what`. Hooks from before it was in
+/// there don't.
+fn said(hook: &str, what: &str) -> Option<String> {
+    let comments = hook.lines().filter_map(|l| l.strip_prefix("# ").or_else(|| l.strip_prefix("// ")));
+    comments.into_iter().find_map(|l| l.strip_prefix(what)).map(|v| v.trim().to_string())
+}
+
+/// Whether what apt is about to do changes or removes anything that's there.
+/// Its answer has a line for each step, after a blank one:
+/// `package old-version < new-version /its/file.deb`.
+fn changes(apt: &str) -> bool {
+    let Some((_, steps)) = apt.split_once("\n\n") else { return true };
+    steps.lines().any(|l| {
+        let words: Vec<&str> = l.split_whitespace().collect();
+        matches!(words[..], [_, old, _, _, what] if old != "-" && what != "**CONFIGURE**")
+    })
 }
 
 /// Before `what`: a restore point, if this system makes them. That it couldn't
@@ -657,8 +705,19 @@ pub fn make(before: Option<&str>, holder: Option<u32>) -> Result<()> {
     Ok(())
 }
 
-/// pacman's hook.
+/// The package manager's hook.
 pub fn before_packages() -> Result<()> {
+    if Base::here() == Base::Debian {
+        // All of it, or apt takes it for a failure.
+        let mut steps = String::new();
+        std::io::stdin().read_to_string(&mut steps)?;
+        if !changes(&steps) {
+            return Ok(());
+        }
+    }
+    if Base::here() == Base::Fedora && fs::remove_file(REPLACES).is_err() {
+        return Ok(()); // It only adds some.
+    }
     let held = fs::read_to_string(HOLDER).ok().and_then(|pid| fs::read_to_string(format!("/proc/{}/comm", pid.trim())).ok());
     if held.is_some_and(|comm| comm.trim() == "manifest") {
         return Ok(());
@@ -780,10 +839,22 @@ mod tests {
 
     #[test]
     fn the_hook_says_where_the_efi_partition_is() {
-        let hook = hook_text(5, "/efi", "/usr/bin/manifest");
-        assert_eq!(esp_in(&hook).as_deref(), Some("/efi"));
-        assert!(hook.contains("# Keeps: 5\n"));
-        assert_eq!(esp_in("# Keeps: 5\n[Trigger]\n"), None);
+        for base in crate::base::ALL {
+            let hook = hook_text(*base, 5, "/efi", "/usr/bin/manifest");
+            assert_eq!(said(&hook, BOOTS_FROM).as_deref(), Some("/efi"));
+            assert_eq!(said(&hook, KEEPS).as_deref(), Some("5"));
+        }
+        assert_eq!(said("# Keeps: 5\n[Trigger]\n", BOOTS_FROM), None);
+    }
+
+    #[test]
+    fn apt_says_whether_anything_there_changes() {
+        let step = |line: &str| changes(&format!("VERSION 2\nAPT::Architecture=amd64\n\n{line}\n"));
+        assert!(step("bash 5.2-1 < 5.2-2 /var/cache/apt/archives/bash_5.2-2_amd64.deb"));
+        assert!(step("bash 5.2-1 > - **REMOVE**"));
+        assert!(!step("htop - < 3.4-1 /var/cache/apt/archives/htop_3.4-1_amd64.deb\nhtop 3.4-1 < 3.4-1 **CONFIGURE**"));
+        // If it said nothing that can be read, there may be a reason to go back.
+        assert!(changes(""));
     }
 
     #[test]

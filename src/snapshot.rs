@@ -14,6 +14,7 @@
 //! and `repos.custom` have no archive, so they aren't pinned. A stratum has a
 //! `snapshot` of its own.
 
+use crate::base::Base;
 use crate::exec::Ctx;
 use crate::manifest::Manifest;
 use anyhow::{bail, Context, Result};
@@ -50,40 +51,54 @@ pub enum Moved {
 pub fn check(date: &str) -> Result<()> {
     match (day(date), day(FIRST)) {
         (Some(d), Some(first)) if d >= first => Ok(()),
-        (Some(_), _) => bail!("repos.snapshot: Arch's archive begins on {FIRST}"),
+        (Some(_), _) => bail!("repos.snapshot: the archive begins on {FIRST}"),
         (None, _) => bail!("repos.snapshot: `{date}` isn't a day, as in \"2026-12-22\""),
     }
 }
 
 /// What only the archive and this system can tell. Nothing has changed when
 /// this refuses.
-pub fn check_here(date: Option<&str>, ctx: &Ctx) -> Result<()> {
+pub fn check_here(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
+    let date = manifest.repos.snapshot.as_deref();
     if ctx.dry_run || date == current().as_deref() {
         return Ok(());
     }
     if crate::pkglock::pin_status() {
         bail!("every package is held at its version, so they can't move to another day: run `manifest pin-versions off` first");
     }
-    date.map_or(Ok(()), exists)
+    date.map_or(Ok(()), |date| exists(date, &manifest.base))
 }
 
-/// Whether the archive has that day.
-pub fn exists(date: &str) -> Result<()> {
+/// Whether the archive of `base` has that day.
+pub fn exists(date: &str, base: &crate::base::Spec) -> Result<()> {
+    if base.distro == Base::Debian {
+        return crate::apt::exists(date, base);
+    }
     let list = format!("{}/core.db", server(date).replace("$repo", "core").replace("$arch", "x86_64"));
+    ask(&list, "Arch's", date)
+}
+
+/// Whether there's a `list` in an archive, `whose` it is.
+pub(crate) fn ask(list: &str, whose: &str, date: &str) -> Result<()> {
     let out = Command::new("curl")
-        .args(["-sSL", "--head", "--retry", "3", "--connect-timeout", "20", "--max-time", "60", "-o", "/dev/null", "-w", "%{http_code}", &list])
+        .args(["-sSL", "--head", "--retry", "3", "--connect-timeout", "20", "--max-time", "60", "-o", "/dev/null", "-L", "-w", "%{http_code}", list])
         .output()
         .context("running curl")?;
     match String::from_utf8_lossy(&out.stdout).trim() {
         "200" => Ok(()),
-        "404" => bail!("repos.snapshot: Arch's archive has no packages of {date}. A day is there from the day after"),
-        "000" | "" => bail!("couldn't reach Arch's archive: {}", String::from_utf8_lossy(&out.stderr).trim()),
-        code => bail!("Arch's archive answered {code}; try again later"),
+        "404" => bail!("repos.snapshot: {whose} archive has no packages of {date}. A day is there from the day after"),
+        "000" | "" => bail!("couldn't reach {whose} archive: {}", String::from_utf8_lossy(&out.stderr).trim()),
+        code => bail!("{whose} archive answered {code}; try again later"),
     }
 }
 
 /// The day this system's packages are of, if it's on one.
 pub fn current() -> Option<String> {
+    match Base::here() {
+        Base::Arch => {}
+        Base::Debian => return crate::apt::day(),
+        Base::Fedora => return None,
+    }
     let conf = std::fs::read_to_string(PACMAN_CONF).ok()?;
     conf.lines().any(|l| included(l) == Some(FILE)).then_some(())?;
     std::fs::read_to_string(FILE).ok()?.lines().find_map(|l| l.strip_prefix(DAY)).map(|d| d.trim().to_string())
@@ -107,8 +122,9 @@ pub fn about(date: &str) -> String {
         names => format!(", other than {}", names.join(", ")),
     };
     format!(
-        "Arch's packages are those of {date}{ago} (repos.snapshot){but}. Nothing newer is installed, security fixes \
-         included, until the manifest has a later day."
+        "{}'s packages are those of {date}{ago} (repos.snapshot){but}. Nothing newer is installed, security fixes \
+         included, until the manifest has a later day.",
+        Base::here().name()
     )
 }
 
@@ -173,7 +189,7 @@ fn unpin(ctx: &Ctx) -> Result<()> {
     ctx.sudo("rm", &["-rf", FILE, crate::beside::DIR])
 }
 
-fn moved(was: Option<&str>, to: Option<&str>) -> Moved {
+pub(crate) fn moved(was: Option<&str>, to: Option<&str>) -> Moved {
     match (was.and_then(day), to.and_then(day)) {
         (was, to) if was == to => Moved::Not,
         (Some(was), Some(to)) if to < was => Moved::Back,

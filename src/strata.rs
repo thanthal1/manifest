@@ -66,7 +66,7 @@ enum Backend {
 
 /// The Fedora release for a stratum that doesn't pin one with `suite`, if the
 /// newest can't be found out ([`newest_fedora`]).
-const FEDORA_DEFAULT_RELEASE: &str = "44";
+const FEDORA_DEFAULT_RELEASE: &str = crate::dnf::RELEASE;
 
 /// Fedora's newest release that there's a key for: each one is only looked after
 /// for about a year, so a number written down here is soon an old one.
@@ -141,8 +141,7 @@ pub fn apply(strata: &[Stratum], locale: Option<&str>, ctx: &Ctx) -> Result<()> 
     }
     check_here(strata, ctx)?;
     // Host-side tools the feature needs, as the union over the backends actually
-    // used: arch-install-scripts (arch-chroot + the enter helper's chroot) always,
-    // debootstrap for debian/ubuntu, dnf + distribution-gpg-keys for fedora.
+    // used: debootstrap for debian/ubuntu, dnf + distribution-gpg-keys for fedora.
     // Installed once, idempotently, like flatpak.rs / gestures.rs auto-add deps.
     ensure_host_tools(strata, ctx)?;
 
@@ -295,11 +294,11 @@ pub fn build(s: &Stratum, root: &str, locale: Option<&str>, ctx: &Ctx) -> Result
     bootstrap(s, backend, root, keyring.as_deref(), ctx)?;
     if let Some(cmd) = locale.and_then(|l| locale_cmd(backend, l)) {
         println!("  · giving it the system's language");
-        in_new_stratum(root, &cmd, ctx)?;
+        in_new_root(root, &cmd, ctx)?;
     }
     if !s.packages.is_empty() {
         println!("  · installing {} package(s) inside the stratum", s.packages.len());
-        in_new_stratum(root, &in_stratum_install_cmd(backend, &s.packages), ctx)?;
+        in_new_root(root, &in_stratum_install_cmd(backend, &s.packages), ctx)?;
     }
     Ok(())
 }
@@ -342,7 +341,7 @@ fn ensure_keyring(s: &Stratum, ctx: &Ctx) -> Result<String> {
     })?;
     if !ctx.check("test", &["-f", path]) {
         println!("  · installing {pkg} so the bootstrap can verify package signatures");
-        crate::pacman::ensure(&[pkg], ctx)?;
+        crate::packages::ensure(&[pkg], ctx)?;
     }
     if !ctx.dry_run && !ctx.check("test", &["-f", path]) {
         bail!(
@@ -354,14 +353,14 @@ fn ensure_keyring(s: &Stratum, ctx: &Ctx) -> Result<String> {
     Ok(path.to_string())
 }
 
-/// The Arch packages setting these strata up takes: arch-chroot always
-/// (in-stratum installs and the enter helper), and each used backend's own.
+/// The packages setting these strata up takes, by Arch's names: each used
+/// backend's own.
 pub fn host_tools(strata: &[Stratum]) -> Vec<&'static str> {
     let backends = used_backends(strata);
     if backends.is_empty() {
         return Vec::new();
     }
-    let mut pkgs = vec!["arch-install-scripts"];
+    let mut pkgs = Vec::new();
     if backends.contains(&Backend::Debootstrap) {
         pkgs.push("debootstrap");
         // dpkg gives debootstrap a reliable host arch: `dpkg --print-architecture`
@@ -395,7 +394,7 @@ pub fn ensure_host_tools(strata: &[Stratum], ctx: &Ctx) -> Result<()> {
         return Ok(());
     }
     println!("  · ensuring strata host tools: {}", pkgs.join(", "));
-    crate::pacman::ensure(&pkgs, ctx)
+    crate::packages::ensure(&pkgs, ctx)
 }
 
 /// The set of backends actually referenced by the (non-empty) strata.
@@ -437,7 +436,7 @@ fn bootstrap(s: &Stratum, backend: Backend, root: &str, keyring: Option<&str>, c
     if let Some(lines) = update_sources(s) {
         ctx.shell(&format!("printf %s {} >> {}", shell_quote(&lines), shell_quote(&format!("{root}/etc/apt/sources.list"))), true)?;
         // The base system is as old as the release: bring it up to date.
-        in_new_stratum(
+        in_new_root(
             root,
             "export DEBIAN_FRONTEND=noninteractive; apt-get update && apt-get -y upgrade",
             ctx,
@@ -464,18 +463,30 @@ const TRIES: u32 = 4;
 /// installer's PATH may list only those: Alpine's `apk` is in /sbin.
 pub const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// Run a command line inside the stratum via arch-chroot.
-fn in_new_stratum(root: &str, inner: &str, ctx: &Ctx) -> Result<()> {
-    // Plant a real resolv.conf first: arch-chroot only bind-mounts one if the
-    // target's already exists as a real file, and Fedora ships /etc/resolv.conf
+/// Run `script` as root with the kernel's folders in `root` (`$R` there), for what
+/// packages run when they're installed. In namespaces of its own: nothing stays
+/// mounted or running. It's what `arch-chroot` does, whose package brings pacman
+/// along on Fedora. The shell stays process 1, outside `root`: Debian's packages
+/// go by that to know they're in a chroot.
+pub(crate) fn with_folders(root: &str, script: &str) -> String {
+    let inside = format!(
+        "R={}; mkdir -p \"$R/proc\" \"$R/sys\" \"$R/dev\" \"$R/run\"\n\
+         mount -t proc proc \"$R/proc\"; mount -t sysfs -o ro sysfs \"$R/sys\"; mount --rbind /dev \"$R/dev\"\n\
+         mount -t tmpfs -o mode=755 tmpfs \"$R/run\"\n{script}\nexit 0",
+        shell_quote(root)
+    );
+    format!("unshare --mount --propagation private --pid --fork --kill-child sh -ec {}", shell_quote(&inside))
+}
+
+/// Run a command line inside a new root filesystem.
+pub(crate) fn in_new_root(root: &str, inner: &str, ctx: &Ctx) -> Result<()> {
+    // Plant a real resolv.conf first: Fedora ships /etc/resolv.conf
     // as a *dangling* symlink (→ systemd-resolved's stub), so the package manager
     // inside can't resolve mirrors. rm the symlink, then copy the host's.
     let cmd = format!(
         "rm -f {root}/etc/resolv.conf; cp -L /etc/resolv.conf {root}/etc/resolv.conf 2>/dev/null || true; \
-         arch-chroot {root_q} /bin/sh -c {inner_q}",
-        root = root,
-        root_q = shell_quote(root),
-        inner_q = shell_quote(inner),
+         {inside}",
+        inside = with_folders(root, &format!("chroot \"$R\" /bin/sh -c {}", shell_quote(inner))),
     );
     ctx.shell(&retried(&cmd), true)
 }
@@ -743,7 +754,12 @@ pub fn write_cnf_handler(ctx: &Ctx) -> Result<()> {
     // Both /etc/zsh/zshrc (vanilla zsh) and /etc/zsh/zshrc.local (sourced by
     // grml-zsh-config, which owns /etc/zsh/zshrc on our images) so it loads
     // whichever zsh setup the system ended up with.
-    for rc in ["/etc/bash.bashrc", "/etc/zsh/zshrc", "/etc/zsh/zshrc.local"] {
+    // Fedora's shells read /etc/profile.d every time, so there it's done.
+    let rcs: &[&str] = match ctx.base {
+        crate::base::Base::Fedora => &[],
+        _ => &["/etc/bash.bashrc", "/etc/zsh/zshrc", "/etc/zsh/zshrc.local"],
+    };
+    for rc in rcs {
         let dir = rc.rsplit_once('/').map(|(d, _)| d).unwrap_or("/etc");
         ctx.shell(
             &format!(
@@ -803,6 +819,9 @@ set -e
 bedrock() { [ -d /bedrock/run/enabled_strata ]; }
 
 find_stratum() {  # $1 = distro IDs, e.g. 'debian|ubuntu'
+  # "/" for this very system.
+  case "|$1|" in *"|debian|"*) [ ! -e /var/lib/dpkg/info/base-files.list ] || { echo /; return 0; } ;; esac
+  case "|$1|" in *"|fedora|"*) [ ! -e /etc/yum.repos.d/fedora.repo ] || [ -d /etc/pacman.d ] || { echo /; return 0; } ;; esac
   if bedrock; then
     for name in $(/bedrock/bin/brl list); do
       id=$(sed -n 's/^ID=//p' "/bedrock/strata/$name/etc/os-release" 2>/dev/null | tr -d '"' | head -n1)
@@ -821,6 +840,7 @@ find_stratum() {  # $1 = distro IDs, e.g. 'debian|ubuntu'
 
 inside() {  # as root in stratum $1
   s=$1; shift
+  if [ "$s" = / ]; then sudo "$@"; return; fi
   if bedrock; then sudo /bedrock/bin/strat -r "$s" "$@"; else sudo /strata/.libexec/enter-"$s" root "$@"; fi
 }
 
@@ -1274,13 +1294,9 @@ pub fn package_list(s: &Stratum) -> Option<PackageList> {
                 Some(r) => shell_quote(r),
                 None => format!("$({get} {FEDORA_RELEASES} | grep -o 'href=\"[0-9]*/' | tr -dc '0-9\\n' | sort -n | tail -n1)"),
             };
-            format!(
-                "r={release}\nfor repo in releases/$r/Everything/x86_64/os updates/$r/Everything/x86_64; do\n\
-                 u=https://dl.fedoraproject.org/pub/fedora/linux/$repo\n\
-                 f=$({get} $u/repodata/repomd.xml | grep -o 'repodata/[^\"]*primary.xml.[a-z]*' | head -n1)\n\
-                 {get} $u/$f | case $f in *.zst) zstd -dc ;; *.xz) xz -dc ;; *) gzip -dc ;; esac |\n\
-                 grep -oE '<name>[^<]*|<rpm:entry name=\"[^\"]*\"'\ndone"
-            )
+            let places = ["releases/$r/Everything/x86_64/os", "updates/$r/Everything/x86_64"];
+            let names = crate::dnf::names_command(&places.map(|p| format!("https://dl.fedoraproject.org/pub/fedora/linux/{p}")));
+            format!("r={release}\n{names}")
         }
     };
     Some(PackageList { command, its_mirror: backend != Backend::Dnf })
@@ -1629,7 +1645,7 @@ case ":$PATH:" in
 esac
 __manifest_cnf() {
   cmd=$1
-  if [ "$cmd" = paru ]; then
+  if [ "$cmd" = paru ] && [ -d /etc/pacman.d ]; then
     printf '\n%s is not installed — it is the AUR helper.\n' "$cmd" >&2
     if [ -t 0 ] && [ -t 2 ]; then
       printf 'Install paru now? (uses a cached build if present, else ~20-30 min source build) [y/N] ' >&2
@@ -1780,7 +1796,7 @@ mod tests {
         assert_eq!(host_tools(&[stratum("v", "void")]), Vec::<&str>::new());
         assert_eq!(
             host_tools(&[stratum("a", "debian"), stratum("b", "debian")]),
-            ["arch-install-scripts", "debootstrap", "dpkg", "debian-archive-keyring"]
+            ["debootstrap", "dpkg", "debian-archive-keyring"]
         );
     }
 
@@ -1801,7 +1817,7 @@ mod tests {
     fn strata_install_finds_a_stratum_by_any_of_its_ids() {
         let script = strata_install_script();
         let test = |id: &str| {
-            let line = script.lines().find(|l| l.contains("case \"|$1|\"")).unwrap().trim();
+            let line = script.lines().find(|l| l.contains("\"|$id|\"")).unwrap().trim();
             let sh = format!("f() {{ id={id}; name=x; {line}\nreturn 1; }}; f 'debian|ubuntu'");
             std::process::Command::new("sh").args(["-c", &sh]).output().unwrap().status.success()
         };
@@ -2351,7 +2367,7 @@ mod tests {
         assert!(s.contains("sudo manifest strata add \"$distro\" --expose \"$cmd\""), "{s}");
         // paru (native AUR helper, not a stratum) offers to install itself —
         // WITHOUT sudo (makepkg refuses root; the command escalates itself).
-        assert!(s.contains("if [ \"$cmd\" = paru ]; then"), "paru branch: {s}");
+        assert!(s.contains("if [ \"$cmd\" = paru ] && [ -d /etc/pacman.d ]; then"), "paru branch: {s}");
         assert!(s.contains("manifest paru || return"), "paru install command: {s}");
         assert!(!s.contains("sudo manifest paru"), "paru must NOT be offered with sudo: {s}");
         assert!(!s.contains("sudo manifest android"), "android must NOT be offered with sudo: {s}");

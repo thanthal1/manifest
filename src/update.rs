@@ -5,6 +5,7 @@
 //! like the rest of the engine: it just drives each ecosystem's standard update
 //! tool.
 
+use crate::base::Base;
 use crate::brl;
 use crate::exec::Ctx;
 use crate::pacman::{with_builds, with_retries, TRIES};
@@ -28,7 +29,7 @@ pub fn run(ctx: &Ctx) -> Result<()> {
             failed.push(name.to_string());
         }
     };
-    part("Arch", update_host(ctx));
+    part(ctx.base.name(), update_host(ctx));
     for (name, distro) in installed() {
         part(&name, update_stratum(&name, &distro, ctx));
     }
@@ -59,14 +60,24 @@ pub fn run(ctx: &Ctx) -> Result<()> {
 /// gone then, so anything not loaded yet (a USB stick, a VPN) fails until the
 /// next start.
 pub(crate) fn kernel_replaced() -> bool {
+    match Base::here() {
+        Base::Arch => {}
+        Base::Debian => return crate::apt::kernel_replaced(),
+        Base::Fedora => return crate::dnf::kernel_replaced(),
+    }
     std::fs::read_to_string("/proc/sys/kernel/osrelease")
         .is_ok_and(|r| Path::new("/usr/lib/modules").is_dir() && !Path::new("/usr/lib/modules").join(r.trim()).exists())
 }
 
-/// The Arch host: `paru -Syu` when paru is present (covers official repos **and**
+/// The base. On Arch, `paru -Syu` when paru is present (covers official repos **and**
 /// the AUR in one pass), else plain `pacman -Syu`.
 fn update_host(ctx: &Ctx) -> Result<()> {
-    println!("== Arch ==");
+    println!("== {} ==", ctx.base.name());
+    match ctx.base {
+        Base::Arch => {}
+        Base::Debian => return crate::apt::update(ctx),
+        Base::Fedora => return crate::dnf::update(ctx),
+    }
     if let Some(date) = crate::snapshot::current() {
         // Nor the AUR, whose newest is made for Arch's newest.
         println!("{}", crate::snapshot::about(&date));

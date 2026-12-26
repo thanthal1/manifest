@@ -11,6 +11,7 @@
 //! Every step is idempotent: re-running overwrites the same files / re-checks
 //! the same `locale.gen` line.
 
+use crate::base::Base;
 use crate::exec::Ctx;
 use crate::manifest::System;
 use anyhow::{bail, Result};
@@ -33,6 +34,8 @@ pub fn apply(system: &System, ctx: &Ctx) -> Result<()> {
     }
     // An explicit console keymap wins over the one the layout suggests.
     match (&system.keymap, &system.keyboard) {
+        // Its console takes the same layout as its desktops, and only one.
+        (_, Some(layout)) if ctx.base == Base::Debian => set_console_layout(layout, ctx)?,
         (Some(keymap), _) => set_keymap(keymap, ctx)?,
         (None, Some(layout)) => match console_keymap_for(layout, &read_kbd_model_map()) {
             Some(keymap) => set_keymap(&keymap, ctx)?,
@@ -178,11 +181,19 @@ pub fn current_locale() -> Option<String> {
 /// Enable the locale in /etc/locale.gen, generate it, and set it as LANG.
 fn set_locale(locale: &str, ctx: &Ctx) -> Result<()> {
     println!("  · locale: {locale}");
+    if ctx.base == Base::Fedora {
+        // Its locales are made already, with a package for each language.
+        let language = locale.split(['_', '.', '@']).next().unwrap_or(locale);
+        if !matches!(language, "C" | "POSIX") {
+            crate::dnf::ensure(&[format!("glibc-langpack-{language}")], ctx)?;
+        }
+        return ctx.write_root("/etc/locale.conf", &format!("LANG={locale}\n"));
+    }
     // Uncomment the matching line in /etc/locale.gen (e.g. `#en_US.UTF-8 UTF-8`).
     // No-op on re-run once the line is already uncommented.
     ctx.sudo(
         "sed",
-        &["-i", &format!("/^#{locale} /s/^#//"), "/etc/locale.gen"],
+        &["-i", &format!("/^# *{locale} /s/^# *//"), "/etc/locale.gen"],
     )?;
     ctx.sudo("locale-gen", &[])?;
     ctx.write_root("/etc/locale.conf", &format!("LANG={locale}\n"))?;
@@ -230,9 +241,44 @@ fn console_keymap_for(layout: &str, map: &str) -> Option<String> {
     rows.iter().find(|c| c[3] == "-").or(rows.first()).map(|c| c[0].to_string())
 }
 
+/// The XKB layout that goes with a console keymap: `uk` → `gb`.
+fn layout_for(keymap: &str, map: &str) -> Option<String> {
+    let rows = map.lines().filter(|l| !l.trim_start().starts_with('#')).map(|l| l.split_whitespace().collect::<Vec<_>>());
+    rows.into_iter().find(|cols| cols.len() >= 4 && cols[0] == keymap).map(|cols| cols[1].to_string())
+}
+
+/// Debian's console makes its keymap from an XKB layout itself, at each start.
+/// An encrypted disk's question has a copy of it.
+fn set_console_layout(layout: &str, ctx: &Ctx) -> Result<()> {
+    const CONF: &str = "/etc/default/keyboard";
+    let conf = format!(
+        "# Written by manifest (system.keyboard).\nXKBMODEL=\"pc105\"\nXKBLAYOUT=\"{layout}\"\nXKBVARIANT=\"\"\nXKBOPTIONS=\"\"\nBACKSPACE=\"guess\"\n"
+    );
+    let changed = !std::fs::read_to_string(CONF).is_ok_and(|old| old == conf);
+    ctx.write_root(CONF, &conf)?;
+    if changed {
+        ctx.shell(
+            "rm -f /etc/console-setup/cached_*; grep -qs '^[^#]' /etc/crypttab || exit 0\n\
+             echo '  · rebuilding the initramfs: it asks for the disk passphrase with this layout'\n\
+             update-initramfs -u",
+            true,
+        )?;
+    }
+    Ok(())
+}
+
 /// Set the console (TTY) keymap.
 fn set_keymap(keymap: &str, ctx: &Ctx) -> Result<()> {
     println!("  · keymap: {keymap}");
+    if ctx.base == Base::Debian {
+        return match layout_for(keymap, &read_kbd_model_map()) {
+            Some(layout) => set_console_layout(&layout, ctx),
+            None => {
+                println!("  · no keyboard layout matches the `{keymap}` keymap: the console keeps its own");
+                Ok(())
+            }
+        };
+    }
     let conf = format!("KEYMAP={keymap}\n");
     let changed = !std::fs::read_to_string("/etc/vconsole.conf").is_ok_and(|old| old == conf);
     ctx.write_root("/etc/vconsole.conf", &conf)?;
@@ -250,11 +296,15 @@ fn rebuild_initramfs_for_keymap(ctx: &Ctx) -> Result<()> {
     // While an install holds it, it's built later, with this keymap.
     let held = crate::initramfs::held();
     ctx.shell(
-        &format!("command -v mkinitcpio >/dev/null || exit 0\n\
-         {held} && exit 0\n\
+        &format!("{held} && exit 0\n\
+         if [ -d /etc/dracut.conf.d ]; then\n\
+         grep -qs '^[^#]' /etc/crypttab || exit 0\n\
+         echo '  · rebuilding the initramfs: it asks for the disk passphrase with this keymap'\n\
+         {fedora}\nexit 0\nfi\n\
+         command -v mkinitcpio >/dev/null || exit 0\n\
          grep -qsE '^[^#]*encrypt' /etc/mkinitcpio.conf /etc/mkinitcpio.conf.d/*.conf || exit 0\n\
          echo '  · rebuilding the initramfs: it asks for the disk passphrase with this keymap'\n\
-         mkinitcpio -P"),
+         mkinitcpio -P", fedora = crate::initramfs::FEDORA_REBUILD),
         true,
     )
 }

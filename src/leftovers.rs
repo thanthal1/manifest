@@ -13,6 +13,7 @@
 //! online: `sudo` from the person applying it, or while nobody else could
 //! administer the system, and the last service that brings up the network.
 
+use crate::base::Base;
 use crate::diff::{self, Dropped};
 use crate::exec::{self, Ctx};
 use crate::manifest::{Manifest, UserSpec};
@@ -22,7 +23,14 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// The group polkit lets administer the system, as `sudo` does.
-const WHEEL: &str = "wheel";
+fn wheel() -> &'static str {
+    users::group("wheel")
+}
+
+/// Whether a manifest means that group: by its usual name, or the base's.
+fn is_wheel(group: &str) -> bool {
+    users::group(group) == wheel()
+}
 
 /// Services that bring up the network.
 const NETWORK: [&str; 7] =
@@ -38,7 +46,7 @@ pub fn take_away(manifest: &Manifest, dropped: &[Dropped], ctx: &Ctx) -> Vec<Dro
     for d in dropped {
         // `wheel` goes with sudo, or stays with it. Once is enough to say why.
         let with_sudo = |other: &Dropped| {
-            other.category == diff::ADMINISTRATORS && d.category == diff::GROUPS && d.detail == format!("{}: {WHEEL}", other.detail)
+            other.category == diff::ADMINISTRATORS && d.category == diff::GROUPS && d.detail.strip_prefix(&other.detail).and_then(|r| r.strip_prefix(": ")).is_some_and(is_wheel)
         };
         if d.by_hand || dropped.iter().any(with_sudo) || !gone(manifest, d, ctx) {
             left.push(d.clone());
@@ -72,7 +80,7 @@ fn gone(manifest: &Manifest, d: &Dropped, ctx: &Ctx) -> bool {
             everyone || me
         }
         diff::ADMINISTRATORS => take_sudo(manifest, unit, ctx),
-        diff::GROUPS => unit.split_once(": ").is_some_and(|(user, group)| group == WHEEL && take_sudo(manifest, user, ctx)),
+        diff::GROUPS => unit.split_once(": ").is_some_and(|(user, group)| is_wheel(group) && take_sudo(manifest, user, ctx)),
         diff::SWAP => system::set_zram(false, ctx).is_ok(),
         diff::RESTORE_POINTS => crate::restore::set_up(0, "", ctx).is_ok(),
         diff::ROLLING => true, // the same
@@ -107,9 +115,9 @@ fn take_sudo(manifest: &Manifest, user: &str, ctx: &Ctx) -> bool {
     let able = |u: &UserSpec| can_administer(u) && (ctx.dry_run || exec::people().contains(&u.name) || users::has_password(&u.name, ctx));
     let declared = manifest.users.iter().find(|u| u.name == user);
     let sudo = declared.is_some_and(|u| u.sudo);
-    let wheel = !declared.is_some_and(|u| u.groups.iter().any(|g| g == WHEEL))
-        && (ctx.dry_run || groups(user).iter().any(|g| g == WHEEL));
-    let leave_wheel = || !wheel || ctx.sudo("gpasswd", &["-d", user, WHEEL]).is_ok();
+    let in_wheel = !declared.is_some_and(|u| u.groups.iter().any(|g| is_wheel(g)))
+        && (ctx.dry_run || groups(user).iter().any(|g| g == wheel()));
+    let leave_wheel = || !in_wheel || ctx.sudo("gpasswd", &["-d", user, wheel()]).is_ok();
     if sudo {
         return leave_wheel();
     }
@@ -148,24 +156,25 @@ fn there(d: &Dropped) -> bool {
     let what = d.detail.as_str();
     match d.category.as_str() {
         diff::APPS => match what.split_once(':') {
-            Some((place, _)) if place.trim() != placement::HOST => true,
-            _ => ok("pacman", &["-Q", what.rsplit(':').next().unwrap_or(what).trim()]),
+            Some((place, _)) if place.trim() != placement::host() => true,
+            _ => crate::packages::is_installed(what.rsplit(':').next().unwrap_or(what).trim()),
         },
         "Users" => what != "root" && ok("getent", &["passwd", what]),
         "Files" => ok("sudo", &["test", "-e", what]),
         "Strata" => ["/bedrock/strata", "/strata"].iter().any(|dir| Path::new(dir).join(what).is_dir()),
         "Flatpak apps" => Path::new("/var/lib/flatpak/app").join(what).exists(),
+        "Repositories" if Base::here() != Base::Arch => crate::repos::capture().iter().any(|r| r.name == what),
         "Repositories" => export::pacman_conf_has(&format!("[{what}]")),
         diff::SERVICES => ok("systemctl", &["--root=/", "is-enabled", what]),
         diff::ADMINISTRATORS => administers(what),
         diff::SNAPSHOT => crate::snapshot::current().is_some(),
-        diff::GROUPS => what.split_once(": ").is_some_and(|(user, group)| groups(user).iter().any(|g| g == group)),
+        diff::GROUPS => what.split_once(": ").is_some_and(|(user, group)| groups(user).iter().any(|g| g == users::group(group))),
         _ => true,
     }
 }
 
 fn administers(user: &str) -> bool {
-    ok("sudo", &["test", "-e", &users::sudoers_file(user)]) || groups(user).iter().any(|g| g == WHEEL)
+    ok("sudo", &["test", "-e", &users::sudoers_file(user)]) || groups(user).iter().any(|g| g == wheel())
 }
 
 fn ok(program: &str, args: &[&str]) -> bool {

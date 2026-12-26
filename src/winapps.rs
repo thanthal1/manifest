@@ -285,7 +285,7 @@ pub fn link_apps(ctx: &Ctx) -> Result<()> {
     // `windows-vm-run`, which runs from a .desktop launcher with no TTY, and an
     // interactive sudo there aborts it. Same reasoning as `ensure_deps`.
     println!("  · checking WinApps' dependencies");
-    crate::pacman::ensure(&["dialog", "gawk", "curl", "openbsd-netcat", "freerdp"], ctx)?;
+    crate::packages::ensure(&["dialog", "gawk", "curl", "openbsd-netcat", "freerdp"], ctx)?;
 
     // Make sure winapps + winapps-setup are actually on PATH (an older setup may
     // have linked only into ~/.local/bin).
@@ -584,7 +584,7 @@ fn ensure_deps(vm: &WindowsVm, ctx: &Ctx) -> Result<()> {
     // TTY, where an interactive sudo aborts the whole setup with
     // "sudo: a terminal is required". A second run on a configured machine must
     // need no root at all.
-    crate::pacman::ensure(&pkgs, ctx)?;
+    crate::packages::ensure(&pkgs, ctx)?;
     if vm.backend() == "docker" {
         // Docker must actually be running, and the user needs to reach it.
         ensure_service(ctx, "docker.service")?;

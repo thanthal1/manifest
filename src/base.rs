@@ -1,0 +1,464 @@
+//! The distribution a system is built on (`base`): where its kernel, its init
+//! system and the packages without a prefix come from. Arch when a manifest
+//! doesn't say.
+//!
+//! A system keeps the base it was installed with. Every other distro can be
+//! beside it as a stratum, whichever this one is.
+//!
+//! The manifest's own packages have the names the base gives them: `packages`
+//! on Debian is what `apt install` takes. What the *engine* needs for a job, it
+//! asks for by one name, Arch's, and [`Base::named`] has what another distro
+//! calls it. So a recipe or a driver is written once.
+
+use crate::manifest::Manifest;
+use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::OnceLock;
+
+/// A distribution the engine can build a system on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Base {
+    #[default]
+    Arch,
+    Debian,
+    Fedora,
+}
+
+pub const ALL: &[Base] = &[Base::Arch, Base::Debian, Base::Fedora];
+
+/// What `base` says: `"debian"`, or with the release and the mirror too.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
+#[serde(try_from = "Written")]
+pub struct Spec {
+    pub distro: Base,
+    /// The release: Debian's by its code name, Fedora's by its number. Left out, a
+    /// system stays on the one it has, and a new one gets the engine's choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suite: Option<String>,
+    /// Where its packages come from. Left out, wherever the distro says. Not for
+    /// Arch: its mirrors are the installer's to choose, by speed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, expecting = "`base` is a distribution's name, or an object with its `distro`, `suite` and `mirror`")]
+enum Written {
+    Name(String),
+    Full(Full),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Full {
+    distro: String,
+    suite: Option<String>,
+    mirror: Option<String>,
+}
+
+impl TryFrom<Written> for Spec {
+    type Error = String;
+
+    fn try_from(w: Written) -> Result<Self, String> {
+        let full = match w {
+            Written::Name(distro) => Full { distro, suite: None, mirror: None },
+            Written::Full(f) => f,
+        };
+        let wanted = full.distro.trim().to_ascii_lowercase();
+        let distro = ALL.iter().copied().find(|b| b.key() == wanted).ok_or_else(|| {
+            let known: Vec<&str> = ALL.iter().map(|b| b.key()).collect();
+            format!("`base`: a system can't be built on `{}` yet, only on {}", full.distro, known.join(", "))
+        })?;
+        Ok(Spec { distro, suite: full.suite, mirror: full.mirror })
+    }
+}
+
+impl Base {
+    /// Its name in a manifest, and of its stratum on Bedrock Linux.
+    pub fn key(self) -> &'static str {
+        match self {
+            Base::Arch => "arch",
+            Base::Debian => "debian",
+            Base::Fedora => "fedora",
+        }
+    }
+
+    /// Its name for people.
+    pub fn name(self) -> &'static str {
+        match self {
+            Base::Arch => "Arch",
+            Base::Debian => "Debian",
+            Base::Fedora => "Fedora",
+        }
+    }
+
+    /// This system's.
+    pub fn here() -> Base {
+        static HERE: OnceLock<Base> = OnceLock::new();
+        *HERE.get_or_init(|| Base::at(Path::new("/")))
+    }
+
+    /// That of the system in `root`. By what only the distro itself has: on
+    /// Bedrock Linux every distro's programs are on the path, and Arch has a
+    /// `dpkg` package with a folder of its own.
+    pub fn at(root: &Path) -> Base {
+        if root.join("var/lib/dpkg/info/base-files.list").exists() {
+            Base::Debian
+        } else if root.join("etc/yum.repos.d/fedora.repo").exists() {
+            Base::Fedora
+        } else {
+            Base::Arch
+        }
+    }
+
+    /// The group whose members administer the system. Manifests say `wheel`, as
+    /// most distros do.
+    pub fn administrators(self) -> &'static str {
+        match self {
+            Base::Arch | Base::Fedora => "wheel",
+            Base::Debian => "sudo",
+        }
+    }
+
+    /// Where the EFI partition is mounted. Arch's packages put kernels straight
+    /// on it. dpkg keeps the old file while it writes the new one, by a link,
+    /// which the EFI partition's filesystem can't have. Fedora's go beside it too.
+    pub fn esp(self) -> &'static str {
+        match self {
+            Base::Arch => "/boot",
+            Base::Debian | Base::Fedora => "/boot/efi",
+        }
+    }
+
+    /// What this base calls a package the engine asks for: one name, several, or
+    /// none if it's part of something every system has. `None` if this base
+    /// doesn't have it.
+    pub fn named(self, package: &str) -> Option<Vec<&str>> {
+        match self.names().iter().find(|(arch, _)| *arch == package) {
+            Some((_, here)) => (*here != NOT_THERE).then(|| here.split_whitespace().collect()),
+            None => Some(vec![package]),
+        }
+    }
+
+    fn names(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Base::Arch => &[],
+            Base::Debian => DEBIAN,
+            Base::Fedora => FEDORA,
+        }
+    }
+
+    /// [`Base::named`] for many, where one that this base doesn't have is an error.
+    pub fn need(self, packages: &[&str]) -> Result<Vec<String>> {
+        let mut out: Vec<String> = Vec::new();
+        for package in packages {
+            let Some(names) = self.named(package) else {
+                bail!("{} has no `{package}` package", self.name());
+            };
+            out.extend(names.into_iter().map(String::from));
+        }
+        dedup(&mut out);
+        Ok(out)
+    }
+}
+
+/// Drop every name but the first of the same, in order.
+fn dedup(names: &mut Vec<String>) {
+    let mut seen = std::collections::HashSet::new();
+    names.retain(|n| seen.insert(n.clone()));
+}
+
+/// What can't be on a base that `manifest` has, as far as the manifest itself
+/// tells.
+pub fn check(manifest: &Manifest) -> Result<()> {
+    let Spec { distro, suite, mirror } = &manifest.base;
+    if *distro == Base::Arch {
+        if suite.is_some() {
+            bail!("`base`: Arch has no releases, so it can't have a `suite`. `repos.snapshot` picks a day");
+        }
+        if mirror.is_some() {
+            bail!("`base`: `mirror` is for other distros. Arch's mirrors are in /etc/pacman.d/mirrorlist");
+        }
+        return Ok(());
+    }
+    let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if let Some(s) = suite.as_deref().filter(|s| !word(s)) {
+        bail!("`base`: `{s}` isn't the name of a release, like `{}`", if *distro == Base::Fedora { crate::dnf::RELEASE } else { crate::apt::SUITE });
+    }
+    if let Some(s) = suite.as_deref().filter(|s| *distro == Base::Fedora && !s.chars().all(|c| c.is_ascii_digit())) {
+        bail!("`base`: Fedora's releases are numbers, like `{}`, not `{s}`", crate::dnf::RELEASE);
+    }
+    if let Some(m) = mirror {
+        let address = m.starts_with("https://") || m.starts_with("http://");
+        if !address || m.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            bail!("`base`: `{m}` isn't the address of a mirror");
+        }
+    }
+    // What the engine only knows how to do with Arch's packages. Better now than
+    // halfway through an install.
+    let repos = &manifest.repos;
+    let kernel = manifest.system.kernel.as_deref().filter(|k| *k != crate::kernel::DEFAULT_KEY);
+    let only_arch = [
+        (kernel.is_some(), "`system.kernel` other than `linux`"),
+        (repos.multilib, "`repos.multilib`"),
+        (repos.cachyos || repos.cachy_optimized_packages, "`repos.cachyos`"),
+        (!repos.rolling.is_empty(), "`repos.rolling`"),
+        (manifest.boot.as_ref().is_some_and(|b| b.secure_boot == Some(true)), "`boot.secure_boot`"),
+        (manifest.android.is_some(), "`android`"),
+        (manifest.windows.as_ref().is_some_and(|w| !w.is_empty()), "`windows`"),
+    ];
+    let these: Vec<&str> = only_arch.iter().filter(|(asked, _)| *asked).map(|(_, what)| *what).collect();
+    if *distro == Base::Fedora && repos.snapshot.is_some() {
+        bail!("`repos.snapshot`: Fedora keeps no archive by day. Leave it out, and use `manifest restore-versions` or restore points to go back");
+    }
+    if !these.is_empty() {
+        bail!("this doesn't work on a {} base yet, only on Arch: {}", distro.name(), these.join(", "));
+    }
+    if let Some(boot) = manifest.boot.as_ref().filter(|b| b.esp.trim_end_matches('/') == "/boot") {
+        bail!("`boot.esp` can't be {} on a {} base: mount the EFI partition at {}", boot.esp, distro.name(), distro.esp());
+    }
+    Ok(())
+}
+
+/// Refuse a manifest for another base than this system's.
+pub fn check_here(manifest: &Manifest, dry_run: bool) -> Result<()> {
+    let (wanted, here) = (manifest.base.distro, Base::here());
+    if wanted == here || dry_run {
+        return Ok(());
+    }
+    bail!(
+        "this manifest is for a system built on {}, and this one is built on {}. The base is chosen when a system is \
+         installed; `{}:` in front of a package gets it from {} here too",
+        wanted.name(),
+        here.name(),
+        wanted.key(),
+        wanted.name()
+    )
+}
+
+/// In place of a name: this base doesn't have it.
+const NOT_THERE: &str = "-";
+
+/// What Debian 13 calls the packages the engine asks for, where that differs.
+/// Several where it splits one up. `tests::names` says which to look up when a
+/// new release comes.
+const DEBIAN: &[(&str, &str)] = &[
+    // The system.
+    ("linux", "linux-image-amd64"),
+    ("linux-headers", "linux-headers-amd64"),
+    (
+        "linux-firmware",
+        "firmware-linux-free firmware-misc-nonfree firmware-amd-graphics firmware-intel-graphics firmware-intel-misc \
+         firmware-iwlwifi firmware-realtek firmware-atheros firmware-mediatek firmware-brcm80211 firmware-sof-signed",
+    ),
+    ("intel-ucode", "intel-microcode"),
+    ("amd-ucode", "amd64-microcode"),
+    ("zram-generator", "systemd-zram-generator"),
+    ("networkmanager", "network-manager"),
+    ("base-devel", "build-essential"),
+    ("systemd-boot", "systemd-boot-tools systemd-boot-efi"),
+    ("grub", "grub-common grub2-common"),
+    ("dnf5", "dnf"),
+    ("distribution-gpg-keys", NOT_THERE),
+    // Every desktop's.
+    ("pipewire", "pipewire pipewire-bin"),
+    ("bluez-utils", "bluez"),
+    ("noto-fonts", "fonts-noto-core"),
+    ("noto-fonts-emoji", "fonts-noto-color-emoji"),
+    ("ttf-dejavu", "fonts-dejavu"),
+    ("mesa", "libgl1-mesa-dri libegl-mesa0 libglx-mesa0 mesa-va-drivers"),
+    ("vulkan-icd-loader", "libvulkan1"),
+    // One package has all of Mesa's Vulkan drivers.
+    ("vulkan-swrast", "mesa-vulkan-drivers"),
+    ("vulkan-intel", "mesa-vulkan-drivers"),
+    ("vulkan-radeon", "mesa-vulkan-drivers"),
+    ("vulkan-nouveau", "mesa-vulkan-drivers"),
+    ("libnotify", "libnotify-bin"),
+    ("gvfs", "gvfs gvfs-backends"),
+    ("polkit-gnome", "mate-polkit"),
+    ("xorg-server", "xserver-xorg"),
+    ("xorg-xinit", "xinit"),
+    ("xorg-xwayland", "xwayland"),
+    ("wl-clip-persist", NOT_THERE),
+    ("libinput-gestures", NOT_THERE),
+    ("nss-mdns", "libnss-mdns"),
+    // Login screens.
+    ("gdm", "gdm3"),
+    ("greetd-tuigreet", "tuigreet"),
+    ("ly", NOT_THERE),
+    ("cosmic-greeter", NOT_THERE),
+    // Desktops, by recipe.
+    ("plasma-meta", "kde-plasma-desktop plasma-nm plasma-pa powerdevil bluedevil"),
+    ("spectacle", "kde-spectacle"),
+    ("cinnamon-translations", "cinnamon-l10n"),
+    ("mate", "mate-desktop-environment-core"),
+    ("mate-extra", "mate-desktop-environment-extras"),
+    ("breeze-icons", "breeze-icon-theme"),
+    ("deepin", NOT_THERE),
+    ("cosmic-session", NOT_THERE),
+    ("hyprland", NOT_THERE),
+    ("niri", NOT_THERE),
+    ("river", NOT_THERE),
+    ("mako", "mako-notifier"),
+    ("dmenu", "suckless-tools"),
+    ("qt5-wayland", "qtwayland5"),
+    ("xmonad-contrib", "libghc-xmonad-contrib-dev"),
+    ("python-pyxdg", "python3-xdg"),
+];
+
+/// The same for Fedora 45.
+const FEDORA: &[(&str, &str)] = &[
+    // The system.
+    ("linux", "kernel"),
+    ("linux-headers", "kernel-devel-matched"),
+    (
+        "linux-firmware",
+        "linux-firmware amd-gpu-firmware intel-gpu-firmware nvidia-gpu-firmware iwlwifi-mvm-firmware iwlwifi-mld-firmware \
+         iwlwifi-dvm-firmware iwlegacy-firmware realtek-firmware atheros-firmware mediatek-firmware mt7xxx-firmware \
+         brcmfmac-firmware intel-audio-firmware alsa-sof-firmware cirrus-audio-firmware",
+    ),
+    ("intel-ucode", "microcode_ctl"),
+    ("amd-ucode", "amd-ucode-firmware"),
+    ("networkmanager", "NetworkManager NetworkManager-wifi"),
+    ("base-devel", "gcc gcc-c++ make patch"),
+    ("git", "git-core"),
+    ("systemd-boot", "systemd-boot-unsigned"),
+    ("grub", "grub2-common grub2-tools grub2-tools-extra"),
+    // Every desktop's.
+    ("pipewire-pulse", "pipewire-pulseaudio"),
+    ("bluez-utils", "bluez"),
+    ("noto-fonts", "google-noto-sans-vf-fonts google-noto-sans-mono-vf-fonts google-noto-serif-vf-fonts"),
+    ("noto-fonts-emoji", "google-noto-color-emoji-fonts"),
+    ("ttf-dejavu", "dejavu-sans-fonts dejavu-sans-mono-fonts dejavu-serif-fonts"),
+    ("mesa", "mesa-dri-drivers mesa-libEGL mesa-libGL mesa-libgbm mesa-va-drivers"),
+    ("vulkan-icd-loader", "vulkan-loader"),
+    // One package has all of Mesa's Vulkan drivers.
+    ("vulkan-swrast", "mesa-vulkan-drivers"),
+    ("vulkan-intel", "mesa-vulkan-drivers"),
+    ("vulkan-radeon", "mesa-vulkan-drivers"),
+    ("vulkan-nouveau", "mesa-vulkan-drivers"),
+    ("polkit-gnome", "mate-polkit"),
+    ("xorg-server", "xorg-x11-server-Xorg xorg-x11-drv-libinput"),
+    ("xorg-xinit", "xorg-x11-xinit"),
+    ("xorg-xwayland", "xorg-x11-server-Xwayland"),
+    ("wl-clip-persist", NOT_THERE),
+    ("libinput-gestures", NOT_THERE),
+    // Login screens.
+    ("greetd-tuigreet", "tuigreet"),
+    ("lightdm-gtk-greeter", "lightdm-gtk"),
+    // Desktops, by recipe.
+    ("plasma-meta", "plasma-desktop plasma-workspace plasma-nm plasma-pa powerdevil bluedevil kscreen"),
+    ("xfce4", "xfce4-session xfce4-panel xfwm4 xfdesktop xfce4-settings xfce4-appfinder thunar"),
+    ("xfce4-goodies", "xfce4-notifyd xfce4-power-manager xfce4-pulseaudio-plugin xfce4-screenshooter xfce4-taskmanager"),
+    ("mate", "mate-desktop mate-session-manager mate-panel mate-control-center marco caja mate-settings-daemon mate-menus mate-notification-daemon"),
+    ("mate-extra", "mate-terminal mate-applets mate-media mate-screensaver mate-power-manager mate-utils"),
+    ("lxqt", "lxqt-session lxqt-panel lxqt-config lxqt-themes lxqt-runner lxqt-notificationd lxqt-powermanagement pcmanfm-qt"),
+    ("lxde", "lxsession lxde-common lxpanel lxterminal openbox pcmanfm"),
+    ("cosmic-terminal", "cosmic-term"),
+    ("breeze-icons", "breeze-icon-theme"),
+    ("deepin", NOT_THERE),
+    ("hyprland", NOT_THERE),
+    ("tint2", NOT_THERE),
+    ("dex", "dex-autostart"),
+    ("i3-wm", "i3"),
+    ("qt5-wayland", "qt5-qtwayland"),
+    ("qt6-wayland", "qt6-qtwayland"),
+    ("xmonad-contrib", "ghc-xmonad-contrib-devel"),
+    ("python-pyxdg", "python3-pyxdg"),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest(rest: &str) -> Result<Manifest> {
+        Manifest::from_str(&format!(r#"{{"schema_version":"1.0.0"{rest}}}"#))
+    }
+
+    #[test]
+    fn a_manifest_says_what_its_system_is_built_on() {
+        assert_eq!(manifest("").unwrap().base.distro, Base::Arch);
+        assert_eq!(manifest(r#","base":"arch""#).unwrap().base.distro, Base::Arch);
+        assert_eq!(manifest(r#","base":"Debian""#).unwrap().base, Spec { distro: Base::Debian, suite: None, mirror: None });
+        let full = manifest(r#","base":{"distro":"debian","suite":"forky"}"#).unwrap().base;
+        assert_eq!((full.distro, full.suite.as_deref()), (Base::Debian, Some("forky")));
+        let e = format!("{:#}", manifest(r#","base":"gentoo""#).unwrap_err());
+        assert!(e.contains("`gentoo`") && e.contains("arch, debian, fedora"), "{e}");
+        assert!(manifest(r#","base":{"distro":"debian","release":"13"}"#).is_err());
+        // The EFI partition is where the base wants it, unless the manifest says.
+        let esp = |rest: &str| manifest(rest).unwrap().boot.unwrap().esp;
+        assert_eq!(esp(r#","boot":{"loader":"grub"}"#), "/boot");
+        assert_eq!(esp(r#","base":"debian","boot":{"loader":"grub"}"#), "/boot/efi");
+        assert_eq!(esp(r#","base":"debian","boot":{"loader":"grub","esp":"/efi"}"#), "/efi");
+    }
+
+    #[test]
+    fn what_only_works_on_arch_is_said_before_an_install() {
+        let on = |rest: &str| check(&manifest(&format!(r#","base":"debian"{rest}"#)).unwrap()).map_err(|e| e.to_string());
+        assert_eq!(on(""), Ok(()));
+        assert_eq!(on(r#","system":{"kernel":"linux","nvidia":"auto"}"#), Ok(()));
+        let e = on(r#","system":{"kernel":"cachy"},"repos":{"multilib":true}"#).unwrap_err();
+        assert!(e.contains("system.kernel") && e.contains("multilib") && !e.contains("android"), "{e}");
+        assert!(on(r#","boot":{"loader":"grub","esp":"/boot"}"#).unwrap_err().contains("/boot/efi"));
+        assert_eq!(on(r#","repos":{"snapshot":"2026-12-01"}"#), Ok(()));
+        assert!(check(&manifest(r#","base":"fedora","repos":{"snapshot":"2026-12-01"}"#).unwrap()).is_err());
+        assert!(check(&manifest(r#","base":{"distro":"fedora","suite":"45"}"#).unwrap()).is_ok());
+        assert!(check(&manifest(r#","base":{"distro":"fedora","suite":"rawhide"}"#).unwrap()).is_err());
+        assert!(check(&manifest(r#","base":{"distro":"arch","suite":"x"}"#).unwrap()).is_err());
+        assert!(check(&manifest(r#","base":{"distro":"debian","suite":"a b"}"#).unwrap()).is_err());
+        assert!(check(&manifest(r#","base":{"distro":"debian","mirror":"ftp"}"#).unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_job_has_one_name_and_each_base_its_packages() {
+        assert_eq!(Base::Arch.need(&["linux", "mesa"]).unwrap(), ["linux", "mesa"]);
+        assert_eq!(Base::Debian.need(&["linux", "git"]).unwrap(), ["linux-image-amd64", "git"]);
+        assert_eq!(Base::Debian.need(&["vulkan-intel", "vulkan-swrast"]).unwrap(), ["mesa-vulkan-drivers"]);
+        assert!(Base::Debian.need(&["hyprland"]).unwrap_err().to_string().contains("no `hyprland`"));
+        for names in ALL.iter().map(|b| b.names()) {
+            for (i, (arch, here)) in names.iter().enumerate() {
+                assert!(!here.trim().is_empty(), "{arch}");
+                assert!(names[..i].iter().all(|(other, _)| other != arch), "{arch} is there twice");
+            }
+        }
+    }
+
+    /// Every name the engine can ask a base for is one it has. Looks at a list of
+    /// `Package: ` and `Provides: ` lines, made from the distro's package lists:
+    ///
+    /// `ON=debian NAMES=names.txt cargo test -- --ignored the_base_has_them_all`
+    #[test]
+    #[ignore = "needs the distro's package lists"]
+    fn the_base_has_them_all() {
+        let base = std::env::var("ON").unwrap();
+        let base = *ALL.iter().find(|b| b.key() == base).unwrap();
+        let list = std::fs::read_to_string(std::env::var("NAMES").unwrap()).unwrap();
+        let mut there = std::collections::HashSet::new();
+        for line in list.lines() {
+            if let Some(names) = line.strip_prefix("Package: ").or(line.strip_prefix("Provides: ")) {
+                there.extend(names.split(',').filter_map(|n| n.split_whitespace().next()));
+            }
+        }
+        let mut asked: Vec<String> = match base {
+            Base::Arch => &[][..],
+            Base::Debian => crate::apt::BASE_PACKAGES,
+            Base::Fedora => crate::dnf::BASE_PACKAGES,
+        }
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+        asked.extend(base.names().iter().filter(|(_, d)| *d != NOT_THERE).flat_map(|(_, d)| d.split_whitespace()).map(String::from));
+        for r in crate::desktop::catalog() {
+            let m = manifest(&format!(r#","base":"{}","desktop":"{}""#, base.key(), r.key)).unwrap();
+            match crate::desktop::resolve(&m) {
+                Ok(d) => asked.extend(d.unwrap().packages),
+                Err(e) => println!("{}: {e}", r.key),
+            }
+        }
+        dedup(&mut asked);
+        let missing: Vec<&String> = asked.iter().filter(|n| !there.contains(n.as_str())).collect();
+        assert!(missing.is_empty(), "{} doesn't have {missing:?}", base.name());
+    }
+}

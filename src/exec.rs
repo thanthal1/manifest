@@ -8,6 +8,7 @@
 //!   - `sudo`  — root (pacman, editing /etc/pacman.conf)
 //!   - paru and makepkg must NEVER run as root, so they go through `run`.
 
+use crate::base::Base;
 use anyhow::{bail, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -101,6 +102,9 @@ pub struct Ctx {
     /// An installer will convert this system to Bedrock Linux once the
     /// manifest is applied, so strata are built for it (see [`crate::brl`]).
     pub before_bedrock: bool,
+    /// What the system is built on. In a dry run that can be another than this
+    /// one's ([`Ctx::as_on`]).
+    pub base: Base,
     /// Files [`Ctx::write_root`] leaves alone: someone changed them.
     pub keep: BTreeSet<String>,
     /// In a dry run that's to find them out: what `write_root` would write.
@@ -134,13 +138,21 @@ impl Ctx {
     /// worker thread running an install (e.g. Manifest OS's GUI Cancel
     /// button, in the main thread) can signal it.
     pub fn with_cancel_flag(dry_run: bool, cancelled: Arc<AtomicBool>) -> Self {
-        Self { dry_run, cancelled, before_bedrock: false, keep: BTreeSet::new(), planned: None, reload_due: AtomicBool::new(false) }
+        Self { dry_run, cancelled, before_bedrock: false, base: Base::here(), keep: BTreeSet::new(), planned: None, reload_due: AtomicBool::new(false) }
     }
 
     /// A dry run that takes note of what root's files would get ([`Ctx::planned`]).
     pub(crate) fn planning() -> Self {
         let mut ctx = Self::new(true);
         ctx.planned = Some(Mutex::default());
+        ctx
+    }
+
+    /// This context, for a dry run of what's for a system built on `base`.
+    pub(crate) fn as_on(&self, base: Base) -> Self {
+        let mut ctx = Self::with_cancel_flag(true, self.cancelled.clone());
+        ctx.before_bedrock = self.before_bedrock;
+        ctx.base = base;
         ctx
     }
 

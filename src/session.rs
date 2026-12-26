@@ -173,7 +173,8 @@ have manifest-wallpaper && manifest-wallpaper
 
 # Password prompts for administrator actions. Hyprland's own crashes at login on
 # other window managers, and stays installed when someone switches to one.
-gnome=/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1
+gnome="/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1
+    /usr/lib/x86_64-linux-gnu/polkit-mate/polkit-mate-authentication-agent-1"
 hypr="/usr/lib/hyprpolkitagent/hyprpolkitagent /usr/lib/hyprpolkitagent"
 case "$XDG_CURRENT_DESKTOP" in *Hyprland*) agents="$hypr $gnome" ;; *) agents="$gnome $hypr" ;; esac
 wants passwords && for agent in $agents; do

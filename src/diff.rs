@@ -7,6 +7,7 @@
 //! state, this is exactly "what `sync` would change": packages added, whether
 //! the desktop / login manager / theme changes, and so on.
 
+use crate::base::Base;
 use crate::files;
 use crate::gestures::required_packages;
 use crate::manifest::{FileSpec, Manifest, Stratum, Theme, UserSpec, Wallpaper};
@@ -58,7 +59,7 @@ pub const KERNEL_OPTIONS: &str = "Kernel options";
 pub const OTHER_SYSTEMS: &str = "Other systems in the boot menu";
 pub const SECURE_BOOT: &str = "Secure Boot";
 pub const ROLLING: &str = "Always the newest";
-pub const SNAPSHOT: &str = "Arch's packages as of";
+pub const SNAPSHOT: &str = "Packages as of";
 pub(crate) const DISK: &str = "Disk";
 pub const FOLLOWS: &str = "Follows";
 /// Stands in for a value that isn't set.
@@ -72,6 +73,14 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
     let old = current.unwrap_or(&empty);
     let mut out = Vec::new();
 
+    let built_on = |m: &Manifest| match &m.base.suite {
+        Some(suite) => format!("{} {suite}", m.base.distro.name()),
+        None => m.base.distro.name().to_string(),
+    };
+    if current.is_some() || new.base.distro != Base::default() {
+        let was = current.map(built_on);
+        value_change(&mut out, "Built on", was.as_deref(), Some(&built_on(new)));
+    }
     list_changes(&mut out, APPS, &old.packages, &new.packages);
     let repos = |m: &Manifest| {
         let arch = [("multilib", m.repos.multilib), ("cachyos", m.repos.cachyos)];
@@ -197,6 +206,7 @@ pub enum Need {
 /// recorded as applied without anything having been done about it.
 pub fn needs(new: &Manifest, old: &Manifest) -> Need {
     let Manifest {
+        base,
         system,
         repos,
         packages,
@@ -246,7 +256,8 @@ pub fn needs(new: &Manifest, old: &Manifest) -> Need {
     let boot_was = old.boot.as_ref();
     let had = placement::names(old);
 
-    let install = more(packages, &old.packages)
+    let install = *base != old.base
+        || more(packages, &old.packages)
         || more(
             &required_packages(gestures, desktop.as_deref()),
             &required_packages(&old.gestures, old.desktop.as_deref()),

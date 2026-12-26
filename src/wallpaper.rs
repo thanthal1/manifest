@@ -74,7 +74,7 @@ pub fn apply(w: &Wallpaper, desktop: Option<&str>, ctx: &Ctx) -> Result<()> {
             );
             let tool = if wayland { "swaybg" } else { "feh" };
             println!("  · {key} is a window manager — ensuring {tool} for its config to call manifest-wallpaper");
-            let _ = crate::pacman::ensure(&[tool], ctx);
+            let _ = crate::packages::ensure(&[tool], ctx);
         }
     }
     println!("  · wallpaper set for first login (run `manifest-wallpaper` from a WM config if needed)");

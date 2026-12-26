@@ -7,6 +7,7 @@
 //! that's gone from the manifest is gone from the system, and so is the trust
 //! in its key.
 
+use crate::base::Base;
 use crate::exec::Ctx;
 use crate::manifest::CustomRepo;
 use anyhow::{bail, Context, Result};
@@ -34,12 +35,19 @@ pub fn check(repos: &[CustomRepo]) -> Result<()> {
         if TAKEN.contains(&name.as_str()) {
             bail!("repos.custom can't be called `{name}`: that name is taken");
         }
-        if repos[..i].iter().any(|other| other.name == *name) {
+        if repos[..i].iter().any(|other| other.name == *name && other.base == r.base) {
             bail!("repos.custom has `{name}` twice");
         }
         let address = ["https://", "http://", "file:///"].iter().any(|s| r.server.starts_with(s));
         if !address || r.server.chars().any(|c| c.is_whitespace() || c.is_control()) {
             bail!("repository `{name}`: `{}` isn't the address of a server", r.server);
+        }
+        if r.base != Base::Debian && (r.suite.is_some() || !r.components.is_empty()) {
+            bail!("repository `{name}`: `suite` and `components` are for Debian. Add `\"base\": \"debian\"` if it's one of those");
+        }
+        let words = r.suite.iter().chain(&r.components);
+        if words.into_iter().any(|w| w.is_empty() || w.chars().any(|c| c.is_whitespace() || c.is_control())) {
+            bail!("repository `{name}`: its `suite` and `components` are one word each");
         }
         if r.key.contains("PRIVATE KEY") {
             bail!("repository `{name}`: that's its private key. Take it out, and give the public one.");
@@ -54,22 +62,24 @@ pub fn check(repos: &[CustomRepo]) -> Result<()> {
     Ok(())
 }
 
-/// Make the system's repositories these, and trust their keys.
+/// Make the system's repositories those of these that are for pacman, and trust
+/// their keys. [`crate::apt`] does apt's.
 pub fn apply(repos: &[CustomRepo], ctx: &Ctx) -> Result<()> {
+    let repos: Vec<&CustomRepo> = repos.iter().filter(|r| r.base == Base::Arch).collect();
     let before = std::fs::read_to_string(FILE).unwrap_or_default();
     if repos.is_empty() && before.is_empty() {
         return Ok(());
     }
     let conf = std::fs::read_to_string(PACMAN_CONF).with_context(|| format!("reading {PACMAN_CONF}"))?;
     let mut ours = Vec::new();
-    for r in repos {
+    for r in &repos {
         if conf.lines().any(|l| l.trim() == format!("[{}]", r.name)) {
             println!("  · {PACMAN_CONF} already has a [{}] of its own: leaving that one", r.name);
             continue;
         }
         println!("  · repository {}: {}", r.name, r.server);
         let keys = fingerprints(&r.key).with_context(|| format!("repository `{}`", r.name))?;
-        ours.push((r, keys));
+        ours.push((*r, keys));
     }
     let after = file(&ours);
     let (old, new) = (keys_in(&before), keys_in(&after));
@@ -192,7 +202,7 @@ fn without_include(conf: &str) -> String {
 /// nothing is installed from it, so it doesn't need their keys yet.
 pub fn for_lookup(conf: &str, repos: &[CustomRepo]) -> String {
     let mut out = without_include(conf);
-    for r in repos.iter().filter(|r| !conf.lines().any(|l| l.trim() == format!("[{}]", r.name))) {
+    for r in repos.iter().filter(|r| r.base == Base::Arch && !conf.lines().any(|l| l.trim() == format!("[{}]", r.name))) {
         out.push_str(&section(r, "Never"));
     }
     out
@@ -200,6 +210,11 @@ pub fn for_lookup(conf: &str, repos: &[CustomRepo]) -> String {
 
 /// The repositories this system has from a manifest, for `manifest export`.
 pub fn capture() -> Vec<CustomRepo> {
+    match Base::here() {
+        Base::Arch => {}
+        Base::Debian => return crate::apt::custom(),
+        Base::Fedora => return crate::dnf::custom(),
+    }
     std::fs::read_to_string(FILE).map(|f| read(&f, export_key)).unwrap_or_default()
 }
 
@@ -212,11 +227,15 @@ fn export_key(fingerprint: &str) -> Option<String> {
     (!key.is_empty()).then_some(key)
 }
 
+fn pacmans(name: &str, server: &str, key: &str) -> CustomRepo {
+    CustomRepo { base: Base::Arch, name: name.into(), server: server.into(), key: key.into(), suite: None, components: Vec::new() }
+}
+
 fn read(file: &str, key: impl Fn(&str) -> Option<String>) -> Vec<CustomRepo> {
     let mut out: Vec<CustomRepo> = Vec::new();
     for line in file.lines() {
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            out.push(CustomRepo { name: name.into(), server: String::new(), key: String::new() });
+            out.push(pacmans(name, "", ""));
         } else if let Some(r) = out.last_mut() {
             if let Some(server) = line.strip_prefix("Server = ") {
                 r.server = server.into();
@@ -237,7 +256,7 @@ mod tests {
     const KEY: &str = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nabc\n-----END PGP PUBLIC KEY BLOCK-----\n";
 
     fn repo(name: &str, server: &str, key: &str) -> CustomRepo {
-        CustomRepo { name: name.into(), server: server.into(), key: key.into() }
+        pacmans(name, server, key)
     }
 
     #[test]

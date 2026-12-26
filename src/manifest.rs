@@ -26,6 +26,11 @@ pub struct Manifest {
     /// no apply changes a disk. See [`crate::disk`].
     pub disk: Option<crate::disk::Disk>,
 
+    /// The distribution the system is built on: `"arch"`, which it is when left
+    /// out, or `"debian"`. Chosen when it's installed. See [`crate::base`].
+    #[serde(default)]
+    pub base: crate::base::Spec,
+
     #[serde(default)]
     pub repos: Repos,
 
@@ -1004,9 +1009,8 @@ pub struct Branding {
     /// `name` in lowercase with everything else dropped.
     pub id: Option<String>,
     /// The distros this one is built on (`ID_LIKE`), which is how programs
-    /// that don't know it decide how to treat it. Defaults to `arch`.
-    #[serde(default = "default_id_like")]
-    pub id_like: String,
+    /// that don't know it decide how to treat it. Defaults to its base.
+    pub id_like: Option<String>,
     /// Leave unset for a rolling system.
     pub version: Option<String>,
     pub home_url: Option<String>,
@@ -1017,11 +1021,15 @@ pub struct Branding {
     pub icon: Option<String>,
 }
 
-fn default_id_like() -> String {
-    "arch".to_string()
-}
-
 impl Branding {
+    /// Its name, with the version if it has one.
+    pub fn pretty_name(&self) -> String {
+        match &self.version {
+            Some(v) => format!("{} {v}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
     pub fn id(&self) -> String {
         self.id.clone().unwrap_or_else(|| {
             self.name.to_lowercase().chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).collect()
@@ -1135,17 +1143,32 @@ pub struct Repos {
     pub custom: Vec<CustomRepo>,
 }
 
-/// A pacman repository, and the key its packages are signed with.
+/// A package repository, and the key its packages are signed with.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct CustomRepo {
-    /// Its name in pacman.conf, which is also its database's file name.
+    /// The base it's for. On any other it's passed over, so a manifest can have
+    /// the same packages for each.
+    #[serde(default, skip_serializing_if = "is_arch")]
+    pub base: crate::base::Base,
+    /// Its name: in pacman.conf, where it's also its database's file name.
     pub name: String,
     /// Where its files are. pacman fills in `$repo` and `$arch`.
     pub server: String,
+    /// Debian's: which release of it. Left out, it's one folder with everything
+    /// in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite: Option<String>,
+    /// Debian's: which parts of that release. Left out, `main`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<String>,
     /// The public key, as `gpg --armor --export` prints it. Required: the
     /// packages of a repository run as root.
     #[serde(default)]
     pub key: String,
+}
+
+fn is_arch(base: &crate::base::Base) -> bool {
+    *base == crate::base::Base::Arch
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1214,13 +1237,10 @@ pub struct Boot {
     /// boot loader and every kernel signed by a key made on this computer. The
     /// person approves that key once, at the next start. UEFI only.
     pub secure_boot: Option<bool>,
-    /// EFI system partition mount point. Standard Arch layout mounts it at /boot.
-    #[serde(default = "default_esp")]
+    /// Where the EFI partition is mounted. Left out, where the base wants it
+    /// ([`crate::base::Base::esp`]): `/boot` on Arch.
+    #[serde(default)]
     pub esp: String,
-}
-
-fn default_esp() -> String {
-    "/boot".to_string()
 }
 
 impl Manifest {
@@ -1236,8 +1256,12 @@ impl Manifest {
     // trait, and our error handling is anyhow-based anyway.
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(raw: &str) -> Result<Self> {
-        let manifest: Manifest =
+        let mut manifest: Manifest =
             serde_json::from_str(raw).context("manifest is not valid JSON for schema v1.0.0")?;
+        let esp = manifest.base.distro.esp();
+        if let Some(boot) = manifest.boot.as_mut().filter(|b| b.esp.is_empty()) {
+            boot.esp = esp.into();
+        }
         manifest.validate()?;
         Ok(manifest)
     }

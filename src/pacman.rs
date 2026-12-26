@@ -6,7 +6,6 @@
 use crate::exec::{quote as shell_quote, Ctx};
 use crate::kernel::Kernel;
 use crate::manifest::{Manifest, Repos};
-use crate::placement;
 use crate::snapshot::Moved;
 use anyhow::{bail, Result};
 use std::collections::HashSet;
@@ -423,20 +422,6 @@ fn is_cached_paru(name: &str) -> bool {
         && (name.ends_with(".pkg.tar.zst") || name.ends_with(".pkg.tar.xz"))
 }
 
-/// Step 6 — install every package (plus the kernel package) via paru. paru
-/// transparently resolves both official-repo and AUR packages in one call and
-/// escalates with sudo internally, so it runs at user level.
-pub fn install_packages(
-    manifest: &Manifest,
-    kernel: &Kernel,
-    extra: &[String],
-    ctx: &Ctx,
-) -> Result<()> {
-    let pkgs = wanted_packages(manifest, kernel, extra);
-    println!("  {} package(s) total", pkgs.len());
-    install(&pkgs, ctx)
-}
-
 /// Install those of `pkgs` that are missing, wherever they come from.
 pub fn install(pkgs: &[String], ctx: &Ctx) -> Result<()> {
     // Route official-repo packages through plain `pacman` and only the rest
@@ -531,33 +516,10 @@ pub fn check_aur_as_root(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-/// Everything to install: the kernel, then desktop-recipe packages, then the
-/// manifest's own list, then git. De-duplicated, first occurrence wins. The
-/// kernel's headers join only when something here builds modules with DKMS
-/// (see kernel.rs).
-///
-/// git is the engine's own need: the applied-manifest history and the package
-/// snapshots are git repositories, so without it there is no rollback.
-pub fn wanted_packages(manifest: &Manifest, kernel: &Kernel, extra: &[String]) -> Vec<String> {
-    let mut pkgs: Vec<String> = vec![kernel.package.to_string()];
-    let mut needed = vec!["git".to_string()];
-    if manifest.system.zram == Some(true) {
-        needed.push("zram-generator".to_string());
-    }
-    if manifest.system.restore_points > Some(0) {
-        needed.push("btrfs-progs".to_string());
-    }
-    needed.extend(crate::gestures::required_packages(&manifest.gestures, manifest.desktop.as_deref()));
-    needed.extend(crate::printing::packages(manifest).into_iter().map(String::from));
-    for p in extra.iter().chain(&placement::on_host(manifest)).chain(&needed) {
-        if !pkgs.iter().any(|x| x == p) {
-            pkgs.push(p.clone());
-        }
-    }
-    if crate::kernel::builds_modules(&pkgs) && !pkgs.iter().any(|p| p == kernel.headers) {
-        pkgs.insert(1, kernel.headers.to_string());
-    }
-    pkgs
+/// Every installed package's version, those built from the AUR included.
+pub fn versions() -> std::collections::BTreeMap<String, String> {
+    let out = std::process::Command::new("pacman").arg("-Q").output().map(|o| o.stdout).unwrap_or_default();
+    crate::pkglock::parse(&String::from_utf8_lossy(&out))
 }
 
 /// Every package name available in the enabled sync repos (`pacman -Slq`), as a
@@ -601,14 +563,6 @@ mod tests {
 
     fn set(items: &[&str]) -> HashSet<String> {
         items.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn git_is_always_installed_for_rollback() {
-        let kernel = crate::kernel::resolve_bootable(None).unwrap();
-        let wanted = |json: &str| wanted_packages(&Manifest::from_str(json).unwrap(), kernel, &["niri".to_string()]);
-        assert_eq!(wanted(r#"{"schema_version":"1.0.0","packages":["htop"]}"#), ["linux", "niri", "htop", "git"]);
-        assert_eq!(wanted(r#"{"schema_version":"1.0.0","packages":["git","niri"]}"#), ["linux", "niri", "git"]);
     }
 
     #[test]

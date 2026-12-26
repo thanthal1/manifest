@@ -19,11 +19,11 @@
 //! land on every pacman run, and mixing them in would wreck `rollback N`'s
 //! "N applies ago" counting.
 
+use crate::base::Base;
 use crate::exec::{as_root, Ctx};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
-use std::process::Command;
 
 /// Root-only git repo holding the version lockfile timeline.
 pub const DIR: &str = "/var/lib/manifest-os/versions";
@@ -189,16 +189,11 @@ pub fn downgrade_targets(
 // runtime — capture
 // ---------------------------------------------------------------------------
 
-/// The current installed version of every package (`pacman -Q`), incl. AUR /
-/// foreign. Empty on a non-Arch box (no pacman) — callers treat that as "nothing
-/// to snapshot".
+/// The current installed version of every package, incl. AUR / foreign. Empty
+/// where there's no package manager to ask — callers treat that as "nothing to
+/// snapshot".
 pub fn capture() -> BTreeMap<String, String> {
-    let out = Command::new("pacman")
-        .arg("-Q")
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default();
-    parse(&out)
+    crate::packages::versions()
 }
 
 // ---------------------------------------------------------------------------
@@ -246,10 +241,14 @@ pub fn snapshot(ctx: &Ctx) -> Result<()> {
 /// Idempotent. Best-effort: a failure here must not fail the install.
 pub fn enable_hook(ctx: &Ctx) -> Result<()> {
     if ctx.dry_run {
-        println!("  · would install a pacman hook snapshotting package versions for rollback");
+        println!("  · would snapshot package versions for rollback, from a hook");
         return Ok(());
     }
-    if std::path::Path::new(PACKAGED_HOOK).exists() {
+    if ctx.base == Base::Debian {
+        crate::apt::track(ctx)?;
+    } else if ctx.base == Base::Fedora {
+        crate::dnf::track(ctx)?;
+    } else if std::path::Path::new(PACKAGED_HOOK).exists() {
         repair_hook(ctx);
     } else {
         write_hook(ctx, &hook_text(&hook_exe()))?;
@@ -257,7 +256,7 @@ pub fn enable_hook(ctx: &Ctx) -> Result<()> {
     // Seed the baseline now so there's a snapshot to roll back *to* even before
     // the first upgrade.
     snapshot(ctx)?;
-    println!("  · package-version tracking on — snapshots on every pacman change");
+    println!("  · package-version tracking on — snapshots whenever packages change");
     Ok(())
 }
 
@@ -361,8 +360,14 @@ pub fn restore(reference: Option<&str>, ctx: &Ctx) -> Result<()> {
     println!("↩ Restoring {} package version(s) from {refspec}:\n", targets.len());
     let mut files = Vec::new();
     let mut missing = Vec::new();
+    let fedoras = if ctx.base == Base::Fedora { crate::dnf::available(&targets, ctx)? } else { Default::default() };
     for (name, ver) in &targets {
-        match resolve_package_file(name, ver, ctx) {
+        let file = match ctx.base {
+            Base::Arch => resolve_package_file(name, ver, ctx),
+            Base::Debian => crate::apt::file_of(name, ver, ctx),
+            Base::Fedora => fedoras.get(name).cloned(),
+        };
+        match file {
             Some(path) => {
                 println!("  · {name} → {}", short_ver(ver));
                 files.push(path);
@@ -385,9 +390,15 @@ pub fn restore(reference: Option<&str>, ctx: &Ctx) -> Result<()> {
         bail!("no package files available to restore — nothing changed");
     }
 
-    let mut args = vec!["-U", "--noconfirm"];
-    args.extend(files.iter().map(String::as_str));
-    ctx.sudo("pacman", &args)?;
+    match ctx.base {
+        Base::Arch => {
+            let mut args = vec!["-U", "--noconfirm"];
+            args.extend(files.iter().map(String::as_str));
+            ctx.sudo("pacman", &args)?;
+        }
+        Base::Debian => crate::apt::install_files(&files, ctx)?,
+        Base::Fedora => crate::dnf::go_back(&files, ctx)?,
+    }
     println!("\n✓ Restored {} package(s) from {refspec}.", files.len());
     if !missing.is_empty() {
         println!("  ({} could not be restored — see above.)", missing.len());
@@ -492,18 +503,29 @@ pub fn set_pin_text(conf: &str, on: bool) -> Option<String> {
 
 /// Read the pin state from the live pacman.conf.
 pub fn pin_status() -> bool {
+    match Base::here() {
+        Base::Arch => {}
+        Base::Debian => return crate::apt::pinned(),
+        Base::Fedora => return crate::dnf::pinned(),
+    }
     std::fs::read_to_string(PACMAN_CONF).map(|c| is_pinned(&c)).unwrap_or(false)
 }
 
 /// Turn the version pin on or off in the live pacman.conf.
 pub fn set_pin(on: bool, ctx: &Ctx) -> Result<()> {
-    let conf = std::fs::read_to_string(PACMAN_CONF)
-        .with_context(|| format!("reading {PACMAN_CONF}"))?;
-    let updated = set_pin_text(&conf, on)
-        .context("no [options] section in pacman.conf to anchor the version pin")?;
-    ctx.write_root(PACMAN_CONF, &updated)?;
+    if ctx.base == Base::Debian {
+        crate::apt::set_pin(on, ctx)?;
+    } else if ctx.base == Base::Fedora {
+        crate::dnf::set_pin(on, ctx)?;
+    } else {
+        let conf = std::fs::read_to_string(PACMAN_CONF)
+            .with_context(|| format!("reading {PACMAN_CONF}"))?;
+        let updated = set_pin_text(&conf, on)
+            .context("no [options] section in pacman.conf to anchor the version pin")?;
+        ctx.write_root(PACMAN_CONF, &updated)?;
+    }
     if on {
-        println!("✓ Version pin ON — `pacman -Syu` now holds every package at its current version.");
+        println!("✓ Version pin ON — an update now holds every package at its current version.");
         println!("  Turn it off with `manifest pin-versions off` to resume normal updates.");
     } else {
         println!("✓ Version pin OFF — normal (newest) updates resume.");

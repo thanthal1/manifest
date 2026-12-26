@@ -1,0 +1,165 @@
+//! Kernels on the EFI partition, for a base that keeps them elsewhere.
+//!
+//! systemd-boot starts what's on that partition. Arch's packages put the kernel
+//! there by the names the boot entry has. Debian's and Fedora's go elsewhere, one
+//! for each version, on a filesystem dpkg and rpm can work with. So there a script
+//! of the engine's copies the newest, by those same names, whenever a kernel is
+//! installed or its initramfs built. The boot entry and [`crate::restore`] needn't know.
+
+use crate::base::Base;
+use crate::exec::{quote, Ctx};
+use anyhow::Result;
+
+const SCRIPT: &str = "/usr/local/bin/manifest-copy-kernel";
+/// Where Debian runs what's to happen after either.
+const HOOKS: [&str; 3] =
+    ["/etc/kernel/postinst.d/zz-manifest", "/etc/kernel/postrm.d/zz-manifest", "/etc/initramfs/post-update.d/zz-manifest"];
+/// Where Fedora does.
+const FEDORA_HOOK: &str = "/etc/kernel/install.d/95-manifest.install";
+/// What they say goes to dpkg, which reads the usual output for itself.
+const HOOK: &str = "#!/bin/sh\n# Managed by manifest.\nexec /usr/local/bin/manifest-copy-kernel >&2\n";
+/// And once more when apt is done, which is when it's certain which kernel is
+/// wanted.
+const AFTER_APT: &str = "/etc/apt/apt.conf.d/96manifest-copy-kernel";
+const AFTER_APT_TEXT: &str =
+    "// Managed by manifest.\nDPkg::Post-Invoke { \"[ ! -x /usr/local/bin/manifest-copy-kernel ] || /usr/local/bin/manifest-copy-kernel || true\"; };\n";
+
+/// Keep the newest kernel on the EFI partition at `esp`, from now on.
+pub fn set_up(esp: &str, ctx: &Ctx) -> Result<()> {
+    ctx.write_root(SCRIPT, &script(esp.trim_end_matches('/'), ctx.base))?;
+    if ctx.base == Base::Fedora {
+        ctx.write_root(FEDORA_HOOK, HOOK)?;
+        ctx.sudo("chmod", &["755", SCRIPT, FEDORA_HOOK])?;
+        return ctx.sudo(SCRIPT, &[]);
+    }
+    for hook in HOOKS {
+        ctx.write_root(hook, HOOK)?;
+    }
+    ctx.write_root(AFTER_APT, AFTER_APT_TEXT)?;
+    ctx.sudo("chmod", &[&["755", SCRIPT], &HOOKS[..]].concat())?;
+    ctx.sudo(SCRIPT, &[])
+}
+
+/// For a boot loader that reads `/boot` itself.
+pub fn undo(ctx: &Ctx) -> Result<()> {
+    if ctx.dry_run || !std::path::Path::new(SCRIPT).exists() {
+        return Ok(());
+    }
+    ctx.sudo("rm", &[&["-f", SCRIPT, AFTER_APT, FEDORA_HOOK], &HOOKS[..]].concat())
+}
+
+/// A new kernel can't start with the old one's initramfs, so both are there whole
+/// before either takes the other's place.
+fn script(esp: &str, base: Base) -> String {
+    // Fedora keeps the kernels with their modules. Its newest is the wanted one:
+    // the engine takes newer ones away when it goes back (`crate::dnf::go_back`).
+    let (versions, kernel, image) = if base == Base::Fedora {
+        ("$(ls \"$modules\" | sort -rV)", "$modules/$version/vmlinuz", "$boot/initramfs-$version.img")
+    } else {
+        (
+            "$wanted $(ls \"$boot\" | sed -n 's/^vmlinuz-//p' | sort -rV)",
+            "$boot/vmlinuz-$version",
+            "$boot/initrd.img-$version",
+        )
+    };
+    let wanted = if base == Base::Fedora { "" } else { WANTED };
+    format!(
+        r#"#!/bin/sh
+# Managed by manifest: the newest kernel is on the EFI partition, where
+# systemd-boot starts it.
+set -e
+esp={esp} boot="${{1:-/boot}}" modules="${{2:-/usr/lib/modules}}"
+if [ ! -d "$esp/loader" ]; then
+    echo "manifest: $esp isn't mounted, so it keeps the kernel it has"
+    exit 0
+fi
+{wanted}for version in {versions}; do
+    kernel="{kernel}" image="{image}"
+    [ -s "$kernel" ] && [ -s "$image" ] || continue
+    cmp -s "$kernel" "$esp/vmlinuz-linux" && cmp -s "$image" "$esp/initramfs-linux.img" && exit 0
+    trap 'rm -f "$esp/vmlinuz-linux.new" "$esp/initramfs-linux.img.new"' EXIT
+    cp "$kernel" "$esp/vmlinuz-linux.new"
+    cp "$image" "$esp/initramfs-linux.img.new"
+    sync -f "$esp"
+    mv -f "$esp/vmlinuz-linux.new" "$esp/vmlinuz-linux"
+    mv -f "$esp/initramfs-linux.img.new" "$esp/initramfs-linux.img"
+    sync -f "$esp"
+    echo "manifest: Linux $version starts from now on"
+    exit 0
+done
+"#,
+        esp = quote(esp)
+    )
+}
+
+const WANTED: &str = r#"# The one Debian's kernel package is for goes first. That's the newest, unless the
+# packages were taken back to an earlier day.
+wanted="$(dpkg-query -W -f '${Depends}\n' linux-image-amd64 2>/dev/null | sed -n 's/^linux-image-\([^ ,]*\).*/\1/p')"
+"#;
+
+/// A kernel's version as something to compare: 6.12 is newer than 6.9.
+pub fn numbers(version: &str) -> Vec<u64> {
+    version.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn the_newest_kernel_with_an_initramfs_is_the_one_that_starts() {
+        let dir = std::env::temp_dir().join(format!("manifest-esp-{}", std::process::id()));
+        let (esp, boot) = (dir.join("e s p"), dir.join("boot"));
+        fs::create_dir_all(&esp).unwrap();
+        fs::create_dir_all(&boot).unwrap();
+        let has = |version: &str, image: bool| {
+            fs::write(boot.join(format!("vmlinuz-{version}")), format!("kernel {version}")).unwrap();
+            if image {
+                fs::write(boot.join(format!("initrd.img-{version}")), format!("image {version}")).unwrap();
+            }
+        };
+        // A `dpkg-query` that says which one Debian's package is for.
+        let tools = dir.join("tools");
+        fs::create_dir_all(&tools).unwrap();
+        let says = |depends: &str| {
+            fs::write(tools.join("dpkg-query"), format!("#!/bin/sh\necho '{depends}'\n")).unwrap();
+            assert!(std::process::Command::new("chmod").arg("+x").arg(tools.join("dpkg-query")).status().unwrap().success());
+        };
+        says("");
+        let run = || {
+            let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
+            let out = std::process::Command::new("sh").env("PATH", path).args(["-c", &script(esp.to_str().unwrap(), Base::Debian), "sh"]).arg(&boot).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            let read = |f: &str| fs::read_to_string(esp.join(f)).unwrap_or_default();
+            (read("vmlinuz-linux"), read("initramfs-linux.img"))
+        };
+        let of = |v: &str| (format!("kernel {v}"), format!("image {v}"));
+        has("6.9.7+deb13-amd64", true);
+        // Not without the EFI partition.
+        assert_eq!(run(), Default::default());
+        fs::create_dir(esp.join("loader")).unwrap();
+        assert_eq!(run(), of("6.9.7+deb13-amd64"));
+        has("6.12.122+deb13-amd64", false);
+        assert_eq!(run(), of("6.9.7+deb13-amd64"));
+        has("6.12.122+deb13-amd64", true);
+        assert_eq!(run(), of("6.12.122+deb13-amd64"));
+        says("linux-image-6.9.7+deb13-amd64 (= 6.9.7-1)");
+        assert_eq!(run(), of("6.9.7+deb13-amd64"));
+        assert_eq!(fs::read_dir(&esp).unwrap().count(), 3);
+        // Fedora's are elsewhere.
+        for v in ["6.9.7-300.fc45.x86_64", "7.3.11-300.fc45.x86_64"] {
+            fs::create_dir_all(dir.join("modules").join(v)).unwrap();
+            fs::write(dir.join("modules").join(v).join("vmlinuz"), format!("kernel {v}")).unwrap();
+            fs::write(boot.join(format!("initramfs-{v}.img")), format!("image {v}")).unwrap();
+        }
+        let out = std::process::Command::new("sh")
+            .args(["-c", &script(esp.to_str().unwrap(), Base::Fedora), "sh"])
+            .args([&boot, &dir.join("modules")])
+            .status();
+        assert!(out.unwrap().success());
+        assert_eq!(fs::read_to_string(esp.join("initramfs-linux.img")).unwrap(), "image 7.3.11-300.fc45.x86_64");
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(numbers("6.12.122+deb13-amd64") > numbers("6.9.200+deb13-amd64"));
+    }
+}

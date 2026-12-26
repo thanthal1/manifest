@@ -82,7 +82,7 @@ pub fn set_up() -> bool {
 /// Before the boot loader is installed: sbctl and its key.
 pub fn prepare(ctx: &Ctx) -> Result<()> {
     println!("  · Secure Boot: starting through shim, signed with this computer's own key");
-    crate::pacman::ensure(&TOOLS, ctx)?;
+    crate::packages::ensure(&TOOLS, ctx)?;
     ctx.shell(&format!("[ -s {KEY} ] || sbctl create-keys"), true)
 }
 
@@ -249,18 +249,10 @@ sync -f "$ours"
 mv -f "$ours/mmx64.new" "$ours/mmx64.efi"
 mv -f "$ours/loader.new" "$ours/grubx64.efi"
 mv -f "$ours/shimx64.new" "$ours/shimx64.efi"
-if [ -d /sys/firmware/efi/efivars ] && command -v efibootmgr >/dev/null; then
-    id=$(findmnt -nro PARTUUID "$esp") dev=$(findmnt -nvro SOURCE "$esp")
-    if [ -n "$id" ] && ! efibootmgr -v | grep -i "$id" | grep -qi 'ManifestOS.*shimx64\.efi'; then
-        efibootmgr -v | grep -i "$id" | sed -n 's/^Boot\([0-9A-Fa-f]\{{4\}}\)[* ] *\(ManifestOS\|Linux Boot Manager\)[[:space:]].*/\1/p' |
-            while read -r n; do efibootmgr -q -b "$n" -B; done
-        efibootmgr -q -c -d "/dev/$(lsblk -ndo PKNAME "$dev")" -p "$(cat "/sys/class/block/${{dev##*/}}/partition")" \
-            -L ManifestOS -l '\EFI\ManifestOS\shimx64.efi' ||
-            echo '  · note: this computer took no boot entry for Manifest OS. It starts from the disk itself'
-    fi
-fi"#,
+{entry}"#,
         esp = quote(esp),
         unpack = unpack(),
+        entry = crate::boot::firmware_entry(esp, "EFI/ManifestOS/shimx64.efi"),
     )
 }
 

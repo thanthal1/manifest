@@ -465,6 +465,14 @@ fn refuse_if_run_via_sudo(cmd: &str) -> Result<()> {
     Ok(())
 }
 
+fn only_on_arch(cmd: &str) -> Result<()> {
+    let base = manifest::base::Base::here();
+    if base != manifest::base::Base::Arch {
+        anyhow::bail!("`manifest {cmd}` gets packages from the AUR, which is Arch's. This system is built on {}.", base.name());
+    }
+    Ok(())
+}
+
 fn run() -> Result<()> {
     match Cli::parse().command {
         Command::Install {
@@ -483,11 +491,13 @@ fn run() -> Result<()> {
             StrataAction::Remove { name, dry_run, yes } => strata_remove(&name, dry_run, yes),
         },
         Command::Paru => {
+            only_on_arch("paru")?;
             refuse_if_run_via_sudo("paru")?;
             let ctx = Ctx::new(false);
             pacman::bootstrap_paru(&ctx)
         }
         Command::Android => {
+            only_on_arch("android")?;
             refuse_if_run_via_sudo("android")?;
             let ctx = Ctx::new(false);
             android::apply(&manifest::manifest::Android::default(), &ctx)

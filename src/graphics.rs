@@ -12,6 +12,7 @@
 //! nouveau drives every card at least well enough for a desktop, so a driver
 //! that can't be installed, or whose module doesn't build, is taken off again.
 
+use crate::base::Base;
 use crate::exec::Ctx;
 use crate::kernel::Kernel;
 use crate::manifest::Manifest;
@@ -178,7 +179,10 @@ pub fn packages(manifest: &Manifest, kernel: &Kernel) -> Vec<String> {
 
 /// `hybrid`: another GPU draws the desktop, and this one is asked for by app.
 fn packages_for(manifest: &Manifest, kernel: &Kernel, hybrid: bool) -> Vec<String> {
-    let Some(driver) = manifest.system.nvidia.as_deref().and_then(Driver::named) else { return Vec::new() };
+    let Some(mut driver) = manifest.system.nvidia.as_deref().and_then(Driver::named) else { return Vec::new() };
+    if manifest.base.distro != Base::Arch {
+        driver = Driver::Nouveau;
+    }
     let multilib = multilib(manifest, kernel);
     let mut out: Vec<&str> = Vec::new();
     match driver {
@@ -217,6 +221,10 @@ const SWITCHEROO: &str = "switcheroo-control.service";
 /// Vulkan or OpenGL driver of whatever kind, and pacman would pick one itself.
 pub fn apply(manifest: &Manifest, kernel: &Kernel, ctx: &Ctx) -> Result<()> {
     let Some(driver) = manifest.system.nvidia.as_deref().and_then(Driver::named) else { return Ok(()) };
+    if ctx.base != Base::Arch {
+        println!("  · NVIDIA: nouveau, the open driver in the kernel. NVIDIA's own can only be set up on an Arch base yet");
+        return crate::packages::ensure(nouveau(false), ctx);
+    }
     println!("  · NVIDIA: {}", driver.key());
     let packages = packages(manifest, kernel);
     if driver != Driver::Nouveau {
@@ -235,7 +243,7 @@ pub fn apply(manifest: &Manifest, kernel: &Kernel, ctx: &Ctx) -> Result<()> {
     remove(&nvidias, ctx)?;
     ctx.sudo("rm", &["-f", MODPROBE_CONF, LOAD_CONF])?;
     // Without it, Vulkan runs on the CPU: slow, not broken.
-    if let Err(e) = pacman::ensure(nouveau(multilib(manifest, kernel)), ctx) {
+    if let Err(e) = crate::packages::ensure(nouveau(multilib(manifest, kernel)), ctx) {
         println!("  · warning: couldn't install nouveau's Vulkan driver ({e:#}). Skipping.");
     }
     Ok(())

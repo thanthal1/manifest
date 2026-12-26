@@ -16,6 +16,7 @@
 //! session that doesn't exist at `manifest install` time (root, no display):
 //! install-time work here, session-dependent work in a guarded first-login hook.
 
+use crate::base::Base;
 use crate::exec::Ctx;
 use crate::manifest::Android;
 use anyhow::Result;
@@ -513,6 +514,10 @@ done
 pub fn refresh_file_handlers(ctx: &Ctx) -> Result<()> { write_mime(ctx) }
 
 fn write_mime(ctx: &Ctx) -> Result<()> {
+    if ctx.base != Base::Arch {
+        // Waydroid, Wine and the Windows VM are only set up on Arch.
+        return write_mime_defaults(ctx);
+    }
     println!("  · registering .apk/.apkm/.apks/.xapk → open with Waydroid");
     ctx.write_root(MIME_XML, mime_xml())?;
     // As pacman's own hook does it: with a sync for each of a thousand files it
@@ -550,7 +555,13 @@ pub fn write_mime_defaults_pub(ctx: &Ctx) -> Result<()> { write_mime_defaults(ct
 fn write_mime_defaults(ctx: &Ctx) -> Result<()> {
     println!("  · making them the default for package files (merged into {MIMEAPPS})");
     let existing = std::fs::read_to_string(MIMEAPPS).unwrap_or_default();
-    ctx.write_root(MIMEAPPS, &merge_mimeapps(&existing, default_associations()))
+    ctx.write_root(MIMEAPPS, &merge_mimeapps(&existing, &associations_on(ctx.base)))
+}
+
+/// Those of them that `base` has the handler for.
+fn associations_on(base: Base) -> Vec<(&'static str, &'static str)> {
+    let there = |handler: &str| base == Base::Arch || handler == "manifest-strata-install.desktop";
+    default_associations().iter().copied().filter(|(_, handler)| there(handler)).collect()
 }
 
 /// The MIME type → handler `.desktop` mappings we own.

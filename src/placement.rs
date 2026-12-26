@@ -9,12 +9,15 @@
 //! The manifest itself is left as it was written: what a diff, the history or a
 //! front-end shows is what someone put there.
 
+use crate::base::Base;
 use crate::manifest::{Manifest, Stratum};
 use crate::strata;
 use anyhow::{bail, Result};
 
-/// The distribution `packages` without a prefix come from.
-pub const HOST: &str = "arch";
+/// The distribution `packages` without a prefix come from, on this system.
+pub fn host() -> &'static str {
+    Base::here().key()
+}
 
 /// The manifest's own packages that the host's package manager installs.
 pub fn on_host(manifest: &Manifest) -> Vec<String> {
@@ -30,7 +33,7 @@ pub fn on_host(manifest: &Manifest) -> Vec<String> {
 }
 
 fn is_host(manifest: &Manifest, from: &str) -> bool {
-    same(from, HOST) && !manifest.strata.iter().any(|s| same(&s.name, from))
+    same(from, manifest.base.distro.key()) && !manifest.strata.iter().any(|s| same(&s.name, from))
 }
 
 fn same(a: &str, b: &str) -> bool {

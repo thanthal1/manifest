@@ -10,6 +10,7 @@
 //! CUPS starts when something first prints and only this computer can reach it.
 //! Whoever is in `wheel` may add and change printers.
 
+use crate::base::Base;
 use crate::exec::Ctx;
 use crate::manifest::Manifest;
 use anyhow::Result;
@@ -70,6 +71,10 @@ pub fn apply(printing: Printing, ctx: &Ctx) -> Result<()> {
     match printing {
         Printing::Set(true) => {
             println!("  · printing: on");
+            if ctx.base == Base::Debian {
+                // Its CUPS asks for this group where Arch's asks for `wheel`.
+                ctx.shell("for u in $(getent group sudo | cut -d: -f4 | tr , ' '); do usermod -aG lpadmin \"$u\"; done", true)?;
+            }
             let now = std::fs::read_to_string(NSSWITCH).unwrap_or_default();
             match with_mdns(&now) {
                 Some(new) => ctx.write_root(NSSWITCH, &new),
@@ -117,7 +122,8 @@ pub fn capture(installed: &[String]) -> Option<Vec<String>> {
 }
 
 fn capture_on(installed: &[String], enabled: bool) -> Option<Vec<String>> {
-    if !enabled || !PACKAGES.iter().all(|p| installed.iter().any(|i| i == p)) {
+    let ours = Base::here().need(&PACKAGES).unwrap_or_default();
+    if !enabled || !ours.iter().all(|p| installed.iter().any(|i| i == p)) {
         return None;
     }
     let ours = |p: &String| {

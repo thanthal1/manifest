@@ -103,6 +103,7 @@ fn go(raw: &str, answers: &Map<String, Value>, open: Open) -> Result<Loaded> {
     // drop `when`-gated files that don't apply, evaluated against survey/
     // variable answers plus auto-detected hardware (gpu/cpu/virt/firmware).
     let mut facts = conditions::Facts::detect(&manifest.detect);
+    facts.overlay([("base".to_string(), manifest.base.distro.key().to_string())]);
     facts.overlay(answered.own_pairs());
     facts.mark_lists(answered.lists());
     conditions::resolve(&mut manifest, &facts);

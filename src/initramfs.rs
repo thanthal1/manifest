@@ -12,6 +12,7 @@
 
 use anyhow::Result;
 
+use crate::base::Base;
 use crate::exec::Ctx;
 
 /// A hook here goes before Arch's own of the same name, and one that names
@@ -29,12 +30,47 @@ pub fn hold(root: &str, ctx: &Ctx) -> Result<()> {
 /// Do what was held, if anything was: Arch's own script puts every kernel in
 /// /boot and builds what goes with it.
 pub(crate) fn release(ctx: &Ctx) -> Result<()> {
-    ctx.shell(&release_script(""), true)
+    match ctx.base {
+        Base::Arch => ctx.shell(&release_script(""), true),
+        Base::Debian => ctx.shell(DEBIAN_RELEASE, true),
+        Base::Fedora => ctx.shell(&fedora_release(), true),
+    }
 }
+
+/// Debian's base is installed without any ([`crate::apt::build`]), and until a
+/// kernel has one, nothing makes one for it.
+const DEBIAN_RELEASE: &str = "for k in /boot/vmlinuz-*; do v=${k#/boot/vmlinuz-}; \
+    [ ! -e \"$k\" ] || [ -s \"/boot/initrd.img-$v\" ] || update-initramfs -c -k \"$v\" || exit 1; done";
+
+/// Fedora's is installed with dracut switched off ([`crate::dnf::build`]). What
+/// runs it is what its kernel packages run: it goes to the boot loader too.
+fn fedora_release() -> String {
+    format!(
+        "[ -L {hook} ] || exit 0\nrm {hook}\ncat > {hook} <<'END'\n{FEDORA_BUILD}END\nchmod 755 {hook}\necho '  · building the initramfs, now that everything it needs is there'\n{FEDORA_REBUILD}",
+        hook = crate::dnf::HELD
+    )
+}
+
+/// What builds a kernel's initramfs on Fedora, in place of dracut's own script.
+/// That one gives dracut an empty name before the image's, and dracut takes the
+/// empty one: with systemd-boot there, it then writes to a folder on the EFI
+/// partition that nobody made.
+const FEDORA_BUILD: &str = r#"#!/bin/sh
+# Managed by manifest: builds or removes a kernel's initramfs.
+image="/boot/initramfs-$2.img"
+case "$1" in
+    add) exec dracut -f --kver "$2" "$image" ;;
+    remove) exec rm -f "$image" ;;
+esac
+"#;
+
+/// Every kernel's initramfs anew, on Fedora.
+pub(crate) const FEDORA_REBUILD: &str =
+    "for d in /usr/lib/modules/*/; do v=$(basename \"$d\"); [ ! -e \"$d/vmlinuz\" ] || kernel-install add \"$v\" \"$d/vmlinuz\" || exit 1; done";
 
 /// Shell that is true while the initramfs is held.
 pub(crate) fn held() -> String {
-    held_in("")
+    format!("{{ {} || [ -L {} ]; }}", held_in(""), crate::dnf::HELD)
 }
 
 fn held_in(root: &str) -> String {
