@@ -1199,7 +1199,8 @@ pub struct Boot {
     /// Extra kernel command-line parameters, e.g. ["quiet", "nvidia_drm.modeset=1"].
     #[serde(default)]
     pub cmdline: Vec<String>,
-    /// Boot menu timeout in seconds.
+    /// How many seconds the boot menu waits. Left out: 1, or longer with another
+    /// system to pick (5 with GRUB, 3 with systemd-boot).
     pub timeout: Option<u32>,
     /// List the other systems on this computer (Windows, another Linux) in the
     /// boot menu. GRUB only: systemd-boot lists what shares its EFI partition,

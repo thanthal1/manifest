@@ -170,6 +170,9 @@ are resolved automatically.
   loader (`EFI/BOOT/BOOTX64.EFI`), so the disk boots in another computer or
   after the firmware loses its settings. Another system's fallback on a shared
   EFI partition is left alone.
+- **`timeout`**: how many seconds the menu waits. Left out, it's 1, or longer when
+  there's another system to pick: 5 with GRUB, 3 with systemd-boot. With
+  systemd-boot, holding Space while the computer starts opens the menu too.
 - **`other_systems`** (grub): finds the other systems on this computer with
   `os-prober` and lists them in the menu, which then waits at least 5 seconds.
   `false` stops listing them. systemd-boot lists only what shares its own EFI

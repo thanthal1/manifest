@@ -110,7 +110,7 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, name: &str, fw: Firmware, ctx: &Ct
     crate::initramfs::release(ctx)?;
 
     let entry_id = format!("manifest-{}", kernel.package);
-    let timeout = boot.timeout.unwrap_or(3);
+    let timeout = systemd_boot_wait(boot, lists_windows(&boot.esp, ctx));
     let loader_conf =
         format!("default {entry_id}.conf\ntimeout {timeout}\nconsole-mode keep\neditor no\n");
     ctx.write_root(&format!("{}/loader/loader.conf", boot.esp), &loader_conf)?;
@@ -225,12 +225,11 @@ fn grub(boot: &Boot, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
     // Brand the boot menu — the grub package ships GRUB_DISTRIBUTOR="Arch".
     ctx.sudo("sed", &["-i", &set_quoted("GRUB_DISTRIBUTOR", name), "/etc/default/grub"])?;
 
-    if let Some(t) = menu_wait(boot) {
-        if Some(t) != boot.timeout {
-            println!("  · the boot menu waits {t} seconds, so there's time to pick another system");
-        }
-        ctx.shell(&grub_setting("GRUB_TIMEOUT", &t.to_string()), true)?;
+    let wait = grub_wait(boot);
+    if boot.timeout.is_some_and(|t| t != wait) {
+        println!("  · the boot menu waits {wait} seconds, so there's time to pick another system");
     }
+    ctx.shell(&grub_setting("GRUB_TIMEOUT", &wait.to_string()), true)?;
     // GRUB 2.16 lists the firmware's own boot entries too, whatever is said about
     // other systems: Windows a second time, this very system, the network card.
     ctx.shell(&grub_setting("GRUB_DISABLE_BOOTNEXT", "true"), true)?;
@@ -284,7 +283,6 @@ pub fn forget(dropped: &[crate::diff::Dropped], ctx: &Ctx) -> Result<()> {
     }
     for d in dropped {
         let (key, value) = match d.category.as_str() {
-            crate::diff::BOOT_WAIT => ("GRUB_TIMEOUT", "5"),
             crate::diff::KERNEL_OPTIONS => ("GRUB_CMDLINE_LINUX_DEFAULT", "\"loglevel=3 quiet\""),
             crate::diff::OTHER_SYSTEMS => ("GRUB_DISABLE_OS_PROBER", "true"),
             _ => continue,
@@ -303,12 +301,29 @@ fn set_quoted(key: &str, text: &str) -> String {
     format!("s|^{key}=.*|{key}=\"{escaped}\"|")
 }
 
-/// How long the menu waits. One that never shows can't start another system.
-fn menu_wait(boot: &Boot) -> Option<u32> {
-    match boot.timeout {
-        Some(t) if t < 5 && boot.other_systems == Some(true) => Some(5),
-        t => t,
+/// How long the menu waits when the manifest doesn't say and there's no other
+/// system to pick. Holding a key opens it too, but not every keyboard is ready
+/// that early.
+const WAIT_ALONE: u32 = 1;
+
+/// How long GRUB's menu waits. One that never shows can't start another system.
+fn grub_wait(boot: &Boot) -> u32 {
+    match (boot.timeout, boot.other_systems == Some(true)) {
+        (t, true) => t.unwrap_or(5).max(5),
+        (t, false) => t.unwrap_or(WAIT_ALONE),
     }
+}
+
+/// How long systemd-boot's menu waits. It lists a Windows on its own EFI
+/// partition (`windows`) whether or not the manifest mentions one.
+fn systemd_boot_wait(boot: &Boot, windows: bool) -> u32 {
+    let others = windows || boot.other_systems == Some(true);
+    boot.timeout.unwrap_or(if others { 3 } else { WAIT_ALONE })
+}
+
+fn lists_windows(esp: &str, ctx: &Ctx) -> bool {
+    let loader = format!("{}/EFI/Microsoft/Boot/bootmgfw.efi", esp.trim_end_matches('/'));
+    !ctx.dry_run && ctx.output(true, "test", &["-e", &loader]).is_ok()
 }
 
 /// Set `key` in /etc/default/grub, where it may be missing or commented out.
@@ -428,12 +443,22 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_with_other_systems_can_be_seen() {
-        let wait = |json: &str| menu_wait(&serde_json::from_str(json).unwrap());
-        assert_eq!(wait(r#"{"loader":"grub","timeout":0}"#), Some(0));
-        assert_eq!(wait(r#"{"loader":"grub","timeout":0,"other_systems":true}"#), Some(5));
-        assert_eq!(wait(r#"{"loader":"grub","timeout":9,"other_systems":true}"#), Some(9));
-        assert_eq!(wait(r#"{"loader":"grub","other_systems":true}"#), None);
+    fn the_menu_waits_longer_with_another_system_to_pick() {
+        let boot = |rest: &str| serde_json::from_str::<Boot>(&format!(r#"{{"loader":"x"{rest}}}"#)).unwrap();
+        // What the manifest says, then GRUB's wait and systemd-boot's.
+        for (rest, grub, systemd) in [
+            ("", 1, 1),
+            (r#","other_systems":false"#, 1, 1),
+            (r#","other_systems":true"#, 5, 3),
+            (r#","timeout":0"#, 0, 0),
+            (r#","timeout":9"#, 9, 9),
+            (r#","timeout":0,"other_systems":true"#, 5, 0),
+            (r#","timeout":9,"other_systems":true"#, 9, 9),
+        ] {
+            assert_eq!((grub_wait(&boot(rest)), systemd_boot_wait(&boot(rest), false)), (grub, systemd), "{rest}");
+        }
+        assert_eq!(systemd_boot_wait(&boot(""), true), 3);
+        assert_eq!(systemd_boot_wait(&boot(r#","timeout":0"#), true), 0);
     }
 
     #[test]
