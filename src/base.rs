@@ -23,10 +23,12 @@ pub enum Base {
     #[default]
     Arch,
     Debian,
+    Ubuntu,
     Fedora,
+    OpenSuse,
 }
 
-pub const ALL: &[Base] = &[Base::Arch, Base::Debian, Base::Fedora];
+pub const ALL: &[Base] = &[Base::Arch, Base::Debian, Base::Ubuntu, Base::Fedora, Base::OpenSuse];
 
 /// What `base` says: `"debian"`, or with the release and the mirror too.
 #[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
@@ -81,7 +83,18 @@ impl Base {
         match self {
             Base::Arch => "arch",
             Base::Debian => "debian",
+            Base::Ubuntu => "ubuntu",
             Base::Fedora => "fedora",
+            Base::OpenSuse => "opensuse",
+        }
+    }
+
+    /// What it says it's like, for programs that look for a distro they know.
+    pub fn family(self) -> &'static str {
+        match self {
+            Base::Ubuntu => "ubuntu debian",
+            Base::OpenSuse => "opensuse suse",
+            base => base.key(),
         }
     }
 
@@ -90,7 +103,9 @@ impl Base {
         match self {
             Base::Arch => "Arch",
             Base::Debian => "Debian",
+            Base::Ubuntu => "Ubuntu",
             Base::Fedora => "Fedora",
+            Base::OpenSuse => "openSUSE",
         }
     }
 
@@ -105,9 +120,12 @@ impl Base {
     /// `dpkg` package with a folder of its own.
     pub fn at(root: &Path) -> Base {
         if root.join("var/lib/dpkg/info/base-files.list").exists() {
-            Base::Debian
+            // Not os-release, which `branding` writes.
+            if root.join("etc/dpkg/origins/ubuntu").exists() { Base::Ubuntu } else { Base::Debian }
         } else if root.join("etc/yum.repos.d/fedora.repo").exists() {
             Base::Fedora
+        } else if root.join("usr/lib/zypp").is_dir() && root.join("etc/zypp/repos.d").is_dir() {
+            Base::OpenSuse
         } else {
             Base::Arch
         }
@@ -117,8 +135,8 @@ impl Base {
     /// most distros do.
     pub fn administrators(self) -> &'static str {
         match self {
-            Base::Arch | Base::Fedora => "wheel",
-            Base::Debian => "sudo",
+            Base::Arch | Base::Fedora | Base::OpenSuse => "wheel",
+            Base::Debian | Base::Ubuntu => "sudo",
         }
     }
 
@@ -128,7 +146,7 @@ impl Base {
     pub fn esp(self) -> &'static str {
         match self {
             Base::Arch => "/boot",
-            Base::Debian | Base::Fedora => "/boot/efi",
+            Base::Debian | Base::Ubuntu | Base::Fedora | Base::OpenSuse => "/boot/efi",
         }
     }
 
@@ -136,18 +154,36 @@ impl Base {
     /// none if it's part of something every system has. `None` if this base
     /// doesn't have it.
     pub fn named(self, package: &str) -> Option<Vec<&str>> {
-        match self.names().iter().find(|(arch, _)| *arch == package) {
+        match self.names().find(|(arch, _)| *arch == package) {
             Some((_, here)) => (*here != NOT_THERE).then(|| here.split_whitespace().collect()),
             None => Some(vec![package]),
         }
     }
 
-    fn names(self) -> &'static [(&'static str, &'static str)] {
+    /// The release a new system gets when the manifest doesn't say.
+    fn release(self) -> &'static str {
         match self {
-            Base::Arch => &[],
-            Base::Debian => DEBIAN,
-            Base::Fedora => FEDORA,
+            Base::Arch => "",
+            Base::Debian | Base::Ubuntu => crate::apt::archive(self).suite,
+            Base::Fedora => crate::dnf::RELEASE,
+            Base::OpenSuse => crate::zypp::EDITION,
         }
+    }
+
+    /// Whether its packages are Debian's kind, which [`crate::apt`] handles.
+    pub fn apt(self) -> bool {
+        matches!(self, Base::Debian | Base::Ubuntu)
+    }
+
+    fn names(self) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+        let (own, rest): (&[_], &[_]) = match self {
+            Base::Arch => (&[], &[]),
+            Base::Debian => (&[], DEBIAN),
+            Base::Ubuntu => (UBUNTU, DEBIAN),
+            Base::Fedora => (&[], FEDORA),
+            Base::OpenSuse => (&[], OPENSUSE),
+        };
+        own.iter().chain(rest.iter().filter(move |(arch, _)| own.iter().all(|(other, _)| other != arch)))
     }
 
     /// [`Base::named`] for many, where one that this base doesn't have is an error.
@@ -185,10 +221,13 @@ pub fn check(manifest: &Manifest) -> Result<()> {
     }
     let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if let Some(s) = suite.as_deref().filter(|s| !word(s)) {
-        bail!("`base`: `{s}` isn't the name of a release, like `{}`", if *distro == Base::Fedora { crate::dnf::RELEASE } else { crate::apt::SUITE });
+        bail!("`base`: `{s}` isn't the name of a release, like `{}`", distro.release());
     }
     if let Some(s) = suite.as_deref().filter(|s| *distro == Base::Fedora && !s.chars().all(|c| c.is_ascii_digit())) {
         bail!("`base`: Fedora's releases are numbers, like `{}`, not `{s}`", crate::dnf::RELEASE);
+    }
+    if let Some(s) = suite.as_deref().filter(|s| *distro == Base::OpenSuse && *s != crate::zypp::EDITION) {
+        bail!("`base`: only openSUSE's `{}` works yet, not `{s}`", crate::zypp::EDITION);
     }
     if let Some(m) = mirror {
         let address = m.starts_with("https://") || m.starts_with("http://");
@@ -205,19 +244,20 @@ pub fn check(manifest: &Manifest) -> Result<()> {
         (repos.multilib, "`repos.multilib`"),
         (repos.cachyos || repos.cachy_optimized_packages, "`repos.cachyos`"),
         (!repos.rolling.is_empty(), "`repos.rolling`"),
-        (manifest.boot.as_ref().is_some_and(|b| b.secure_boot == Some(true)), "`boot.secure_boot`"),
+        (manifest.boot.as_ref().is_some_and(|b| b.secure_boot == Some(true) && b.loader == "grub"), "`boot.secure_boot` with GRUB"),
         (manifest.android.is_some(), "`android`"),
         (manifest.windows.as_ref().is_some_and(|w| !w.is_empty()), "`windows`"),
     ];
     let these: Vec<&str> = only_arch.iter().filter(|(asked, _)| *asked).map(|(_, what)| *what).collect();
-    if *distro == Base::Fedora && repos.snapshot.is_some() {
-        bail!("`repos.snapshot`: Fedora keeps no archive by day. Leave it out, and use `manifest restore-versions` or restore points to go back");
+    if matches!(distro, Base::Fedora | Base::OpenSuse) && repos.snapshot.is_some() {
+        let keeps = if *distro == Base::Fedora { "no archive by day" } else { "only the last few weeks" };
+        bail!("`repos.snapshot`: {} keeps {keeps}. Leave it out, and use `manifest restore-versions` or restore points to go back", distro.name());
     }
     if !these.is_empty() {
-        bail!("this doesn't work on a {} base yet, only on Arch: {}", distro.name(), these.join(", "));
+        bail!("this doesn't work with {} as the base yet, only on Arch: {}", distro.name(), these.join(", "));
     }
     if let Some(boot) = manifest.boot.as_ref().filter(|b| b.esp.trim_end_matches('/') == "/boot") {
-        bail!("`boot.esp` can't be {} on a {} base: mount the EFI partition at {}", boot.esp, distro.name(), distro.esp());
+        bail!("`boot.esp` can't be {} with {} as the base: mount the EFI partition at {}", boot.esp, distro.name(), distro.esp());
     }
     Ok(())
 }
@@ -257,6 +297,8 @@ const DEBIAN: &[(&str, &str)] = &[
     ("amd-ucode", "amd64-microcode"),
     ("zram-generator", "systemd-zram-generator"),
     ("networkmanager", "network-manager"),
+    // sbctl, and what it does by other means where it isn't packaged.
+    ("sbctl", "sbsigntool openssl libarchive-tools"),
     ("base-devel", "build-essential"),
     ("systemd-boot", "systemd-boot-tools systemd-boot-efi"),
     ("grub", "grub-common grub2-common"),
@@ -308,6 +350,16 @@ const DEBIAN: &[(&str, &str)] = &[
     ("python-pyxdg", "python3-xdg"),
 ];
 
+/// Where Ubuntu 26.04 differs from that.
+const UBUNTU: &[(&str, &str)] = &[
+    ("linux", "linux-image-generic"),
+    ("linux-headers", "linux-headers-generic"),
+    ("linux-firmware", "linux-firmware firmware-sof-signed"),
+    // Its Mesa has the video drivers in it. A package by their name came later.
+    ("mesa", "libgl1-mesa-dri libegl-mesa0 libglx-mesa0"),
+    ("hyprland", "hyprland"),
+];
+
 /// The same for Fedora 45.
 const FEDORA: &[(&str, &str)] = &[
     // The system.
@@ -322,6 +374,7 @@ const FEDORA: &[(&str, &str)] = &[
     ("intel-ucode", "microcode_ctl"),
     ("amd-ucode", "amd-ucode-firmware"),
     ("networkmanager", "NetworkManager NetworkManager-wifi"),
+    ("sbctl", "sbsigntools openssl bsdtar"),
     ("base-devel", "gcc gcc-c++ make patch"),
     ("git", "git-core"),
     ("systemd-boot", "systemd-boot-unsigned"),
@@ -369,6 +422,64 @@ const FEDORA: &[(&str, &str)] = &[
     ("python-pyxdg", "python3-pyxdg"),
 ];
 
+/// openSUSE Tumbleweed's.
+const OPENSUSE: &[(&str, &str)] = &[
+    // The system.
+    ("linux", "kernel-default"),
+    ("linux-headers", "kernel-default-devel"),
+    ("linux-firmware", "kernel-firmware-all sof-firmware"),
+    ("intel-ucode", "ucode-intel"),
+    ("amd-ucode", "ucode-amd"),
+    ("btrfs-progs", "btrfsprogs"),
+    ("networkmanager", "NetworkManager"),
+    ("sbctl", "sbctl openssl bsdtar"),
+    ("mokutil", "mokutil"),
+    ("base-devel", "gcc gcc-c++ make patch"),
+    ("git", "git-core"),
+    ("grub", "grub2 grub2-common"),
+    // Every desktop's.
+    ("pipewire-pulse", "pipewire-pulseaudio"),
+    ("bluez-utils", "bluez"),
+    ("noto-fonts", "google-noto-sans-fonts google-noto-sans-mono-fonts google-noto-serif-fonts"),
+    ("noto-fonts-emoji", "google-noto-coloremoji-fonts"),
+    ("ttf-dejavu", "dejavu-fonts"),
+    ("mesa", "Mesa Mesa-dri Mesa-libEGL1 Mesa-libGL1 libgbm1 Mesa-libva"),
+    ("vulkan-icd-loader", "libvulkan1"),
+    ("vulkan-swrast", "libvulkan_lvp"),
+    ("vulkan-intel", "libvulkan_intel"),
+    ("vulkan-radeon", "libvulkan_radeon"),
+    ("vulkan-nouveau", "libvulkan_nouveau"),
+    ("xorg-server", "xorg-x11-server xf86-input-libinput"),
+    ("xorg-xinit", "xinit"),
+    ("xorg-xwayland", "xwayland"),
+    ("wl-clip-persist", NOT_THERE),
+    ("libinput-gestures", NOT_THERE),
+    // Login screens.
+    ("greetd-tuigreet", "tuigreet"),
+    ("ly", NOT_THERE),
+    // Desktops, by recipe.
+    ("plasma-meta", "plasma6-desktop plasma6-workspace plasma6-session plasma6-nm plasma6-pa powerdevil6 bluedevil6 kscreen6"),
+    ("xfce4", "xfce4-session xfce4-panel xfwm4 xfdesktop xfce4-settings xfce4-appfinder thunar"),
+    ("xfce4-goodies", "xfce4-notifyd xfce4-power-manager xfce4-pulseaudio-plugin xfce4-screenshooter xfce4-taskmanager"),
+    ("mate", "mate-desktop mate-session-manager mate-panel mate-control-center marco caja mate-settings-daemon mate-menus mate-notification-daemon"),
+    ("mate-extra", "mate-terminal mate-applets mate-media mate-screensaver mate-power-manager mate-screenshot mate-search-tool"),
+    ("lxqt", "lxqt-session lxqt-panel lxqt-config lxqt-themes lxqt-runner lxqt-notificationd lxqt-powermanagement pcmanfm-qt"),
+    ("lxde", "lxsession lxde-common lxpanel lxterminal openbox pcmanfm"),
+    ("cosmic-terminal", "cosmic-term"),
+    ("plasma-systemmonitor", "plasma6-systemmonitor"),
+    ("network-manager-applet", "NetworkManager-applet"),
+    ("qtile", NOT_THERE),
+    ("breeze-icons", "kf6-breeze-icons"),
+    ("deepin", NOT_THERE),
+    ("river", NOT_THERE),
+    ("tint2", NOT_THERE),
+    ("i3-wm", "i3"),
+    ("qt5-wayland", "libqt5-qtwayland"),
+    ("qt6-wayland", "qt6-wayland"),
+    ("xmonad-contrib", "ghc-xmonad-contrib"),
+    ("python-pyxdg", "python3-pyxdg"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,7 +496,7 @@ mod tests {
         let full = manifest(r#","base":{"distro":"debian","suite":"forky"}"#).unwrap().base;
         assert_eq!((full.distro, full.suite.as_deref()), (Base::Debian, Some("forky")));
         let e = format!("{:#}", manifest(r#","base":"gentoo""#).unwrap_err());
-        assert!(e.contains("`gentoo`") && e.contains("arch, debian, fedora"), "{e}");
+        assert!(e.contains("`gentoo`") && e.contains("arch, debian, ubuntu, fedora, opensuse"), "{e}");
         assert!(manifest(r#","base":{"distro":"debian","release":"13"}"#).is_err());
         // The EFI partition is where the base wants it, unless the manifest says.
         let esp = |rest: &str| manifest(rest).unwrap().boot.unwrap().esp;
@@ -416,8 +527,9 @@ mod tests {
         assert_eq!(Base::Arch.need(&["linux", "mesa"]).unwrap(), ["linux", "mesa"]);
         assert_eq!(Base::Debian.need(&["linux", "git"]).unwrap(), ["linux-image-amd64", "git"]);
         assert_eq!(Base::Debian.need(&["vulkan-intel", "vulkan-swrast"]).unwrap(), ["mesa-vulkan-drivers"]);
+        assert_eq!(Base::Ubuntu.need(&["linux", "gdm"]).unwrap(), ["linux-image-generic", "gdm3"]);
         assert!(Base::Debian.need(&["hyprland"]).unwrap_err().to_string().contains("no `hyprland`"));
-        for names in ALL.iter().map(|b| b.names()) {
+        for names in [DEBIAN, UBUNTU, FEDORA, OPENSUSE] {
             for (i, (arch, here)) in names.iter().enumerate() {
                 assert!(!here.trim().is_empty(), "{arch}");
                 assert!(names[..i].iter().all(|(other, _)| other != arch), "{arch} is there twice");
@@ -443,13 +555,14 @@ mod tests {
         }
         let mut asked: Vec<String> = match base {
             Base::Arch => &[][..],
-            Base::Debian => crate::apt::BASE_PACKAGES,
+            Base::Debian | Base::Ubuntu => crate::apt::BASE_PACKAGES,
             Base::Fedora => crate::dnf::BASE_PACKAGES,
+            Base::OpenSuse => crate::zypp::BASE_PACKAGES,
         }
         .iter()
         .map(|p| p.to_string())
         .collect();
-        asked.extend(base.names().iter().filter(|(_, d)| *d != NOT_THERE).flat_map(|(_, d)| d.split_whitespace()).map(String::from));
+        asked.extend(base.names().filter(|(_, d)| *d != NOT_THERE).flat_map(|(_, d)| d.split_whitespace()).map(String::from));
         for r in crate::desktop::catalog() {
             let m = manifest(&format!(r#","base":"{}","desktop":"{}""#, base.key(), r.key)).unwrap();
             match crate::desktop::resolve(&m) {

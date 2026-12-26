@@ -35,7 +35,7 @@ pub fn apply(system: &System, ctx: &Ctx) -> Result<()> {
     // An explicit console keymap wins over the one the layout suggests.
     match (&system.keymap, &system.keyboard) {
         // Its console takes the same layout as its desktops, and only one.
-        (_, Some(layout)) if ctx.base == Base::Debian => set_console_layout(layout, ctx)?,
+        (_, Some(layout)) if ctx.base.apt() => set_console_layout(layout, ctx)?,
         (Some(keymap), _) => set_keymap(keymap, ctx)?,
         (None, Some(layout)) => match console_keymap_for(layout, &read_kbd_model_map()) {
             Some(keymap) => set_keymap(&keymap, ctx)?,
@@ -181,10 +181,10 @@ pub fn current_locale() -> Option<String> {
 /// Enable the locale in /etc/locale.gen, generate it, and set it as LANG.
 fn set_locale(locale: &str, ctx: &Ctx) -> Result<()> {
     println!("  · locale: {locale}");
-    if ctx.base == Base::Fedora {
-        // Its locales are made already, with a package for each language.
+    if matches!(ctx.base, Base::Fedora | Base::OpenSuse) {
+        // Its locales are made already, on Fedora with a package for each language.
         let language = locale.split(['_', '.', '@']).next().unwrap_or(locale);
-        if !matches!(language, "C" | "POSIX") {
+        if ctx.base == Base::Fedora && !matches!(language, "C" | "POSIX") {
             crate::dnf::ensure(&[format!("glibc-langpack-{language}")], ctx)?;
         }
         return ctx.write_root("/etc/locale.conf", &format!("LANG={locale}\n"));
@@ -270,7 +270,7 @@ fn set_console_layout(layout: &str, ctx: &Ctx) -> Result<()> {
 /// Set the console (TTY) keymap.
 fn set_keymap(keymap: &str, ctx: &Ctx) -> Result<()> {
     println!("  · keymap: {keymap}");
-    if ctx.base == Base::Debian {
+    if ctx.base.apt() {
         return match layout_for(keymap, &read_kbd_model_map()) {
             Some(layout) => set_console_layout(&layout, ctx),
             None => {
@@ -300,11 +300,11 @@ fn rebuild_initramfs_for_keymap(ctx: &Ctx) -> Result<()> {
          if [ -d /etc/dracut.conf.d ]; then\n\
          grep -qs '^[^#]' /etc/crypttab || exit 0\n\
          echo '  · rebuilding the initramfs: it asks for the disk passphrase with this keymap'\n\
-         {fedora}\nexit 0\nfi\n\
+         {dracut}\nexit 0\nfi\n\
          command -v mkinitcpio >/dev/null || exit 0\n\
          grep -qsE '^[^#]*encrypt' /etc/mkinitcpio.conf /etc/mkinitcpio.conf.d/*.conf || exit 0\n\
          echo '  · rebuilding the initramfs: it asks for the disk passphrase with this keymap'\n\
-         mkinitcpio -P", fedora = crate::initramfs::FEDORA_REBUILD),
+         mkinitcpio -P", dracut = crate::initramfs::with_dracut(ctx.base)),
         true,
     )
 }

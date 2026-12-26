@@ -71,7 +71,7 @@ pub fn check_here(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
 
 /// Whether the archive of `base` has that day.
 pub fn exists(date: &str, base: &crate::base::Spec) -> Result<()> {
-    if base.distro == Base::Debian {
+    if base.distro.apt() {
         return crate::apt::exists(date, base);
     }
     let list = format!("{}/core.db", server(date).replace("$repo", "core").replace("$arch", "x86_64"));
@@ -96,8 +96,8 @@ pub(crate) fn ask(list: &str, whose: &str, date: &str) -> Result<()> {
 pub fn current() -> Option<String> {
     match Base::here() {
         Base::Arch => {}
-        Base::Debian => return crate::apt::day(),
-        Base::Fedora => return None,
+        Base::Debian | Base::Ubuntu => return crate::apt::day(),
+        Base::Fedora | Base::OpenSuse => return None,
     }
     let conf = std::fs::read_to_string(PACMAN_CONF).ok()?;
     conf.lines().any(|l| included(l) == Some(FILE)).then_some(())?;

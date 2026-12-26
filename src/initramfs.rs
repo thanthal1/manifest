@@ -32,8 +32,9 @@ pub fn hold(root: &str, ctx: &Ctx) -> Result<()> {
 pub(crate) fn release(ctx: &Ctx) -> Result<()> {
     match ctx.base {
         Base::Arch => ctx.shell(&release_script(""), true),
-        Base::Debian => ctx.shell(DEBIAN_RELEASE, true),
+        Base::Debian | Base::Ubuntu => ctx.shell(DEBIAN_RELEASE, true),
         Base::Fedora => ctx.shell(&fedora_release(), true),
+        Base::OpenSuse => ctx.shell(&format!("[ -e {0} ] || exit 0\nrm {0}\necho '  · building the initramfs, now that everything it needs is there'\n{OPENSUSE_REBUILD}", crate::zypp::HELD), true),
     }
 }
 
@@ -65,12 +66,22 @@ esac
 "#;
 
 /// Every kernel's initramfs anew, on Fedora.
-pub(crate) const FEDORA_REBUILD: &str =
+const FEDORA_REBUILD: &str =
     "for d in /usr/lib/modules/*/; do v=$(basename \"$d\"); [ ! -e \"$d/vmlinuz\" ] || kernel-install add \"$v\" \"$d/vmlinuz\" || exit 1; done";
+
+/// The same on openSUSE, whose packages do it with dracut alone.
+const OPENSUSE_REBUILD: &str =
+    "for d in /usr/lib/modules/*/; do v=$(basename \"$d\"); [ ! -e \"$d/vmlinuz\" ] || dracut -f --kver \"$v\" \"/boot/initrd-$v\" || exit 1; done\n\
+     [ ! -x /usr/local/bin/manifest-copy-kernel ] || /usr/local/bin/manifest-copy-kernel";
+
+/// Shell that builds every kernel's initramfs anew where dracut does it.
+pub(crate) fn with_dracut(base: Base) -> &'static str {
+    if base == Base::OpenSuse { OPENSUSE_REBUILD } else { FEDORA_REBUILD }
+}
 
 /// Shell that is true while the initramfs is held.
 pub(crate) fn held() -> String {
-    format!("{{ {} || [ -L {} ]; }}", held_in(""), crate::dnf::HELD)
+    format!("{{ {} || [ -L {} ] || [ -e {} ]; }}", held_in(""), crate::dnf::HELD, crate::zypp::HELD)
 }
 
 fn held_in(root: &str) -> String {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the engine's Fedora package:
+# Build the engine's package for Fedora and openSUSE:
 #
 #   packaging/build-rpm.sh OUTDIR                   the commit that's checked out
 #   packaging/build-rpm.sh --binary FILE OUTDIR     a program that's built already
@@ -50,7 +50,7 @@ Summary: Declare a complete Linux system in one file
 License: MIT
 URL: https://github.com/thanthal1/manifest
 AutoReqProv: no
-Requires: libc.so.6($glibc)(64bit), libgcc_s.so.1()(64bit), git-core, sudo, curl, libdnf5-plugin-actions
+Requires: libc.so.6($glibc)(64bit), libgcc_s.so.1()(64bit), git-core, sudo, curl, (libdnf5-plugin-actions if dnf5)
 
 %description
 Reads a manifest.json that says what a system is, and makes it so with one

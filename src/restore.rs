@@ -41,8 +41,9 @@ fn hook() -> &'static str {
 fn hook_for(base: Base) -> &'static str {
     match base {
         Base::Arch => "/etc/pacman.d/hooks/05-manifest-restore-point.hook",
-        Base::Debian => "/etc/apt/apt.conf.d/05manifest-restore-point",
+        Base::Debian | Base::Ubuntu => "/etc/apt/apt.conf.d/05manifest-restore-point",
         Base::Fedora => "/etc/dnf/libdnf5-plugins/actions.d/05-manifest-restore-point.actions",
+        Base::OpenSuse => "/usr/lib/zypp/plugins/commit/05-manifest-restore-point",
     }
 }
 
@@ -55,7 +56,7 @@ const KEEPS: &str = "Keeps: ";
 const BOOTS_FROM: &str = "EFI partition: ";
 /// The process that's changing the system and has made its restore point.
 const HOLDER: &str = "/run/manifest-restore-point";
-/// Fedora's hook makes this when a package is replaced or goes.
+/// Fedora's hook makes this when a package is replaced or goes, or a kernel comes.
 const REPLACES: &str = "/run/manifest-packages-change";
 /// The only filesystem they can be made on.
 pub const FILESYSTEM: &str = "btrfs";
@@ -569,6 +570,9 @@ pub fn set_up(keep: u32, esp: &str, ctx: &Ctx) -> Result<()> {
     println!("  · restore points: the last {keep} are in the boot menu");
     let exe = crate::pkglock::hook_exe();
     ctx.write_root(hook_for(ctx.base), &hook_text(ctx.base, keep, esp, &exe))?;
+    if ctx.base == Base::OpenSuse {
+        ctx.sudo("chmod", &["755", hook_for(ctx.base)])?;
+    }
     ctx.write_root(SERVICE, &service_text(esp, &exe))?;
     ctx.sudo("systemctl", &["enable", UNIT])
 }
@@ -579,7 +583,7 @@ fn any_left(ctx: &Ctx) -> bool {
 }
 
 fn hook_text(base: Base, keep: u32, esp: &str, exe: &str) -> String {
-    if base == Base::Debian {
+    if base.apt() {
         // apt gives a program that asks for the second version what it's about to
         // do ([`changes`]). It's asked by the program's name.
         return format!(
@@ -588,12 +592,20 @@ fn hook_text(base: Base, keep: u32, esp: &str, exe: &str) -> String {
              DPkg::Tools::Options::{exe}::Version \"2\";\n"
         );
     }
+    if base == Base::OpenSuse {
+        return format!(
+            "#!/bin/sh\n# Managed by Manifest OS: a restore point before packages change.\n# {KEEPS}{keep}\n# {BOOTS_FROM}{esp}\n{}",
+            crate::zypp::plugin("restore-point", exe)
+        );
+    }
     if base == Base::Fedora {
         // The first line is once for each package that goes or is replaced, and
-        // the same command isn't run twice. The second is once, whatever changes.
+        // the same command isn't run twice. A new kernel goes beside the old one,
+        // but it's the one that starts. The last is once, whatever changes.
         return format!(
             "# Managed by Manifest OS: a restore point before packages change.\n# {KEEPS}{keep}\n# {BOOTS_FROM}{esp}\n\
              pre_transaction:*:out:enabled=host-only:/usr/bin/touch {REPLACES}\n\
+             pre_transaction:kernel-core:in:enabled=host-only:/usr/bin/touch {REPLACES}\n\
              pre_transaction:::enabled=host-only:/bin/sh -c {exe}\\ restore-points\\ before-packages\\ >&2\n"
         );
     }
@@ -707,7 +719,7 @@ pub fn make(before: Option<&str>, holder: Option<u32>) -> Result<()> {
 
 /// The package manager's hook.
 pub fn before_packages() -> Result<()> {
-    if Base::here() == Base::Debian {
+    if Base::here().apt() {
         // All of it, or apt takes it for a failure.
         let mut steps = String::new();
         std::io::stdin().read_to_string(&mut steps)?;

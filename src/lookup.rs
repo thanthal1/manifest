@@ -35,8 +35,9 @@ pub fn check(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     let mut problems = Vec::new();
     let unknown = match manifest.base.distro {
         Base::Arch => in_arch(manifest, &wanted, &repos, ctx)?,
-        Base::Debian => not_in(&crate::apt::list_command(manifest), &wanted, "Debian")?,
+        base @ (Base::Debian | Base::Ubuntu) => not_in(&crate::apt::list_command(manifest), &wanted, base.name())?,
         Base::Fedora => not_in(&crate::dnf::list_command(manifest), &wanted, "Fedora")?,
+        Base::OpenSuse => not_in(&crate::zypp::list_command(manifest), &wanted, "openSUSE")?,
     };
     if !unknown.is_empty() {
         problems.push(match manifest.base.distro {

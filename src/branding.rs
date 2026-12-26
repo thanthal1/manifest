@@ -26,7 +26,7 @@ const UNIT: &str = "manifest-branding.service";
 
 pub fn apply(b: &Branding, ctx: &Ctx) -> Result<()> {
     let content = os_release(b, ctx.base, codename(ctx.base).as_deref())?;
-    if ctx.base == Base::Debian {
+    if ctx.base.apt() {
         // Debian's own link there comes back with each update of its package,
         // unless that has another name for it.
         ctx.sudo("dpkg-divert", &["--local", "--no-rename", "--divert", "/etc/os-release.debian", "--add", OS_RELEASE])?;
@@ -105,7 +105,7 @@ pub fn check(b: &Branding) -> Result<()> {
 
 /// The base's release, for what looks for packages made for it.
 fn codename(base: Base) -> Option<String> {
-    if base != Base::Debian {
+    if !base.apt() {
         return None;
     }
     let release = std::fs::read_to_string("/usr/lib/os-release").ok()?;
@@ -114,7 +114,7 @@ fn codename(base: Base) -> Option<String> {
 
 /// The os-release file for `b`.
 fn os_release(b: &Branding, base: Base, codename: Option<&str>) -> Result<String> {
-    let id_like = b.id_like.as_deref().unwrap_or(base.key());
+    let id_like = b.id_like.as_deref().unwrap_or(base.family());
     let id = b.id();
     let word = |s: &str| {
         !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
@@ -132,7 +132,7 @@ fn os_release(b: &Branding, base: Base, codename: Option<&str>) -> Result<String
         ("ID_LIKE", Some(id_like.to_string()).filter(|s| !s.is_empty())),
         ("VERSION_ID", b.version.clone()),
         // os-release's own word for a system with no versions.
-        ("BUILD_ID", (b.version.is_none() && base == Base::Arch).then(|| "rolling".into())),
+        ("BUILD_ID", (b.version.is_none() && matches!(base, Base::Arch | Base::OpenSuse)).then(|| "rolling".into())),
         ("VERSION_CODENAME", codename.map(String::from)),
         ("HOME_URL", b.home_url.clone()),
         ("SUPPORT_URL", b.support_url.clone()),

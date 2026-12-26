@@ -65,6 +65,7 @@ pub mod system;
 pub mod theming;
 pub mod update;
 pub mod winapps;
+pub mod zypp;
 pub mod wincompat;
 pub mod windows;
 pub mod users;

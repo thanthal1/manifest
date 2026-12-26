@@ -18,11 +18,11 @@ inside it.
 
 ## Status
 
-A system is built on **Arch**, **Debian** or **Fedora**: the manifest's
-[`base`](#the-distribution-underneath-base) says which, and pacman, apt or dnf does the
-work. The manifest lifecycle (`export` / `diff` / `sync` / `history` /
-`rollback`) works on all three. Some things only work on Arch yet (the AUR,
-CachyOS, kernel switching, Secure Boot, NVIDIA's own driver, Android and Windows
+A system is built on **Arch**, **Debian**, **Ubuntu**, **Fedora** or **openSUSE**:
+the manifest's [`base`](#the-distribution-underneath-base) says which, and pacman, apt,
+dnf or zypper does the work. The manifest lifecycle (`export` / `diff` / `sync` / `history` /
+`rollback`) works on all of them. Some things only work on Arch yet (the AUR,
+CachyOS, kernel switching, NVIDIA's own driver, Android and Windows
 apps). A manifest that asks for one on another base is refused before anything
 is changed.
 
@@ -165,19 +165,20 @@ from. Left out, it's Arch. It's chosen when a system is installed, by
 for another base is refused. Packages from any other distro still fit beside it,
 [with its name in front](#packages-from-another-distro).
 
-| | Arch | Debian | Fedora |
-|---|---|---|---|
-| Packages | pacman, and the AUR through paru | apt | dnf |
-| Releases (`suite`) | none, it rolls | `trixie` unless it says another | `45` unless it says another |
-| `repos.snapshot` (packages of one day) | yes | yes | no: Fedora keeps no archive by day |
-| `manifest restore-versions` | yes | yes | yes |
-| Restore points | yes | yes | yes |
-| `system.kernel` | all | its own | its own |
-| `system.nvidia` | NVIDIA's or nouveau | nouveau | nouveau |
-| `repos.multilib`, `repos.cachyos`, `boot.secure_boot`, `android`, `windows` | yes | not yet | not yet |
+| | Arch | Debian | Ubuntu | Fedora | openSUSE |
+|---|---|---|---|---|---|
+| Packages | pacman, and the AUR through paru | apt | apt | dnf | zypper |
+| Release (`suite`) unless it says another | none, it rolls | `trixie` (13) | `resolute` (26.04) | `45` | `tumbleweed`, which rolls. Leap doesn't work yet |
+| `repos.snapshot` (packages of one day) | yes | yes | yes | no: Fedora keeps no archive by day | no: openSUSE keeps only the last few weeks |
+| `manifest restore-versions` | yes | yes | yes | yes | yes, for those weeks |
+| Restore points | yes | yes | yes | yes | yes |
+| `system.kernel` | all | its own | its own | its own | its own |
+| `system.nvidia` | NVIDIA's or nouveau | nouveau | nouveau | nouveau | nouveau |
+| `boot.secure_boot` | yes | with systemd-boot | with systemd-boot | with systemd-boot | with systemd-boot |
+| `repos.multilib`, `repos.cachyos`, `android`, `windows` | yes | not yet | not yet | not yet | not yet |
 
 **`packages` has the names the base gives them**: `network-manager` on Debian is
-`networkmanager` on Arch and `NetworkManager` on Fedora. So one manifest for
+`networkmanager` on Arch and `NetworkManager` on Fedora and openSUSE. So one manifest for
 several bases puts those under `conditional`:
 
 ```json
@@ -190,8 +191,10 @@ several bases puts those under `conditional`:
 Everything else says the same on each. A `desktop`, printing, compressed swap or
 restore points bring the base's own packages, whatever those are called there. A
 few desktops aren't on every base: Debian has no Hyprland, niri, river, COSMIC or
-Deepin, and Fedora no Hyprland or Deepin. The group that administers the system is `wheel` in a
-manifest on every base, and `sudo` on a Debian. A repository of `repos.custom`
+Deepin, Ubuntu the same but Hyprland, Fedora no Hyprland or Deepin, and openSUSE
+no river or Deepin. The group
+that administers the system is `wheel` in a manifest on every base, whatever the
+base calls it. A repository of `repos.custom`
 says which base it's for (`"base": "debian"`), and is passed over on another.
 
 ## Bootloader
@@ -247,10 +250,10 @@ showed. `manifest secure-boot` shows it again and says how things stand;
 How it works: the firmware starts **shim**, a small loader signed by Microsoft,
 which starts what's signed with the key you approved. The key is made on your
 computer by [sbctl](https://github.com/Foxboron/sbctl), which signs the boot
-loader and the kernels. Shim is Debian's build, pinned by checksum: Arch has no
+loader and the kernels, or by openssl and sbsign on a base without sbctl. Shim is Debian's build, pinned by checksum: Arch has no
 signed one, and it needs nothing else from Debian. New kernels are signed as they
-arrive: pacman's by a hook, those of any other distribution (a Bedrock stratum's
-too) by a service that watches `/boot`.
+arrive: the base's own right away, those of any other distribution on Bedrock
+Linux by a service that watches where they start from.
 
 - Some computers have a firmware setting for this: “Allow Microsoft 3rd party
   UEFI CA”. It has to be on, or shim itself doesn't start.
@@ -1166,7 +1169,8 @@ from undone:
   root-only git repo (`/var/lib/manifest-os/history`; every install includes
   git for it), with user passwords
   scrubbed. `manifest diff FILE` previews a change, `manifest history` lists past
-  ones, and `manifest rollback [N | ref]` goes back to an earlier manifest.
+  ones, and `manifest rollback [N | ref]` goes back to an earlier manifest: the
+  last one that was applied in full, unless you say which.
   The recorded manifest is as it was written, with
   [the answers](#changing-an-answer-later) beside its questions. They're filled in,
   and hardware conditions checked, each time it's used.

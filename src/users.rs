@@ -177,7 +177,9 @@ fn grant_sudo(name: &str, ctx: &Ctx) -> Result<()> {
     // contains a '.', so a file that fails validation never becomes live
     // sudoers config (a broken live drop-in disables sudo system-wide).
     let staged = format!("{path}.tmp");
-    ctx.write_root(&staged, &format!("{name} ALL=(ALL:ALL) ALL\n"))?;
+    // openSUSE's sudo asks for the password of root, who has none here.
+    let own = if ctx.base == Base::OpenSuse { format!("Defaults:{name} !targetpw\n") } else { String::new() };
+    ctx.write_root(&staged, &format!("{own}{name} ALL=(ALL:ALL) ALL\n"))?;
     ctx.sudo("chmod", &["0440", &staged])?;
     if let Err(e) = ctx.sudo("visudo", &["-cf", &staged]) {
         let _ = ctx.sudo("rm", &["-f", &staged]);

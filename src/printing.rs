@@ -71,11 +71,12 @@ pub fn apply(printing: Printing, ctx: &Ctx) -> Result<()> {
     match printing {
         Printing::Set(true) => {
             println!("  · printing: on");
-            if ctx.base == Base::Debian {
+            if ctx.base.apt() {
                 // Its CUPS asks for this group where Arch's asks for `wheel`.
                 ctx.shell("for u in $(getent group sudo | cut -d: -f4 | tr , ' '); do usermod -aG lpadmin \"$u\"; done", true)?;
             }
-            let now = std::fs::read_to_string(NSSWITCH).unwrap_or_default();
+            // openSUSE's own is elsewhere, until there's one here.
+            let now = std::fs::read_to_string(NSSWITCH).or_else(|_| std::fs::read_to_string("/usr/etc/nsswitch.conf")).unwrap_or_default();
             match with_mdns(&now) {
                 Some(new) => ctx.write_root(NSSWITCH, &new),
                 None => Ok(()),

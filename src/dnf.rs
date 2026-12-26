@@ -25,7 +25,7 @@ const REPOS: &str = "/etc/yum.repos.d/fedora.repo";
 const UPDATES: &str = "/etc/yum.repos.d/fedora-updates.repo";
 const CUSTOM: &str = "/etc/yum.repos.d/manifest.repo";
 /// The keys of `repos.custom`, a file for each.
-const KEYS: &str = "/etc/pki/rpm-gpg/manifest";
+pub(crate) const KEYS: &str = "/etc/pki/rpm-gpg/manifest";
 /// Holds every package at its version (`manifest pin-versions`).
 const PIN: &str = "/etc/dnf/versionlock.toml";
 const PIN_MARK: &str = "# Written by `manifest pin-versions`.";
@@ -113,11 +113,11 @@ pub fn enable_repos(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     ctx.write_root(CUSTOM, &custom_repos(&ours))
 }
 
-fn key_file(name: &str) -> String {
+pub(crate) fn key_file(name: &str) -> String {
     format!("{KEYS}/{name}.asc")
 }
 
-fn custom_repos(repos: &[&CustomRepo]) -> String {
+pub(crate) fn custom_repos(repos: &[&CustomRepo]) -> String {
     let mut out = String::from("# Written by manifest (repos.custom). Changes here are lost: edit the manifest.\n");
     for r in repos {
         out.push_str(&format!(
@@ -133,15 +133,15 @@ fn custom_repos(repos: &[&CustomRepo]) -> String {
 /// The repositories this system has from a manifest.
 pub fn custom() -> Vec<CustomRepo> {
     let file = std::fs::read_to_string(CUSTOM).unwrap_or_default();
-    read_custom(&file, |name| std::fs::read_to_string(key_file(name)).unwrap_or_default())
+    read_custom(&file, Base::Fedora, |name| std::fs::read_to_string(key_file(name)).unwrap_or_default())
 }
 
-fn read_custom(file: &str, key: impl Fn(&str) -> String) -> Vec<CustomRepo> {
+pub(crate) fn read_custom(file: &str, base: Base, key: impl Fn(&str) -> String) -> Vec<CustomRepo> {
     let mut out: Vec<CustomRepo> = Vec::new();
     for line in file.lines() {
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             let (name, key) = (name.to_string(), key(name));
-            out.push(CustomRepo { base: Base::Fedora, name, server: String::new(), key, suite: None, components: Vec::new() });
+            out.push(CustomRepo { base, name, server: String::new(), key, suite: None, components: Vec::new() });
         } else if let (Some(server), Some(repo)) = (line.strip_prefix("baseurl="), out.last_mut()) {
             repo.server = server.into();
         }
@@ -373,7 +373,7 @@ pub fn go_back(packages: &[String], ctx: &Ctx) -> Result<()> {
         let kept = kernel.trim_start_matches("kernel-core-");
         ctx.shell(
             &format!(
-                "newer=$(rpm -q --qf '%{{VERSION}}-%{{RELEASE}}.%{{ARCH}}\\n' kernel-core | {{ cat; echo {kept}; }} | sort -uV | sed '1,/^{}$/d')\n\
+                "newer=$(rpm -q --qf '%{{VERSION}}-%{{RELEASE}}.%{{ARCH}}\\n' kernel-core | {{ cat; echo {kept}; }} | sort -uV | sed '0,/^{}$/d')\n\
                  for v in $newer; do\n\
                  {DNF} --setopt=protect_running_kernel=False remove $(rpm -qa 'kernel*' | grep -F -- \"-$v\") || exit 1\ndone",
                 kept.replace('.', "\\."),
@@ -400,7 +400,7 @@ pub const HELD: &str = "/etc/kernel/install.d/50-dracut.install";
 /// What this system's startup image is made of. Made for this computer, but not
 /// as tight as Fedora's own: that leaves out what isn't in use at the moment, and
 /// a disk that moves to another computer has to start there.
-const DRACUT: &str = "# Written by manifest.\nhostonly=\"yes\"\nhostonly_mode=\"sloppy\"\nhostonly_cmdline=\"no\"\nfilesystems+=\" btrfs ext4 xfs vfat \"\n";
+pub(crate) const DRACUT: &str = "# Written by manifest.\nhostonly=\"yes\"\nhostonly_mode=\"sloppy\"\nhostonly_cmdline=\"no\"\nfilesystems+=\" btrfs ext4 xfs vfat \"\n";
 
 /// Build a Fedora for `manifest` in `root`, which is empty and mounted where it
 /// will be: a kernel, what it starts with, `more` packages (by the engine's
@@ -473,7 +473,7 @@ mod tests {
         };
         let file = custom_repos(&[&repo]);
         assert!(file.contains("gpgcheck=1\ngpgkey=file:///etc/pki/rpm-gpg/manifest/mine.asc"), "{file}");
-        assert_eq!(read_custom(&file, |_| "KEY\n".into()), [repo]);
+        assert_eq!(read_custom(&file, Base::Fedora, |_| "KEY\n".into()), [repo]);
     }
 
     #[test]

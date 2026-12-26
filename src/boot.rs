@@ -125,7 +125,7 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, name: &str, fw: Firmware, ctx: &Ct
     // The firmware's entry is made below, and for Secure Boot it's shim's. In a
     // chroot, which is how an installer runs this, bootctl takes the system for a
     // container: it makes none, or if told to, one that points at no disk.
-    let bootctl = if ctx.base == Base::Debian {
+    let bootctl = if ctx.base.apt() {
         // Not Debian's `systemd-boot`, which would write entries of its own.
         crate::packages::ensure(&["systemd-boot", "efibootmgr"], ctx)?;
         // Its bootctl is from before `--variables`.
@@ -241,7 +241,7 @@ pub fn brought(installed: &[String]) -> Vec<&'static str> {
         brought.push("fuse3");
     }
     if crate::secureboot::set_up() {
-        brought.extend(crate::secureboot::TOOLS);
+        brought.extend(crate::secureboot::TOOLS.iter().filter_map(|t| Base::here().named(t)).flatten());
     }
     brought.retain(|p| has(p));
     brought
@@ -257,13 +257,16 @@ fn grub(boot: &Boot, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
     if let Firmware::Uefi = fw {
         pkgs.push("efibootmgr");
     }
-    if ctx.base == Base::Debian {
+    if ctx.base.apt() {
         // Its other GRUB packages run grub-install themselves, for their own
         // choice of disk.
         pkgs.push(if let Firmware::Uefi = fw { "grub-efi-amd64-bin" } else { "grub-pc-bin" });
     }
     if ctx.base == Base::Fedora {
         pkgs.push(if let Firmware::Uefi = fw { "grub2-efi-x64-modules" } else { "grub2-pc-modules" });
+    }
+    if ctx.base == Base::OpenSuse {
+        pkgs.push(if let Firmware::Uefi = fw { "grub2-x86_64-efi" } else { "grub2-i386-pc" });
     }
     if boot.other_systems == Some(true) {
         // It looks into the other partitions with grub-mount, which needs fuse3.
@@ -273,7 +276,7 @@ fn grub(boot: &Boot, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
     crate::packages::ensure(&pkgs, ctx)?;
     crate::initramfs::release(ctx)?;
 
-    if ctx.base == Base::Debian {
+    if ctx.base.apt() {
         ctx.shell("[ -e /etc/default/grub ] || cp /usr/share/grub/default/grub /etc/default/grub", true)?;
         crate::esp::undo(ctx)?;
     }
@@ -284,7 +287,7 @@ fn grub(boot: &Boot, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
         ctx.shell(&grub_setting("GRUB_ENABLE_BLSCFG", "false"), true)?;
         crate::esp::undo(ctx)?;
     }
-    let (install, folder) = if ctx.base == Base::Fedora { ("grub2-install", "/boot/grub2") } else { ("grub-install", "/boot/grub") };
+    let (install, folder) = if matches!(ctx.base, Base::Fedora | Base::OpenSuse) { ("grub2-install", "/boot/grub2") } else { ("grub-install", "/boot/grub") };
 
     // Brand the boot menu — the grub package names the distro.
     ctx.sudo("sed", &["-i", &set_quoted("GRUB_DISTRIBUTOR", name), "/etc/default/grub"])?;

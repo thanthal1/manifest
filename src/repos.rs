@@ -42,7 +42,7 @@ pub fn check(repos: &[CustomRepo]) -> Result<()> {
         if !address || r.server.chars().any(|c| c.is_whitespace() || c.is_control()) {
             bail!("repository `{name}`: `{}` isn't the address of a server", r.server);
         }
-        if r.base != Base::Debian && (r.suite.is_some() || !r.components.is_empty()) {
+        if !r.base.apt() && (r.suite.is_some() || !r.components.is_empty()) {
             bail!("repository `{name}`: `suite` and `components` are for Debian. Add `\"base\": \"debian\"` if it's one of those");
         }
         let words = r.suite.iter().chain(&r.components);
@@ -212,8 +212,9 @@ pub fn for_lookup(conf: &str, repos: &[CustomRepo]) -> String {
 pub fn capture() -> Vec<CustomRepo> {
     match Base::here() {
         Base::Arch => {}
-        Base::Debian => return crate::apt::custom(),
+        Base::Debian | Base::Ubuntu => return crate::apt::custom(),
         Base::Fedora => return crate::dnf::custom(),
+        Base::OpenSuse => return crate::zypp::custom(),
     }
     std::fs::read_to_string(FILE).map(|f| read(&f, export_key)).unwrap_or_default()
 }

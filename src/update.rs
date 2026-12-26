@@ -62,8 +62,8 @@ pub fn run(ctx: &Ctx) -> Result<()> {
 pub(crate) fn kernel_replaced() -> bool {
     match Base::here() {
         Base::Arch => {}
-        Base::Debian => return crate::apt::kernel_replaced(),
-        Base::Fedora => return crate::dnf::kernel_replaced(),
+        Base::Debian | Base::Ubuntu => return crate::apt::kernel_replaced(),
+        Base::Fedora | Base::OpenSuse => return crate::dnf::kernel_replaced(),
     }
     std::fs::read_to_string("/proc/sys/kernel/osrelease")
         .is_ok_and(|r| Path::new("/usr/lib/modules").is_dir() && !Path::new("/usr/lib/modules").join(r.trim()).exists())
@@ -75,8 +75,9 @@ fn update_host(ctx: &Ctx) -> Result<()> {
     println!("== {} ==", ctx.base.name());
     match ctx.base {
         Base::Arch => {}
-        Base::Debian => return crate::apt::update(ctx),
+        Base::Debian | Base::Ubuntu => return crate::apt::update(ctx),
         Base::Fedora => return crate::dnf::update(ctx),
+        Base::OpenSuse => return crate::zypp::update(ctx),
     }
     if let Some(date) = crate::snapshot::current() {
         // Nor the AUR, whose newest is made for Arch's newest.

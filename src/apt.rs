@@ -1,4 +1,4 @@
-//! Packages on a Debian base: apt's sources, installing, updating, going back.
+//! Packages on a Debian or Ubuntu base: apt's sources, installing, updating, going back.
 //! What [`crate::pacman`] and its neighbours are to Arch; [`crate::packages`]
 //! picks between them.
 //!
@@ -16,15 +16,46 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
-/// The release a new system gets when the manifest doesn't say: Debian's stable.
-pub const SUITE: &str = "trixie";
-/// Where Debian's packages come from: its own address, which finds a near mirror.
-const MIRROR: &str = "https://deb.debian.org/debian";
-/// Security fixes come from Debian itself, whatever the mirror.
-const SECURITY: &str = "https://deb.debian.org/debian-security";
-const ARCHIVE: &str = "https://snapshot.debian.org";
-/// All of it: most laptops need firmware that isn't free to work at all.
-const COMPONENTS: &str = "main contrib non-free non-free-firmware";
+/// Where a distro's packages come from.
+pub struct Archive {
+    /// The release a new system gets when the manifest doesn't say: the newest
+    /// that's kept working for years.
+    pub suite: &'static str,
+    mirror: &'static str,
+    /// Security fixes come from the distro itself, whatever the mirror.
+    security: &'static str,
+    /// Both of these as they were on any day, with the time after them.
+    days: &'static str,
+    security_days: &'static str,
+    /// All of it: most laptops need firmware that isn't free to work at all.
+    components: &'static str,
+    /// The keys it's signed with, for debootstrap to check what it gets.
+    keyring: &'static str,
+}
+
+const DEBIAN: Archive = Archive {
+    suite: "trixie",
+    mirror: "https://deb.debian.org/debian",
+    security: "https://deb.debian.org/debian-security",
+    days: "https://snapshot.debian.org/archive/debian",
+    security_days: "https://snapshot.debian.org/archive/debian-security",
+    components: "main contrib non-free non-free-firmware",
+    keyring: "/usr/share/keyrings/debian-archive-keyring.gpg",
+};
+
+const UBUNTU: Archive = Archive {
+    suite: "resolute",
+    mirror: "https://archive.ubuntu.com/ubuntu",
+    security: "https://security.ubuntu.com/ubuntu",
+    days: "https://snapshot.ubuntu.com/ubuntu",
+    security_days: "https://snapshot.ubuntu.com/ubuntu",
+    components: "main restricted universe multiverse",
+    keyring: "/usr/share/keyrings/ubuntu-archive-keyring.gpg",
+};
+
+pub fn archive(base: Base) -> &'static Archive {
+    if base == Base::Ubuntu { &UBUNTU } else { &DEBIAN }
+}
 
 const SOURCES: &str = "/etc/apt/sources.list";
 const CUSTOM: &str = "/etc/apt/sources.list.d/manifest-repos.sources";
@@ -35,14 +66,15 @@ const PIN: &str = "/etc/apt/preferences.d/manifest-pin";
 const DAY: &str = "# snapshot ";
 
 /// apt for a script: it asks nothing, and a config file someone changed stays as
-/// it is. It waits for another apt that's at work.
+/// it is. It waits for another apt that's at work. Ubuntu gives some updates to a
+/// few computers first, by chance: the same manifest is the same system.
 const APT: &str = "LC_ALL=C.UTF-8 DEBIAN_FRONTEND=noninteractive UCF_FORCE_CONFFOLD=1 apt-get -y -o Dpkg::Options::=--force-confdef \
-     -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3";
+     -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 -o APT::Get::Always-Include-Phased-Updates=true";
 
 /// What a new system starts with, before anything a manifest asks for: enough to
-/// start, to be online and for the engine to run in. By Debian's names.
+/// start, to be online and for the engine to run in, beside its kernel. By apt's names.
 pub const BASE_PACKAGES: &[&str] = &[
-    "linux-image-amd64", "initramfs-tools", "zstd", "systemd-sysv", "systemd-timesyncd",
+    "initramfs-tools", "zstd", "systemd-sysv", "systemd-timesyncd",
     "libpam-systemd", "dbus", "polkitd", "sudo", "ca-certificates", "curl", "git", "locales", "console-setup", "kbd",
     "tzdata", "udev", "kmod", "iproute2", "iputils-ping", "less", "nano", "man-db", "bash-completion", "pciutils",
     "usbutils", "xz-utils", "util-linux-extra", "dosfstools", "e2fsprogs", "fuse3",
@@ -65,27 +97,28 @@ fn stamp(day: &str) -> String {
 
 fn mirror(spec: &Spec, day: Option<&str>) -> String {
     match day {
-        Some(day) => format!("{ARCHIVE}/archive/debian/{}", stamp(day)),
-        None => spec.mirror.as_deref().unwrap_or(MIRROR).trim_end_matches('/').to_string(),
+        Some(day) => format!("{}/{}", archive(spec.distro).days, stamp(day)),
+        None => spec.mirror.as_deref().unwrap_or(archive(spec.distro).mirror).trim_end_matches('/').to_string(),
     }
 }
 
 /// `/etc/apt/sources.list` for `spec`, as of `day` if there's one.
 pub fn sources(spec: &Spec, suite: &str, day: Option<&str>) -> String {
     let mut out = String::from("# Written by manifest (base, repos.snapshot). Changes here are lost: edit the manifest.\n");
+    let Archive { components, security, security_days, .. } = archive(spec.distro);
     // The lists of a day say they're no longer valid some days later.
     let (options, security) = match day {
         Some(day) => {
             out.push_str(&format!("{DAY}{day}\n"));
-            ("[check-valid-until=no] ", format!("{ARCHIVE}/archive/debian-security/{}", stamp(day)))
+            ("[check-valid-until=no] ", format!("{security_days}/{}", stamp(day)))
         }
-        None => ("", SECURITY.to_string()),
+        None => ("", security.to_string()),
     };
     let main = mirror(spec, day);
-    out.push_str(&format!("deb {options}{main} {suite} {COMPONENTS}\n"));
+    out.push_str(&format!("deb {options}{main} {suite} {components}\n"));
     if !rolls(suite) {
-        out.push_str(&format!("deb {options}{main} {suite}-updates {COMPONENTS}\n"));
-        out.push_str(&format!("deb {options}{security} {suite}-security {COMPONENTS}\n"));
+        out.push_str(&format!("deb {options}{main} {suite}-updates {components}\n"));
+        out.push_str(&format!("deb {options}{security} {suite}-security {components}\n"));
     }
     out
 }
@@ -101,7 +134,7 @@ fn suite_in(sources: &str) -> Option<&str> {
 /// one the engine's.
 fn suite(spec: &Spec) -> String {
     let has = || {
-        if Base::here() != Base::Debian {
+        if Base::here() != spec.distro {
             return None;
         }
         let sources = std::fs::read_to_string(SOURCES).unwrap_or_default();
@@ -112,7 +145,7 @@ fn suite(spec: &Spec) -> String {
         let release = std::fs::read_to_string("/usr/lib/os-release").ok()?;
         release.lines().find_map(|l| l.strip_prefix("VERSION_CODENAME=")).map(|s| s.trim_matches('"').to_string())
     };
-    spec.suite.clone().or_else(has).unwrap_or_else(|| SUITE.into())
+    spec.suite.clone().or_else(has).unwrap_or_else(|| archive(spec.distro).suite.into())
 }
 
 /// The day the packages are of, if this system is on one.
@@ -129,20 +162,22 @@ pub fn enable_repos(manifest: &Manifest, ctx: &Ctx) -> Result<Moved> {
     let date = manifest.repos.snapshot.as_deref();
     let moved = snapshot::moved(day().filter(|_| ctx.base == Base::here()).as_deref(), date);
     let suite = suite(&manifest.base);
-    println!("  · Debian {suite}{}", date.map(|d| format!(", as of {d}")).unwrap_or_default());
+    let name = manifest.base.distro.name();
+    println!("  · {name} {suite}{}", date.map(|d| format!(", as of {d}")).unwrap_or_default());
     ctx.write_root(SOURCES, &sources(&manifest.base, &suite, date))?;
-    // Debian's image has the same in another form.
-    ctx.sudo("rm", &["-f", "/etc/apt/sources.list.d/debian.sources"])?;
+    // Their images have the same in another form.
+    ctx.sudo("rm", &["-f", "/etc/apt/sources.list.d/debian.sources", "/etc/apt/sources.list.d/ubuntu.sources"])?;
     if date.is_some() {
-        ctx.write_root(PREFER_DAY, "# Written by manifest (repos.snapshot): versions newer than the day's go back.\nPackage: *\nPin: release o=Debian\nPin-Priority: 1001\n")?;
+        let prefer = format!("# Written by manifest (repos.snapshot): versions newer than the day's go back.\nPackage: *\nPin: release o={name}\nPin-Priority: 1001\n");
+        ctx.write_root(PREFER_DAY, &prefer)?;
     } else {
         ctx.sudo("rm", &["-f", PREFER_DAY])?;
     }
-    let custom = custom_sources(&manifest.repos.custom);
+    let custom = custom_sources(&manifest.repos.custom, manifest.base.distro);
     if custom.is_empty() {
         ctx.sudo("rm", &["-f", CUSTOM])?;
     } else {
-        for r in manifest.repos.custom.iter().filter(|r| r.base == Base::Debian) {
+        for r in manifest.repos.custom.iter().filter(|r| r.base == manifest.base.distro) {
             println!("  · repository {}: {}", r.name, r.server);
         }
         ctx.write_root(CUSTOM, &custom)?;
@@ -152,9 +187,9 @@ pub fn enable_repos(manifest: &Manifest, ctx: &Ctx) -> Result<Moved> {
 
 /// `repos.custom` in the form that has each key beside the repository it's for,
 /// and trusted for that one alone.
-fn custom_sources(repos: &[CustomRepo]) -> String {
+fn custom_sources(repos: &[CustomRepo], base: Base) -> String {
     let mut out = String::new();
-    for r in repos.iter().filter(|r| r.base == Base::Debian) {
+    for r in repos.iter().filter(|r| r.base == base) {
         if out.is_empty() {
             out.push_str("# Written by manifest (repos.custom). Changes here are lost: edit the manifest.\n");
         }
@@ -178,10 +213,10 @@ pub const FLAT: &str = "./";
 
 /// The repositories this system has from a manifest.
 pub fn custom() -> Vec<CustomRepo> {
-    std::fs::read_to_string(CUSTOM).map(|f| read_custom(&f)).unwrap_or_default()
+    std::fs::read_to_string(CUSTOM).map(|f| read_custom(&f, Base::here())).unwrap_or_default()
 }
 
-fn read_custom(file: &str) -> Vec<CustomRepo> {
+fn read_custom(file: &str, base: Base) -> Vec<CustomRepo> {
     let mut out = Vec::new();
     for paragraph in file.split("\n\n") {
         let field = |name: &str| paragraph.lines().find_map(|l| Some(l.strip_prefix(name)?.strip_prefix(':')?.trim().to_string()));
@@ -189,15 +224,19 @@ fn read_custom(file: &str) -> Vec<CustomRepo> {
         let key: Vec<&str> = paragraph.lines().skip_while(|l| !l.starts_with("Signed-By:")).skip(1).map(str::trim).collect();
         let key = key.into_iter().map(|l| if l == "." { "" } else { l }).collect::<Vec<_>>().join("\n") + "\n";
         let components = field("Components").map(|c| c.split_whitespace().map(String::from).collect()).unwrap_or_default();
-        out.push(CustomRepo { base: Base::Debian, name, server, key, suite: field("Suites").filter(|s| s != FLAT), components });
+        out.push(CustomRepo { base, name, server, key, suite: field("Suites").filter(|s| s != FLAT), components });
     }
     out
 }
 
-/// Whether Debian's archive has `date`.
+/// Whether the distro's archive has `date`.
 pub fn exists(date: &str, spec: &Spec) -> Result<()> {
+    // Ubuntu's answers for any day, with the newest there is.
+    if snapshot::age(date).is_some_and(|days| days < 0) {
+        bail!("repos.snapshot: {date} hasn't been yet");
+    }
     let list = format!("{}/dists/{}/InRelease", mirror(spec, Some(date)), suite(spec));
-    snapshot::ask(&list, "Debian's", date)
+    snapshot::ask(&list, &format!("{}'s", spec.distro.name()), date)
 }
 
 /// Prints the `Package:` and `Provides:` lines of everything an install could
@@ -207,11 +246,12 @@ pub fn list_command(manifest: &Manifest) -> String {
     let (main, suite) = (mirror(spec, day), suite(spec));
     let get = format!("{GET} --retry 3");
     let names = "grep -E '^(Package|Provides): '";
-    let mut lines: Vec<String> = COMPONENTS
+    let mut lines: Vec<String> = archive(spec.distro)
+        .components
         .split(' ')
         .map(|c| format!("{get} {} | xz -dc | {names}", quote(&format!("{main}/dists/{suite}/{c}/binary-amd64/Packages.xz"))))
         .collect();
-    for r in manifest.repos.custom.iter().filter(|r| r.base == Base::Debian) {
+    for r in manifest.repos.custom.iter().filter(|r| r.base == spec.distro) {
         let server = r.server.trim_end_matches('/');
         let components = if r.components.is_empty() { vec!["main".to_string()] } else { r.components.clone() };
         let places = match r.suite.as_deref() {
@@ -237,7 +277,7 @@ pub fn sync_system(pinned: bool, ctx: &Ctx) -> Result<()> {
     ctx.shell(&retried(&format!("{APT} update && {APT}{back} full-upgrade")), true)
 }
 
-/// Install these, by Debian's names. What's there already is only taken note of
+/// Install these, by apt's names. What's there already is only taken note of
 /// as asked for, so that nothing clears it away.
 pub fn install(packages: &[String], ctx: &Ctx) -> Result<()> {
     if packages.is_empty() {
@@ -266,7 +306,7 @@ pub fn has(package: &str) -> bool {
 }
 
 /// `manifest update`, the part of the base. Old kernels go once nothing would
-/// start them: Debian keeps each, and the next to last too.
+/// start them: apt keeps each, and the next to last too.
 pub fn update(ctx: &Ctx) -> Result<()> {
     let day = day();
     if let Some(day) = &day {
@@ -275,7 +315,7 @@ pub fn update(ctx: &Ctx) -> Result<()> {
     sync_system(day.is_some(), ctx)?;
     ctx.shell(
         &format!(
-            "old=$({APT} -s autoremove | sed -n 's/^Remv \\(linux-\\(image\\|headers\\|modules\\|kbuild\\)-[^ ]*\\).*/\\1/p')\n\
+            "old=$({APT} -s autoremove | sed -n 's/^Remv \\(linux-\\(image\\|headers\\|modules\\|main-modules\\|tools\\|kbuild\\)-[^ ]*\\).*/\\1/p')\n\
              [ -z \"$old\" ] || {APT} purge $old"
         ),
         true,
@@ -289,7 +329,8 @@ pub fn kernel_replaced() -> bool {
     let kernels = kernels.filter_map(|f| f.file_name().into_string().ok()).filter(|v| Path::new("/boot").join(format!("vmlinuz-{v}")).exists());
     let newest = kernels.max_by_key(|v| crate::esp::numbers(v));
     // As the script in crate::esp picks one.
-    let depends = Command::new("dpkg-query").args(["-W", "-f=${Depends}", "linux-image-amd64"]).output();
+    let package = Base::here().need(&["linux"]).unwrap_or_default();
+    let depends = Command::new("dpkg-query").args(["-W", "-f=${Depends}"]).args(package).output();
     let depends = depends.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let wanted = depends.strip_prefix("linux-image-").and_then(|d| d.split([' ', ',']).next()).map(String::from);
     wanted.or(newest).is_some_and(|n| n != running.trim())
@@ -327,7 +368,7 @@ pub fn asked_for() -> Vec<String> {
 
 /// What the engine put there for a base system: not anyone's choice.
 pub fn brought() -> Vec<String> {
-    let firmware = Base::Debian.need(&["linux-firmware", "linux-headers", "intel-ucode", "amd-ucode", "systemd-boot", "grub"]);
+    let firmware = Base::here().need(&["linux", "linux-firmware", "linux-headers", "intel-ucode", "amd-ucode", "systemd-boot", "grub"]);
     let mut out: Vec<String> = BASE_PACKAGES.iter().map(|p| p.to_string()).collect();
     out.extend(firmware.unwrap_or_default());
     out.extend(["grub-efi-amd64-bin", "grub-pc-bin", "btrfs-progs", crate::export::ENGINE].map(String::from));
@@ -364,9 +405,12 @@ pub fn set_pin(on: bool, ctx: &Ctx) -> Result<()> {
     }
 }
 
-/// A package's file: from apt's cache, or else from Debian's archive of every
+/// A package's file: from apt's cache, or else from the distro's archive of every
 /// version there was, into the cache.
 pub fn file_of(name: &str, version: &str, ctx: &Ctx) -> Option<String> {
+    const ARCHIVE: &str = "https://snapshot.debian.org";
+    const LAUNCHPAD: &str = "https://launchpad.net/ubuntu/+archive/primary/+files";
+    let full = version;
     const CACHE: &str = "/var/cache/apt/archives";
     let bare = name.split(':').next().unwrap_or(name);
     // An epoch's colon is written out in a file's name.
@@ -375,14 +419,25 @@ pub fn file_of(name: &str, version: &str, ctx: &Ctx) -> Option<String> {
     if let Some(file) = cached.filter(|f| f.starts_with(&start) && f.ends_with(".deb")).max() {
         return Some(format!("{CACHE}/{file}"));
     }
+    let to = format!("{CACHE}/{start}manifest.deb");
+    let args = ["-fsSL", "--connect-timeout", "20", "--speed-limit", "1", "--speed-time", "60", "--remove-on-error", "-o", &to];
+    if ctx.base == Base::Ubuntu {
+        // The epoch isn't in a file's name there.
+        let version = version.split_once(':').map_or(version, |(_, v)| v);
+        let arch = name.split(':').nth(1).unwrap_or("amd64");
+        let is_it = "[ \"$(dpkg-deb -f \"$1\" Package Version | cut -d' ' -f2 | paste -sd' ')\" = \"$2\" ]";
+        return [arch, "all"].iter().find_map(|arch| {
+            let from = format!("{LAUNCHPAD}/{bare}_{version}_{arch}.deb");
+            ctx.sudo("curl", &[&args[..], &[&from]].concat()).ok()?;
+            ctx.sudo_check("sh", &["-c", is_it, "sh", &to, &format!("{bare} {full}")]).then(|| to.clone())
+        });
+    }
     let get = |url: &str| {
         let out = Command::new("curl").args(["-fsSL", "--connect-timeout", "20", "--max-time", "60", "--retry", "2", url]).output().ok()?;
         out.status.success().then_some(out.stdout)
     };
     let url = format!("{ARCHIVE}/mr/binary/{bare}/{}/binfiles", version.replace('+', "%2B").replace('~', "%7E"));
     let hash = hash_in(&get(&url)?, name.split(':').nth(1).unwrap_or("amd64"))?;
-    let to = format!("{CACHE}/{start}manifest.deb");
-    let args = ["-fsSL", "--connect-timeout", "20", "--speed-limit", "1", "--speed-time", "60", "--remove-on-error", "-o", &to];
     let from = format!("{ARCHIVE}/file/{hash}");
     ctx.sudo("curl", &[&args[..], &[&from]].concat()).ok()?;
     // What the archive calls a file is its SHA-1.
@@ -407,24 +462,33 @@ pub fn install_files(files: &[String], ctx: &Ctx) -> Result<()> {
 // A new system
 // ---------------------------------------------------------------------------
 
-/// Where Debian's signing keys are, for debootstrap to check what it gets with.
-const KEYRING: &str = "/usr/share/keyrings/debian-archive-keyring.gpg";
+/// Ubuntu's NetworkManager leaves cables alone, unless Ubuntu's own installer said
+/// that it's what the system uses. This takes the place of the file that has that.
+const CABLES: &str = "/etc/NetworkManager/conf.d/10-globally-managed-devices.conf";
+const CABLES_TOO: &str = "# Written by manifest: NetworkManager sees to every connection.\n";
 
-/// Build a Debian for `manifest` in `root`, which is empty and mounted where it
+/// Ubuntu's kernels each recommend a boot loader, which would set itself up beside
+/// the one of the manifest's `boot`. That one is made of other packages.
+const NO_LOADER: &str = "/etc/apt/preferences.d/manifest-boot-loader";
+const LOADERS: &str = "# Written by manifest: the boot loader is the one of the manifest's `boot`.\n\
+    Package: grub-pc grub-efi-amd64 grub-efi-ia32 grub lilo\nPin: release *\nPin-Priority: -1\n";
+
+/// Build a Debian or Ubuntu for `manifest` in `root`, which is empty and mounted where it
 /// will be: a kernel, what it starts with, `more` packages (by the engine's
 /// names) and nothing the manifest is about yet. For an installer. Runs on any
-/// distro that has debootstrap and Debian's keys.
+/// distro that has debootstrap and the other's keys.
 ///
 /// `cache` is a folder with packages downloaded earlier, which can be read-only.
 pub fn build(manifest: &Manifest, root: &str, more: &[&str], cache: Option<&str>, ctx: &Ctx) -> Result<()> {
-    if !ctx.dry_run && !Path::new(KEYRING).exists() {
-        bail!("{KEYRING} isn't there, so Debian's packages can't be checked");
-    }
     let (spec, day) = (&manifest.base, manifest.repos.snapshot.as_deref());
-    let suite = spec.suite.clone().unwrap_or_else(|| SUITE.into());
+    let (base, Archive { suite, components, keyring, .. }) = (spec.distro, archive(spec.distro));
+    if !ctx.dry_run && !Path::new(keyring).exists() {
+        bail!("{keyring} isn't there, so {}'s packages can't be checked", base.name());
+    }
+    let suite = spec.suite.clone().unwrap_or_else(|| suite.to_string());
     let mut wanted: Vec<String> = BASE_PACKAGES.iter().map(|p| p.to_string()).collect();
-    wanted.extend(Base::Debian.need(&["linux-firmware"])?);
-    wanted.extend(Base::Debian.need(more)?);
+    wanted.extend(base.need(&["linux", "linux-firmware"])?);
+    wanted.extend(base.need(more)?);
     let archives = format!("{root}/var/cache/apt/archives");
     ctx.sudo("mkdir", &["-p", &archives])?;
     if let Some(cache) = cache {
@@ -433,8 +497,8 @@ pub fn build(manifest: &Manifest, root: &str, more: &[&str], cache: Option<&str>
     }
     ctx.shell(
         &retried(&format!(
-            "debootstrap --variant=minbase --arch=amd64 --components={} --include=ca-certificates --keyring={KEYRING} {} {} {}",
-            COMPONENTS.replace(' ', ","),
+            "debootstrap --variant=minbase --arch=amd64 --components={} --include=ca-certificates --keyring={keyring} {} {} {}",
+            components.replace(' ', ","),
             quote(&suite),
             quote(root),
             quote(&mirror(spec, day)),
@@ -442,15 +506,19 @@ pub fn build(manifest: &Manifest, root: &str, more: &[&str], cache: Option<&str>
         true,
     )?;
     ctx.write_root(&format!("{root}{SOURCES}"), &sources(spec, &suite, day))?;
+    if base == Base::Ubuntu {
+        ctx.write_root(&format!("{root}{NO_LOADER}"), LOADERS)?;
+        ctx.write_root(&format!("{root}{CABLES}"), CABLES_TOO)?;
+    }
     // Everything so far came along, and what's named here was asked for.
     let list = wanted.iter().map(|p| quote(p)).collect::<Vec<_>>().join(" ");
     // Without an initramfs, which the engine builds once, when everything that goes
-    // in it is there ([`crate::initramfs`]): this is what Debian's kernel hook asks.
+    // in it is there ([`crate::initramfs`]): this is what the kernel's hook asks.
     let inside = format!(
         "export PATH={} INITRD=No; {APT} update && {APT} full-upgrade && apt-mark auto $(dpkg-query -W -f='${{Package}} ') >/dev/null && {APT} install {list}",
         crate::strata::PATH
     );
-    crate::strata::in_new_root(root, &inside, ctx).context("installing Debian's base system")
+    crate::strata::in_new_root(root, &inside, ctx).with_context(|| format!("installing {}'s base system", base.name()))
 }
 
 #[cfg(test)]
@@ -459,6 +527,16 @@ mod tests {
 
     fn spec(suite: Option<&str>, mirror: Option<&str>) -> Spec {
         Spec { distro: Base::Debian, suite: suite.map(String::from), mirror: mirror.map(String::from) }
+    }
+
+    #[test]
+    fn where_ubuntus_packages_come_from() {
+        let ubuntu = Spec { distro: Base::Ubuntu, suite: None, mirror: None };
+        let plain = sources(&ubuntu, "resolute", None);
+        assert!(plain.contains("deb https://archive.ubuntu.com/ubuntu resolute main restricted universe multiverse\n"), "{plain}");
+        assert!(plain.contains("deb https://security.ubuntu.com/ubuntu resolute-security main"), "{plain}");
+        let then = sources(&ubuntu, "resolute", Some("2026-12-01"));
+        assert_eq!(then.matches("https://snapshot.ubuntu.com/ubuntu/20261201T000000Z resolute").count(), 3, "{then}");
     }
 
     #[test]
@@ -492,13 +570,13 @@ mod tests {
             components: Vec::new(),
         };
         let repos = [repo("flat", None, Base::Debian), repo("full", Some("stable"), Base::Debian), repo("pacmans", None, Base::Arch)];
-        let file = custom_sources(&repos);
+        let file = custom_sources(&repos, Base::Debian);
         assert!(file.contains("Suites: ./\nSigned-By:\n -----BEGIN") && file.contains("Suites: stable\nComponents: main\n"), "{file}");
         assert!(!file.contains("pacmans"));
-        let back = read_custom(&file);
+        let back = read_custom(&file, Base::Debian);
         assert_eq!(back[0], repos[0]);
         assert_eq!((back.len(), back[1].suite.as_deref(), &back[1].key), (2, Some("stable"), &repos[1].key));
-        assert_eq!(custom_sources(&repos[2..]), "");
+        assert_eq!(custom_sources(&repos[2..], Base::Debian), "");
     }
 
     #[test]

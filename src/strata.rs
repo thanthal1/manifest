@@ -757,6 +757,8 @@ pub fn write_cnf_handler(ctx: &Ctx) -> Result<()> {
     // Fedora's shells read /etc/profile.d every time, so there it's done.
     let rcs: &[&str] = match ctx.base {
         crate::base::Base::Fedora => &[],
+        // Its own /usr/etc/bash.bashrc reads this one.
+        crate::base::Base::OpenSuse => &["/etc/bash.bashrc.local"],
         _ => &["/etc/bash.bashrc", "/etc/zsh/zshrc", "/etc/zsh/zshrc.local"],
     };
     for rc in rcs {

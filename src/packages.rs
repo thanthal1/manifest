@@ -9,7 +9,7 @@ use crate::exec::Ctx;
 use crate::kernel::Kernel;
 use crate::manifest::Manifest;
 use crate::snapshot::Moved;
-use crate::{apt, dnf, pacman, placement};
+use crate::{apt, dnf, pacman, placement, zypp};
 use anyhow::Result;
 use std::collections::BTreeMap;
 
@@ -17,8 +17,9 @@ use std::collections::BTreeMap;
 pub fn ensure(packages: &[&str], ctx: &Ctx) -> Result<()> {
     match ctx.base {
         Base::Arch => pacman::ensure(packages, ctx),
-        Base::Debian => apt::ensure(&ctx.base.need(packages)?, ctx),
+        Base::Debian | Base::Ubuntu => apt::ensure(&ctx.base.need(packages)?, ctx),
         Base::Fedora => dnf::ensure(&ctx.base.need(packages)?, ctx),
+        Base::OpenSuse => zypp::ensure(&ctx.base.need(packages)?, ctx),
     }
 }
 
@@ -37,8 +38,8 @@ pub fn is_installed(package: &str) -> bool {
             .args(["-Q", "--", package])
             .output()
             .is_ok_and(|o| o.status.success()),
-        Base::Debian => apt::has(package),
-        Base::Fedora => dnf::has(package),
+        Base::Debian | Base::Ubuntu => apt::has(package),
+        Base::Fedora | Base::OpenSuse => dnf::has(package),
     }
 }
 
@@ -82,8 +83,9 @@ pub fn wanted(manifest: &Manifest, kernel: &Kernel, desktop: &[String]) -> Resul
 pub fn install(packages: &[String], ctx: &Ctx) -> Result<()> {
     match ctx.base {
         Base::Arch => pacman::install(packages, ctx),
-        Base::Debian => apt::install(packages, ctx),
+        Base::Debian | Base::Ubuntu => apt::install(packages, ctx),
         Base::Fedora => dnf::install(packages, ctx),
+        Base::OpenSuse => zypp::install(packages, ctx),
     }
 }
 
@@ -92,8 +94,9 @@ pub fn install(packages: &[String], ctx: &Ctx) -> Result<()> {
 pub fn enable_repos(manifest: &Manifest, kernel: &Kernel, ctx: &Ctx) -> Result<Moved> {
     match ctx.base {
         Base::Arch => pacman::enable_repos(manifest, kernel, ctx),
-        Base::Debian => apt::enable_repos(manifest, ctx),
+        Base::Debian | Base::Ubuntu => apt::enable_repos(manifest, ctx),
         Base::Fedora => dnf::enable_repos(manifest, ctx).map(|()| Moved::Not),
+        Base::OpenSuse => zypp::enable_repos(manifest, ctx).map(|()| Moved::Not),
     }
 }
 
@@ -101,8 +104,9 @@ pub fn enable_repos(manifest: &Manifest, kernel: &Kernel, ctx: &Ctx) -> Result<M
 pub fn sync_system(manifest: &Manifest, pinned: bool, moved: Moved, ctx: &Ctx) -> Result<()> {
     match ctx.base {
         Base::Arch => pacman::sync_system(pinned, moved, ctx),
-        Base::Debian => apt::sync_system(pinned, ctx),
+        Base::Debian | Base::Ubuntu => apt::sync_system(pinned, ctx),
         Base::Fedora => dnf::sync_system(manifest, ctx),
+        Base::OpenSuse => zypp::update(ctx),
     }
 }
 
@@ -110,7 +114,7 @@ pub fn sync_system(manifest: &Manifest, pinned: bool, moved: Moved, ctx: &Ctx) -
 pub fn check_as_root(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     match ctx.base {
         Base::Arch => pacman::check_aur_as_root(manifest, ctx),
-        Base::Debian | Base::Fedora => Ok(()),
+        Base::Debian | Base::Ubuntu | Base::Fedora | Base::OpenSuse => Ok(()),
     }
 }
 
@@ -118,8 +122,8 @@ pub fn check_as_root(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
 pub fn versions() -> BTreeMap<String, String> {
     match Base::here() {
         Base::Arch => pacman::versions(),
-        Base::Debian => apt::versions(),
-        Base::Fedora => dnf::versions(),
+        Base::Debian | Base::Ubuntu => apt::versions(),
+        Base::Fedora | Base::OpenSuse => dnf::versions(),
     }
 }
 
@@ -129,8 +133,9 @@ pub fn versions() -> BTreeMap<String, String> {
 pub fn build(manifest: &Manifest, root: &str, more: &[&str], cache: Option<&str>, ctx: &Ctx) -> Result<()> {
     match manifest.base.distro {
         Base::Arch => anyhow::bail!("the engine doesn't build Arch's base system"),
-        Base::Debian => apt::build(manifest, root, more, cache, ctx),
+        Base::Debian | Base::Ubuntu => apt::build(manifest, root, more, cache, ctx),
         Base::Fedora => dnf::build(manifest, root, more, cache, ctx),
+        Base::OpenSuse => zypp::build(manifest, root, more, cache, ctx),
     }
 }
 

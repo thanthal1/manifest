@@ -275,7 +275,7 @@ pub fn resolve(manifest: &Manifest) -> Result<Option<Resolved>> {
     let base = manifest.base.distro;
     let own = r.core.iter().copied().chain(dm.as_ref().map(|dm| dm.package));
     if let Some(p) = own.into_iter().find(|p| base.named(p).is_none()) {
-        bail!("{} doesn't have `{p}`, so `{}` can't be set up on a {} base", base.name(), r.key, base.name());
+        bail!("{} doesn't have `{p}`, so `{}` can't be set up with {} as the base", base.name(), r.key, base.name());
     }
     // Assemble the package set, de-duplicated, order preserved.
     let mut packages: Vec<String> = Vec::new();
@@ -389,7 +389,7 @@ pub fn apply(d: &Resolved, ctx: &Ctx) -> Result<()> {
         // the conflicting symlink. `switch_default` disables the old DM first
         // on sync, but --force also covers the case where that DM's package is
         // already gone.
-        if ctx.base == Base::Debian {
+        if ctx.base.apt() {
             chosen_in_debian(dm, ctx)?;
         }
         ctx.sudo("systemctl", &["enable", "--force", dm.service])?;
@@ -585,7 +585,7 @@ pub fn check_greeter(d: &Resolved, ctx: &Ctx) -> Result<()> {
 }
 
 /// `-` skips a line whose module isn't installed.
-const GREETD_KEYRING: &str = "grep -q pam_gnome_keyring /etc/pam.d/greetd || printf '%s\\n' \
+const GREETD_KEYRING: &str = "[ -e /etc/pam.d/greetd ] || cp /usr/lib/pam.d/greetd /etc/pam.d/greetd || exit 1; grep -q pam_gnome_keyring /etc/pam.d/greetd || printf '%s\\n' \
     '-auth      optional     pam_gnome_keyring.so' \
     '-session   optional     pam_gnome_keyring.so auto_start' >> /etc/pam.d/greetd";
 
@@ -595,8 +595,9 @@ fn greetd_config(command: &str, base: Base) -> String {
     // The account its package makes for the login screen.
     let user = match base {
         Base::Arch => "greeter",
-        Base::Debian => "_greetd",
+        Base::Debian | Base::Ubuntu => "_greetd",
         Base::Fedora => "greetd",
+        Base::OpenSuse => "greeter",
     };
     format!("[terminal]\nvt = 1\n\n[default_session]\ncommand = \"{command}\"\nuser = \"{user}\"\n")
 }

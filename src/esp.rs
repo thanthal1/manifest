@@ -11,6 +11,8 @@ use crate::exec::{quote, Ctx};
 use anyhow::Result;
 
 const SCRIPT: &str = "/usr/local/bin/manifest-copy-kernel";
+/// The checksums of the kernel that starts, before and after it was signed.
+const SIGNED: &str = "/var/lib/manifest-os/secure-boot/copied";
 /// Where Debian runs what's to happen after either.
 const HOOKS: [&str; 3] =
     ["/etc/kernel/postinst.d/zz-manifest", "/etc/kernel/postrm.d/zz-manifest", "/etc/initramfs/post-update.d/zz-manifest"];
@@ -27,6 +29,12 @@ const AFTER_APT_TEXT: &str =
 /// Keep the newest kernel on the EFI partition at `esp`, from now on.
 pub fn set_up(esp: &str, ctx: &Ctx) -> Result<()> {
     ctx.write_root(SCRIPT, &script(esp.trim_end_matches('/'), ctx.base))?;
+    if ctx.base == Base::OpenSuse {
+        // zypper has it run ([`crate::zypp::talk`]).
+        crate::zypp::track(ctx)?;
+        ctx.sudo("chmod", &["755", SCRIPT])?;
+        return ctx.sudo(SCRIPT, &[]);
+    }
     if ctx.base == Base::Fedora {
         ctx.write_root(FEDORA_HOOK, HOOK)?;
         ctx.sudo("chmod", &["755", SCRIPT, FEDORA_HOOK])?;
@@ -48,13 +56,24 @@ pub fn undo(ctx: &Ctx) -> Result<()> {
     ctx.sudo("rm", &[&["-f", SCRIPT, AFTER_APT, FEDORA_HOOK], &HOOKS[..]].concat())
 }
 
+/// Do it now, if it's how this system starts. For root.
+pub fn copy_now() {
+    let quiet = std::process::Stdio::null;
+    if std::path::Path::new(SCRIPT).exists() {
+        let _ = std::process::Command::new(SCRIPT).stdin(quiet()).stdout(quiet()).status();
+    }
+}
+
 /// A new kernel can't start with the old one's initramfs, so both are there whole
 /// before either takes the other's place.
 fn script(esp: &str, base: Base) -> String {
     // Fedora keeps the kernels with their modules. Its newest is the wanted one:
     // the engine takes newer ones away when it goes back (`crate::dnf::go_back`).
-    let (versions, kernel, image) = if base == Base::Fedora {
-        ("$(ls \"$modules\" | sort -rV)", "$modules/$version/vmlinuz", "$boot/initramfs-$version.img")
+    let beside = "$(ls \"$modules\" | sort -rV)";
+    let (versions, kernel, image) = if base == Base::OpenSuse {
+        (beside, "$modules/$version/vmlinuz", "$boot/initrd-$version")
+    } else if base == Base::Fedora {
+        (beside, "$modules/$version/vmlinuz", "$boot/initramfs-$version.img")
     } else {
         (
             "$wanted $(ls \"$boot\" | sed -n 's/^vmlinuz-//p' | sort -rV)",
@@ -62,13 +81,13 @@ fn script(esp: &str, base: Base) -> String {
             "$boot/initrd.img-$version",
         )
     };
-    let wanted = if base == Base::Fedora { "" } else { WANTED };
+    let wanted = if base.apt() { WANTED } else { "" };
     format!(
         r#"#!/bin/sh
 # Managed by manifest: the newest kernel is on the EFI partition, where
 # systemd-boot starts it.
 set -e
-esp={esp} boot="${{1:-/boot}}" modules="${{2:-/usr/lib/modules}}"
+esp={esp} boot="${{1:-/boot}}" modules="${{2:-/usr/lib/modules}}" sign="${{3:-{sign}}}" signed="${{4:-{SIGNED}}}"
 if [ ! -d "$esp/loader" ]; then
     echo "manifest: $esp isn't mounted, so it keeps the kernel it has"
     exit 0
@@ -76,25 +95,33 @@ fi
 {wanted}for version in {versions}; do
     kernel="{kernel}" image="{image}"
     [ -s "$kernel" ] && [ -s "$image" ] || continue
-    cmp -s "$kernel" "$esp/vmlinuz-linux" && cmp -s "$image" "$esp/initramfs-linux.img" && exit 0
+    # A signed one isn't the same file, so what it was made from is noted.
+    if [ -x "$sign" ]; then
+        grep -qsF "  $kernel" "$signed" && sha256sum -c --status "$signed" 2>/dev/null
+    else
+        cmp -s "$kernel" "$esp/vmlinuz-linux"
+    fi && cmp -s "$image" "$esp/initramfs-linux.img" && exit 0
     trap 'rm -f "$esp/vmlinuz-linux.new" "$esp/initramfs-linux.img.new"' EXIT
     cp "$kernel" "$esp/vmlinuz-linux.new"
     cp "$image" "$esp/initramfs-linux.img.new"
+    [ ! -x "$sign" ] || "$sign" --only "$esp/vmlinuz-linux.new"
     sync -f "$esp"
     mv -f "$esp/vmlinuz-linux.new" "$esp/vmlinuz-linux"
     mv -f "$esp/initramfs-linux.img.new" "$esp/initramfs-linux.img"
     sync -f "$esp"
+    [ ! -x "$sign" ] || sha256sum "$kernel" "$esp/vmlinuz-linux" > "$signed"
     echo "manifest: Linux $version starts from now on"
     exit 0
 done
 "#,
-        esp = quote(esp)
+        esp = quote(esp),
+        sign = crate::secureboot::SIGN,
     )
 }
 
-const WANTED: &str = r#"# The one Debian's kernel package is for goes first. That's the newest, unless the
+const WANTED: &str = r#"# The one the distro's kernel package is for goes first. That's the newest, unless the
 # packages were taken back to an earlier day.
-wanted="$(dpkg-query -W -f '${Depends}\n' linux-image-amd64 2>/dev/null | sed -n 's/^linux-image-\([^ ,]*\).*/\1/p')"
+wanted="$(dpkg-query -W -f '${Depends}\n' linux-image-amd64 linux-image-generic 2>/dev/null | sed -n 's/^linux-image-\([^ ,]*\).*/\1/p')"
 "#;
 
 /// A kernel's version as something to compare: 6.12 is newer than 6.9.
@@ -129,7 +156,7 @@ mod tests {
         says("");
         let run = || {
             let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
-            let out = std::process::Command::new("sh").env("PATH", path).args(["-c", &script(esp.to_str().unwrap(), Base::Debian), "sh"]).arg(&boot).output().unwrap();
+            let out = std::process::Command::new("sh").env("PATH", path).args(["-c", &script(esp.to_str().unwrap(), Base::Debian), "sh"]).args([&boot, &dir, &dir.join("no-sign")]).output().unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             let read = |f: &str| fs::read_to_string(esp.join(f)).unwrap_or_default();
             (read("vmlinuz-linux"), read("initramfs-linux.img"))
@@ -155,10 +182,28 @@ mod tests {
         }
         let out = std::process::Command::new("sh")
             .args(["-c", &script(esp.to_str().unwrap(), Base::Fedora), "sh"])
-            .args([&boot, &dir.join("modules")])
+            .args([&boot, &dir.join("modules"), &dir.join("no-sign")])
             .status();
         assert!(out.unwrap().success());
         assert_eq!(fs::read_to_string(esp.join("initramfs-linux.img")).unwrap(), "image 7.3.11-300.fc45.x86_64");
+        // With Secure Boot it's a signed copy, made once for each kernel.
+        let (sign, count) = (dir.join("sign"), dir.join("count"));
+        fs::write(&sign, format!("#!/bin/sh\nprintf ' signed' >> \"$2\"\necho >> '{}'\n", count.display())).unwrap();
+        assert!(std::process::Command::new("chmod").arg("+x").arg(&sign).status().unwrap().success());
+        let run = || {
+            let out = std::process::Command::new("sh")
+                .args(["-c", &script(esp.to_str().unwrap(), Base::Fedora), "sh"])
+                .args([&boot, &dir.join("modules"), &sign, &dir.join("noted")])
+                .status();
+            assert!(out.unwrap().success());
+            fs::read_to_string(esp.join("vmlinuz-linux")).unwrap()
+        };
+        for _ in 0..3 {
+            assert_eq!(run(), "kernel 7.3.11-300.fc45.x86_64 signed");
+        }
+        assert_eq!(fs::read_to_string(&count).unwrap().len(), 1);
+        fs::write(esp.join("vmlinuz-linux"), "another").unwrap();
+        assert_eq!(run(), "kernel 7.3.11-300.fc45.x86_64 signed");
         fs::remove_dir_all(&dir).unwrap();
         assert!(numbers("6.12.122+deb13-amd64") > numbers("6.9.200+deb13-amd64"));
     }

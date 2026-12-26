@@ -306,6 +306,7 @@ fn capture() -> Value {
     if restore.is_some() {
         skip.push("btrfs-progs".into());
     }
+    skip.extend(for_the_disk(base));
     let strata: Vec<crate::manifest::Stratum> = serde_json::from_value(json!(strata)).unwrap_or_default();
     skip.extend(crate::strata::host_tools(&strata).into_iter().map(String::from));
     skip.extend(nvidia.into_iter().flat_map(|(_, brought)| brought));
@@ -611,8 +612,9 @@ fn active_dm_key() -> Option<String> {
 fn installed_explicit() -> Vec<String> {
     match Base::here() {
         Base::Arch => {}
-        Base::Debian => return crate::apt::asked_for(),
+        Base::Debian | Base::Ubuntu => return crate::apt::asked_for(),
         Base::Fedora => return crate::dnf::asked_for(),
+        Base::OpenSuse => return crate::zypp::asked_for(),
     }
     let mut v = lines_of(&pacman(&["-Qqe"]));
     v.retain(|p| !p.ends_with("-debug"));
@@ -630,10 +632,37 @@ pub(crate) const ENGINE: &str = "manifest";
 fn base_packages(base: Base) -> Vec<String> {
     match base {
         Base::Arch => {}
-        Base::Debian => return crate::apt::brought(),
+        Base::Debian | Base::Ubuntu => return crate::apt::brought(),
         Base::Fedora => return crate::dnf::brought(),
+        Base::OpenSuse => return crate::zypp::brought(),
     }
     ["base", "base-devel", "linux-firmware", "mkinitcpio", "sudo", "git", "curl", "paru", ENGINE].map(String::from).to_vec()
+}
+
+/// What an installer put there because of how this disk is laid out. Another
+/// computer's is laid out its own way, so no manifest has them.
+fn for_the_disk(base: Base) -> Vec<String> {
+    let said = Command::new("sh")
+        .args(["-c", "findmnt -no FSTYPE /; lsblk -snlo TYPE \"$(findmnt -nvo SOURCE /)\""])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    tools_for(&said).into_iter().flat_map(|p| base.named(p).unwrap_or_default().into_iter().map(String::from).collect::<Vec<_>>()).collect()
+}
+
+/// The tools for a filesystem and what it's on, each on a line.
+fn tools_for(disk: &str) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for word in disk.lines().map(str::trim) {
+        match word {
+            "btrfs" => out.push("btrfs-progs"),
+            "xfs" => out.push("xfsprogs"),
+            "lvm" => out.push("lvm2"),
+            "crypt" => out.extend(["cryptsetup", "cryptsetup-initramfs"]),
+            _ => {}
+        }
+    }
+    out
 }
 
 pub(crate) fn pacman_conf_has(section: &str) -> bool {
@@ -720,7 +749,7 @@ const ITS_OWN: &[&str] = &[
     "manifest-wifi-recover.service",
 ];
 
-/// The units Fedora switches on when their package is installed.
+/// The units Fedora or openSUSE switches on when their package is installed.
 fn preset(dir: &Path) -> std::collections::BTreeSet<String> {
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|f| std::fs::read_to_string(f.path()).ok());
     let units = |text: String| text.lines().filter_map(|l| Some(l.strip_prefix("enable ")?.split_whitespace().next()?.to_string())).collect::<Vec<_>>();
@@ -734,7 +763,7 @@ fn enabled_services() -> Vec<String> {
     let dm = desktop::active_dm_unit();
     // Debian's packages switch their own on, and keep a list of that.
     let mut by_packages = switched_on_by_packages(Path::new("/var/lib/systemd/deb-systemd-helper-enabled"));
-    if Base::here() == Base::Fedora {
+    if matches!(Base::here(), Base::Fedora | Base::OpenSuse) {
         by_packages.extend(preset(Path::new("/usr/lib/systemd/system-preset")));
     }
     enabled_units()
@@ -840,8 +869,9 @@ pub fn repair_hook(ctx: &Ctx) {
 fn install_the_hook(ctx: &Ctx) -> Result<()> {
     match ctx.base {
         Base::Arch => {}
-        Base::Debian => return crate::apt::track(ctx),
+        Base::Debian | Base::Ubuntu => return crate::apt::track(ctx),
         Base::Fedora => return crate::dnf::track(ctx),
+        Base::OpenSuse => return crate::zypp::track(ctx),
     }
     // The engine's package has this hook. One written here would go before it,
     // and name a program that may move.
@@ -873,7 +903,7 @@ fn install_the_hook(ctx: &Ctx) -> Result<()> {
 /// The desktop keyboard layout systemd-localed keeps, from the X11 keyboard
 /// config (`Option "XkbLayout" "gb"`).
 pub(crate) fn xkb_layout() -> Option<String> {
-    if Base::here() == Base::Debian {
+    if Base::here().apt() {
         return kv("/etc/default/keyboard", "XKBLAYOUT").filter(|l| l != "us");
     }
     let text = std::fs::read_to_string("/etc/X11/xorg.conf.d/00-keyboard.conf").ok()?;
@@ -924,6 +954,12 @@ mod tests {
         assert!(v.get("meta").is_some());
         let s = serde_json::to_string(&v).unwrap();
         assert!(crate::manifest::Manifest::from_str(&s).is_ok());
+    }
+
+    #[test]
+    fn what_the_disk_needs_isnt_the_manifests() {
+        assert_eq!(tools_for("btrfs\nlvm\ncrypt\npart\ndisk\n"), ["btrfs-progs", "lvm2", "cryptsetup", "cryptsetup-initramfs"]);
+        assert!(tools_for("ext4\npart\ndisk\n").is_empty());
     }
 
     #[test]

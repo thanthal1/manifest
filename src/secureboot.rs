@@ -9,18 +9,19 @@
 //!                                             (both signed on this computer)
 //!
 //! * The key is this computer's own. **sbctl** makes it, keeps it and signs with
-//!   it. sbctl is in most distributions, and on Bedrock Linux every stratum has
-//!   it, so nothing here depends on which distribution a kernel comes from.
+//!   it. Debian, Ubuntu and Fedora don't have sbctl, so there openssl makes the
+//!   same key in the same place, and sbsign signs.
 //! * Shim is Debian's build. Only a distribution can get one signed, and Arch
 //!   doesn't have one. It's two files, pinned by checksum. No Debian is needed.
-//! * A new kernel has to be signed before it can start. A pacman hook does that
-//!   at once, and a unit that watches `/boot` does it for every other
-//!   distribution's kernels.
+//! * A new kernel has to be signed before it can start. On Arch a pacman hook does
+//!   that at once, and elsewhere what copies it to the EFI partition
+//!   ([`crate::esp`]). A unit that watches does it for whatever else arrives there.
 //!
 //! The initramfs and the boot menu's settings aren't signed, as in other
 //! distributions that work this way: this is for starting *with* Secure Boot on,
 //! not a defence against someone who can write to `/boot`.
 
+use crate::base::Base;
 use crate::exec::{quote, Ctx, GET};
 use crate::manifest::Boot;
 use anyhow::{bail, Context, Result};
@@ -57,7 +58,23 @@ const DIR: &str = "/var/lib/manifest-os/secure-boot";
 pub const CODE: &str = "/var/lib/manifest-os/secure-boot/code";
 
 const KEY: &str = "/var/lib/sbctl/keys/db/db.pem";
-const SIGN: &str = "/usr/local/bin/manifest-sign-kernels";
+/// The other half of it, and what makes both where there's no sbctl: a key of the
+/// same kind.
+const MAKE_KEY: &str = "if command -v sbctl >/dev/null; then sbctl create-keys; exit; fi\n\
+    umask 077; mkdir -p /var/lib/sbctl/keys/db\n\
+    openssl req -new -x509 -newkey rsa:4096 -nodes -sha256 -days 7300 -subj '/CN=Manifest OS on this computer' \
+    -keyout /var/lib/sbctl/keys/db/db.key -out /var/lib/sbctl/keys/db/db.pem 2>/dev/null";
+/// Shell that signs a file, unless this key did already.
+const SIGN_ONE: &str = r#"sign() {
+    if command -v sbctl >/dev/null; then
+        sbctl sign "$1" >/dev/null
+    elif ! sbverify --cert /var/lib/sbctl/keys/db/db.pem "$1" >/dev/null 2>&1; then
+        sbsign --key /var/lib/sbctl/keys/db/db.key --cert /var/lib/sbctl/keys/db/db.pem --output "$1.signed" "$1" >/dev/null 2>&1 &&
+            mv -f "$1.signed" "$1"
+    fi
+}
+"#;
+pub(crate) const SIGN: &str = "/usr/local/bin/manifest-sign-kernels";
 /// What signs the kernels, and hands the key to the firmware.
 pub const TOOLS: [&str; 2] = ["sbctl", "mokutil"];
 const HOOK: &str = "/etc/pacman.d/hooks/zz-manifest-sign-kernels.hook";
@@ -76,14 +93,14 @@ const GRUB_MODULES: &str = "all_video bli boot btrfs cat chain configfile cpuid 
 
 /// Whether this system's kernels are signed by this.
 pub fn set_up() -> bool {
-    std::path::Path::new(HOOK).exists()
+    Path::new(WATCH).exists()
 }
 
-/// Before the boot loader is installed: sbctl and its key.
+/// Before the boot loader is installed: what signs, and its key.
 pub fn prepare(ctx: &Ctx) -> Result<()> {
     println!("  · Secure Boot: starting through shim, signed with this computer's own key");
     crate::packages::ensure(&TOOLS, ctx)?;
-    ctx.shell(&format!("[ -s {KEY} ] || sbctl create-keys"), true)
+    ctx.shell(&format!("[ ! -s {KEY} ] || exit 0\n{MAKE_KEY}"), true)
 }
 
 /// GRUB's own label (SBAT), for `grub-install --sbat`.
@@ -159,11 +176,15 @@ fn true_label(shipped: &str, version: &str) -> String {
 pub fn finish(esp: &str, loader: &str, ctx: &Ctx) -> Result<()> {
     fetch(DIR, true, ctx)?;
     ctx.shell(&chain(esp.trim_end_matches('/'), loader), true).context("setting shim up on the EFI partition")?;
-    ctx.write_root(SIGN, &sign_script(esp))?;
+    ctx.write_root(SIGN, &sign_script(esp, ctx.base))?;
     ctx.sudo("chmod", &["755", SIGN])?;
-    ctx.write_root(HOOK, HOOK_TEXT)?;
-    ctx.write_root(SERVICE, SERVICE_TEXT)?;
-    ctx.write_root(WATCH, WATCH_TEXT)?;
+    // Where kernels that start are.
+    let place = if ctx.base == Base::Arch { "/boot" } else { esp.trim_end_matches('/') };
+    if ctx.base == Base::Arch {
+        ctx.write_root(HOOK, HOOK_TEXT)?;
+    }
+    ctx.write_root(SERVICE, &SERVICE_TEXT.replace("{place}", place))?;
+    ctx.write_root(WATCH, &WATCH_TEXT.replace("{place}", place))?;
     ctx.sudo(SIGN, &[]).context("signing the kernels")?;
     ctx.sudo("systemctl", &["enable", "manifest-sign-kernels.path"])?;
     if ctx.check("systemctl", &["is-system-running", "--quiet"]) || Path::new("/run/systemd/system").exists() {
@@ -238,10 +259,10 @@ fn unpack() -> String {
 fn chain(esp: &str, loader: &str) -> String {
     format!(
         r#"set -e
-esp={esp} ours="$esp/EFI/ManifestOS"
+{SIGN_ONE}esp={esp} ours="$esp/EFI/ManifestOS"
 {unpack}mkdir -p "$ours"
 cp "$esp/{loader}" "$ours/loader.new"
-sbctl sign "$ours/loader.new" >/dev/null
+sign "$ours/loader.new"
 openssl x509 -in {KEY} -outform der -out "$ours/secure-boot.cer"
 cp "$new/usr/lib/shim/mmx64.efi.signed" "$ours/mmx64.new"
 cp "$new/usr/lib/shim/shimx64.efi.signed" "$ours/shimx64.new"
@@ -257,23 +278,31 @@ mv -f "$ours/shimx64.new" "$ours/shimx64.efi"
 }
 
 /// Signs every kernel that isn't signed yet, wherever it came from. One copied
-/// in at this moment is left until it's complete.
-fn sign_script(esp: &str) -> String {
+/// in at this moment is left until it's complete. Given files, it's only those.
+fn sign_script(esp: &str, base: Base) -> String {
+    // Elsewhere, what's in /boot is only copied from there.
+    let boot = if base == Base::Arch { "/boot/vmlinuz* /boot/*/*/linux " } else { "" };
     format!(
         r#"#!/bin/sh
 # Managed by Manifest OS: Secure Boot starts only signed kernels.
 esp={esp}
-exec 9>/run/manifest-sign-kernels.lock
+{SIGN_ONE}exec 9>/run/manifest-sign-kernels.lock
 flock 9
+if [ "${{1:-}}" = --only ]; then
+    sign "$2" && exit 0
+    echo "couldn't sign $2: with Secure Boot on it won't start" >&2
+    exit 1
+fi
 failed=0
-for kernel in /boot/vmlinuz* /boot/*/*/linux "$esp"/vmlinuz* "$esp"/*/*/linux "$esp"/EFI/Linux/*.efi "$esp"/restore/*; do
+for kernel in {boot}"$esp"/vmlinuz* "$esp"/*/*/linux "$esp"/EFI/Linux/*.efi "$esp"/restore/*; do
     [ -f "$kernel" ] && [ ! -L "$kernel" ] || continue
-    # The restore points keep more than kernels there.
-    case "$kernel" in "$esp"/restore/*) [ "$(head -c 2 "$kernel")" = MZ ] || continue ;; esac
+    # The restore points keep more than kernels there, and what's on its way in
+    # is signed by what brings it.
+    case "$kernel" in *.new | *.signed) continue ;; "$esp"/restore/*) [ "$(head -c 2 "$kernel")" = MZ ] || continue ;; esac
     while [ "${{1:-}}" = --wait ] && [ $(($(date +%s) - $(stat -c %Y "$kernel"))) -lt 4 ] && [ $(($(date +%s) - $(stat -c %Y "$kernel"))) -ge 0 ]; do
         sleep 1
     done
-    sbctl sign "$kernel" >/dev/null || {{ echo "couldn't sign $kernel: with Secure Boot on it won't start" >&2; failed=1; }}
+    sign "$kernel" || {{ echo "couldn't sign $kernel: with Secure Boot on it won't start" >&2; failed=1; }}
 done
 # The code is only good until it's used.
 if [ -f {CODE} ] && mokutil --list-enrolled 2>/dev/null | grep -qi "$(openssl x509 -in {KEY} -noout -fingerprint -sha1 | cut -d= -f2)"; then
@@ -305,23 +334,23 @@ const SERVICE_TEXT: &str = "\
 # Managed by Manifest OS: Secure Boot starts only signed kernels.
 [Unit]
 Description=Sign kernels for Secure Boot
-RequiresMountsFor=/boot
+RequiresMountsFor={place}
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/manifest-sign-kernels --wait
 ";
 
-/// pacman's hook sees to pacman's kernels. Another stratum's package manager
-/// knows nothing of it, and all of them share `/boot`.
+/// The base's own kernels are seen to. Another stratum's package manager knows
+/// nothing of it, and all of them share `/boot`.
 const WATCH_TEXT: &str = "\
 # Managed by Manifest OS: Secure Boot starts only signed kernels.
 [Unit]
 Description=Watch for new kernels from any distribution
-RequiresMountsFor=/boot
+RequiresMountsFor={place}
 
 [Path]
-PathChanged=/boot
+PathChanged={place}
 Unit=manifest-sign-kernels.service
 
 [Install]
@@ -464,7 +493,9 @@ mod tests {
     #[test]
     fn the_scripts_are_shell() {
         shell_accepts(&chain("/boot/it's", "EFI/x.efi"));
-        shell_accepts(&sign_script("/boot"));
+        shell_accepts(&sign_script("/boot", Base::Arch));
+        shell_accepts(&sign_script("/boot/it's", Base::Debian));
+        shell_accepts(MAKE_KEY);
         shell_accepts(&fetch_script("/var/lib/x"));
         shell_accepts(&build_script("/boot/it's", "/x.csv"));
     }

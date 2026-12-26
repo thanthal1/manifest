@@ -244,10 +244,12 @@ pub fn enable_hook(ctx: &Ctx) -> Result<()> {
         println!("  · would snapshot package versions for rollback, from a hook");
         return Ok(());
     }
-    if ctx.base == Base::Debian {
+    if ctx.base.apt() {
         crate::apt::track(ctx)?;
     } else if ctx.base == Base::Fedora {
         crate::dnf::track(ctx)?;
+    } else if ctx.base == Base::OpenSuse {
+        crate::zypp::track(ctx)?;
     } else if std::path::Path::new(PACKAGED_HOOK).exists() {
         repair_hook(ctx);
     } else {
@@ -360,12 +362,16 @@ pub fn restore(reference: Option<&str>, ctx: &Ctx) -> Result<()> {
     println!("↩ Restoring {} package version(s) from {refspec}:\n", targets.len());
     let mut files = Vec::new();
     let mut missing = Vec::new();
-    let fedoras = if ctx.base == Base::Fedora { crate::dnf::available(&targets, ctx)? } else { Default::default() };
+    let there = match ctx.base {
+        Base::Fedora => crate::dnf::available(&targets, ctx)?,
+        Base::OpenSuse => crate::zypp::available(&targets, ctx)?,
+        _ => Default::default(),
+    };
     for (name, ver) in &targets {
         let file = match ctx.base {
             Base::Arch => resolve_package_file(name, ver, ctx),
-            Base::Debian => crate::apt::file_of(name, ver, ctx),
-            Base::Fedora => fedoras.get(name).cloned(),
+            Base::Debian | Base::Ubuntu => crate::apt::file_of(name, ver, ctx),
+            Base::Fedora | Base::OpenSuse => there.get(name).cloned(),
         };
         match file {
             Some(path) => {
@@ -396,8 +402,9 @@ pub fn restore(reference: Option<&str>, ctx: &Ctx) -> Result<()> {
             args.extend(files.iter().map(String::as_str));
             ctx.sudo("pacman", &args)?;
         }
-        Base::Debian => crate::apt::install_files(&files, ctx)?,
+        Base::Debian | Base::Ubuntu => crate::apt::install_files(&files, ctx)?,
         Base::Fedora => crate::dnf::go_back(&files, ctx)?,
+        Base::OpenSuse => crate::zypp::go_back(&files, ctx)?,
     }
     println!("\n✓ Restored {} package(s) from {refspec}.", files.len());
     if !missing.is_empty() {
@@ -505,18 +512,21 @@ pub fn set_pin_text(conf: &str, on: bool) -> Option<String> {
 pub fn pin_status() -> bool {
     match Base::here() {
         Base::Arch => {}
-        Base::Debian => return crate::apt::pinned(),
+        Base::Debian | Base::Ubuntu => return crate::apt::pinned(),
         Base::Fedora => return crate::dnf::pinned(),
+        Base::OpenSuse => return crate::zypp::pinned(),
     }
     std::fs::read_to_string(PACMAN_CONF).map(|c| is_pinned(&c)).unwrap_or(false)
 }
 
 /// Turn the version pin on or off in the live pacman.conf.
 pub fn set_pin(on: bool, ctx: &Ctx) -> Result<()> {
-    if ctx.base == Base::Debian {
+    if ctx.base.apt() {
         crate::apt::set_pin(on, ctx)?;
     } else if ctx.base == Base::Fedora {
         crate::dnf::set_pin(on, ctx)?;
+    } else if ctx.base == Base::OpenSuse {
+        crate::zypp::set_pin(on, ctx)?;
     } else {
         let conf = std::fs::read_to_string(PACMAN_CONF)
             .with_context(|| format!("reading {PACMAN_CONF}"))?;

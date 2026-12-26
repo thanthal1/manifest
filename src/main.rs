@@ -175,6 +175,9 @@ enum Command {
     /// a manual `manifest strata add` / `manifest android` re-run.
     #[command(name = "__refresh-integration", hide = true)]
     RefreshIntegration,
+    /// (internal) What libzypp runs before and after packages change.
+    #[command(name = "__zypp-plugin", hide = true)]
+    ZyppPlugin { job: String },
     /// (internal) What applying the manifest on standard input would write as root.
     #[command(name = "__files", hide = true)]
     Files,
@@ -737,6 +740,7 @@ fn run() -> Result<()> {
                 Some(RestoreAction::Started) => restore::started(),
             }
         }
+        Command::ZyppPlugin { job } => manifest::zypp::talk(&job),
         Command::SnapshotPackages => pkglock::snapshot(&Ctx::new(false)),
         Command::SecureBoot { action } => {
             let ctx = Ctx::new(false);
