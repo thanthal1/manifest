@@ -62,6 +62,8 @@ enum Backend {
     Dnf,
     /// Alpine — static `apk`, musl. Parsed but not implemented (Phase 3+).
     Apk,
+    /// Arch: its own bootstrap archive, then `pacman` in there.
+    Pacman,
 }
 
 /// The Fedora release for a stratum that doesn't pin one with `suite`, if the
@@ -92,6 +94,7 @@ fn backend_for(distro: &str) -> Option<Backend> {
         "debian" | "ubuntu" => Some(Backend::Debootstrap),
         "fedora" => Some(Backend::Dnf),
         "alpine" => Some(Backend::Apk),
+        "arch" => Some(Backend::Pacman),
         _ => None,
     }
 }
@@ -100,7 +103,7 @@ fn backend_or_err(s: &Stratum) -> Result<Backend> {
     match backend_for(&s.distro) {
         Some(b) => Ok(b),
         None => bail!(
-            "stratum '{}': unknown distro '{}' (expected debian/ubuntu/fedora/alpine)",
+            "stratum '{}': unknown distro '{}' (expected debian/ubuntu/fedora/alpine/arch)",
             s.name,
             s.distro
         ),
@@ -229,6 +232,7 @@ fn programs(s: &Stratum, root: &str, ctx: &Ctx) -> Vec<String> {
         Backend::Debootstrap => "dpkg -L",
         Backend::Dnf => "rpm -ql",
         Backend::Apk => "apk info -qL",
+        Backend::Pacman => "pacman -Qlq",
     };
     let names = s.named.iter().map(|p| shell_quote(p)).collect::<Vec<_>>().join(" ");
     let files = ctx.output(true, "chroot", &[root, "/bin/sh", "-c", &format!("PATH={PATH}; {query} {names} 2>/dev/null; true")]);
@@ -289,6 +293,8 @@ pub fn build(s: &Stratum, root: &str, locale: Option<&str>, ctx: &Ctx) -> Result
             // verifies against them (never `--allow-untrusted`). See apk_bootstrap_cmd.
             None
         }
+        // The archive is checked with a key that's in here (pacman_bootstrap_cmd).
+        Backend::Pacman => None,
     };
 
     bootstrap(s, backend, root, keyring.as_deref(), ctx)?;
@@ -298,7 +304,13 @@ pub fn build(s: &Stratum, root: &str, locale: Option<&str>, ctx: &Ctx) -> Result
     }
     if !s.packages.is_empty() {
         println!("  · installing {} package(s) inside the stratum", s.packages.len());
-        in_new_root(root, &in_stratum_install_cmd(backend, &s.packages), ctx)?;
+        let install = match backend {
+            Backend::Pacman => {
+                in_a_chroot(&format!("-S --needed {}", s.packages.iter().map(|p| shell_quote(p)).collect::<Vec<_>>().join(" ")))
+            }
+            _ => in_stratum_install_cmd(backend, &s.packages),
+        };
+        in_new_root(root, &install, ctx)?;
     }
     Ok(())
 }
@@ -321,6 +333,7 @@ fn locale_cmd(backend: Backend, locale: &str) -> Option<String> {
             let lang = name.split('_').next()?;
             Some(in_stratum_install_cmd(backend, &[format!("glibc-langpack-{lang}")]))
         }
+        Backend::Pacman => Some(format!("echo '{name}.UTF-8 UTF-8' >> /etc/locale.gen && locale-gen")),
         Backend::Apk => None, // musl: always UTF-8
     }
 }
@@ -379,6 +392,9 @@ pub fn host_tools(strata: &[Stratum]) -> Vec<&'static str> {
         // Alpine bootstrap downloads apk.static + keys itself; it just needs curl.
         pkgs.push("curl");
     }
+    if backends.contains(&Backend::Pacman) {
+        pkgs.extend(["curl", "tar", "zstd", "gnupg"].iter().filter(|p| !pkgs.contains(p)).copied().collect::<Vec<_>>());
+    }
     for s in strata.iter().filter(|s| !s.is_empty()) {
         if let Some((pkg, _)) = keyring_for(&s.distro).filter(|(pkg, _)| !pkgs.contains(pkg)) {
             pkgs.push(pkg);
@@ -433,6 +449,9 @@ fn bootstrap(s: &Stratum, backend: Backend, root: &str, keyring: Option<&str>, c
     println!("  · bootstrapping rootfs (this pulls a base system — minutes)");
     let cmd = bootstrap_cmd(s, backend, root, keyring)?;
     ctx.shell(&retried(&cmd), true)?;
+    if backend == Backend::Pacman {
+        in_new_root(root, &arch_first_steps(), ctx)?;
+    }
     if let Some(lines) = update_sources(s) {
         ctx.shell(&format!("printf %s {} >> {}", shell_quote(&lines), shell_quote(&format!("{root}/etc/apt/sources.list"))), true)?;
         // The base system is as old as the release: bring it up to date.
@@ -1239,6 +1258,7 @@ fn resolve_mirror(s: &Stratum, backend: Backend) -> String {
         return match s.distro.trim().to_ascii_lowercase().as_str() {
             "debian" => format!("https://snapshot.debian.org/archive/debian/{stamp}/"),
             "ubuntu" => format!("https://snapshot.ubuntu.com/ubuntu/{stamp}/"),
+            "arch" => arch_archive(stamp),
             _ => s.mirror.clone().unwrap_or_else(|| default_mirror(backend, &s.distro)),
         };
     }
@@ -1251,7 +1271,17 @@ fn default_mirror(backend: Backend, distro: &str) -> String {
         (Backend::Debootstrap, _) => "https://deb.debian.org/debian".to_string(),
         (Backend::Dnf, _) => String::new(),
         (Backend::Apk, _) => "https://dl-cdn.alpinelinux.org/alpine".to_string(),
+        (Backend::Pacman, _) => "https://geo.mirror.pkgbuild.com".to_string(),
     }
+}
+
+/// Arch's packages of the day of a `snapshot`: `20260701T000000Z`, as it's
+/// written for the others, or `2026-07-01`.
+fn arch_archive(stamp: &str) -> String {
+    let day: String = stamp.chars().filter(char::is_ascii_digit).take(8).collect();
+    let (year, rest) = day.split_at(day.len().min(4));
+    let (month, day) = rest.split_at(rest.len().min(2));
+    format!("https://archive.archlinux.org/repos/{year}/{month}/{day}")
 }
 
 fn default_suite(distro: &str) -> &'static str {
@@ -1289,6 +1319,15 @@ pub fn package_list(s: &Stratum) -> Option<PackageList> {
             .map(|repo| shell_quote(&format!("{mirror}/{suite}/{repo}/x86_64/APKINDEX.tar.gz")))
             .map(|url| format!("{get} {url} | tar -xziO APKINDEX | grep -E '^[Pp]:'"))
             .join("\n"),
+        Backend::Pacman => ["core", "extra"]
+            .map(|repo| shell_quote(&format!("{mirror}/{repo}/os/x86_64/{repo}.db")))
+            .map(|url| {
+                format!(
+                    "{get} {url} | tar -xzO --wildcards '*/desc' | awk '/^%/ {{ p = $0; next }} NF && p == \"%NAME%\" {{ print \"Package: \" $0 }} \
+                     NF && p == \"%PROVIDES%\" {{ print \"Provides: \" $0 }}'"
+                )
+            })
+            .join("\n"),
         // dnf picks its own mirrors, so this one being down says nothing. The
         // release in it is the default's, unless there is a newer one.
         Backend::Dnf => {
@@ -1316,6 +1355,7 @@ fn bootstrap_cmd(s: &Stratum, backend: Backend, root: &str, keyring: Option<&str
         }
         Backend::Dnf => Ok(dnf_bootstrap_cmd(s, root)),
         Backend::Apk => Ok(apk_bootstrap_cmd(s, root)),
+        Backend::Pacman => Ok(pacman_bootstrap_cmd(s, root)),
     }
 }
 
@@ -1455,6 +1495,69 @@ fn apk_bootstrap_cmd(s: &Stratum, root: &str) -> String {
     )
 }
 
+/// The key Arch's releases are signed with, Pierre Schmitz's, as
+/// <https://archlinux.org/download/> names it: 3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C.
+const ARCH_RELEASE_KEY: &str = include_str!("../data/arch/release-key.asc");
+
+/// Arch from its monthly bootstrap archive, which is a whole small Arch. It's
+/// checked with [`ARCH_RELEASE_KEY`], and has the keys that every package after it is
+/// checked with. A folder of its own for the download: one that failed to
+/// arrive whole is a failed check, and [`retried`] starts anew. It has no
+/// os-release until [`arch_first_steps`] is through, for one cut off before that
+/// is made again.
+fn pacman_bootstrap_cmd(s: &Stratum, root: &str) -> String {
+    // The archive of old packages has no bootstrap archives. A newer one is
+    // taken back to the day by the first `-Syyuu`.
+    let place = match &s.mirror {
+        Some(m) if s.snapshot.is_none() => m.trim_end_matches('/').to_string(),
+        _ => default_mirror(Backend::Pacman, "arch"),
+    };
+    let key: String = ARCH_RELEASE_KEY.lines().skip_while(|l| !l.is_empty()).filter(|l| !l.starts_with(['=', '-'])).collect();
+    let archive = "archlinux-bootstrap-x86_64.tar.zst";
+    format!(
+        "set -e; mkdir -p \"$(dirname {root})\"; d=\"$(mktemp -d {root}.XXXXXX)\"; trap 'rm -rf \"$d\"' EXIT\n\
+         echo {key} | base64 -d > \"$d/key.gpg\"\n\
+         {GET} -o \"$d/a\" {url}; {GET} -o \"$d/a.sig\" {url}.sig\n\
+         gpgv --keyring \"$d/key.gpg\" \"$d/a.sig\" \"$d/a\" || {{ echo \"strata: Arch's bootstrap archive isn't signed with its release key\" >&2; exit 1; }}\n\
+         rm -rf --one-file-system -- {root}; mkdir {root}\n\
+         tar -xf \"$d/a\" --zstd --strip-components=1 --numeric-owner --xattrs -C {root} root.x86_64\n\
+         rm -f {root}/etc/os-release; {{ {servers}; }} > {root}/etc/pacman.d/mirrorlist",
+        key = shell_quote(&key),
+        url = shell_quote(&format!("{place}/iso/latest/{archive}")),
+        root = shell_quote(root),
+        servers = arch_servers(s)
+            .iter()
+            .map(|m| format!("echo {}", shell_quote(&format!("Server = {m}/$repo/os/$arch"))))
+            .collect::<Vec<_>>()
+            .join("; "),
+    )
+}
+
+/// Where an Arch stratum's packages come from, best first.
+fn arch_servers(s: &Stratum) -> Vec<String> {
+    let first = resolve_mirror(s, Backend::Pacman).trim_end_matches('/').to_string();
+    match s.snapshot.is_some() || s.mirror.is_some() {
+        true => vec![first],
+        false => vec![first, "https://fastly.mirror.pkgbuild.com".into()],
+    }
+}
+
+/// What makes a new Arch ready to be used: its keys, and the packages of today, or
+/// of the day of its `snapshot`.
+fn arch_first_steps() -> String {
+    let up_to_date = in_a_chroot("-Syyuu");
+    format!("pacman-key --init && pacman-key --populate archlinux && {up_to_date} && ln -sf ../usr/lib/os-release /etc/os-release")
+}
+
+/// pacman where the root isn't a mount, which it can't tell the free space of, and
+/// nothing may be sandboxed. What it downloaded isn't kept.
+fn in_a_chroot(args: &str) -> String {
+    format!(
+        "sed '/^CheckSpace/d' /etc/pacman.conf > /tmp/pacman.conf && pacman --config /tmp/pacman.conf --disable-sandbox --noconfirm {args} && \
+         rm -f /tmp/pacman.conf /var/cache/pacman/pkg/*"
+    )
+}
+
 /// Install packages on any distro with a package manager we know, for strata
 /// that [`Backend`] doesn't cover.
 pub fn install_cmd(distro: &str, packages: &[String]) -> Option<String> {
@@ -1463,7 +1566,7 @@ pub fn install_cmd(distro: &str, packages: &[String]) -> Option<String> {
         "debian" | "ubuntu" | "devuan" => in_stratum_install_cmd(Backend::Debootstrap, packages),
         "fedora" | "centos" => in_stratum_install_cmd(Backend::Dnf, packages),
         "alpine" => in_stratum_install_cmd(Backend::Apk, packages),
-        "arch" => format!("pacman -Syu --needed --noconfirm {list}"),
+        "arch" => in_stratum_install_cmd(Backend::Pacman, packages),
         "void" | "void-musl" => format!("xbps-install -Syu xbps && xbps-install -Syu {list}"),
         "opensuse" => format!("zypper --non-interactive install {list}"),
         "gentoo" => format!("emerge --noreplace {list}"),
@@ -1481,6 +1584,7 @@ fn in_stratum_install_cmd(backend: Backend, packages: &[String]) -> String {
         }
         Backend::Dnf => format!("dnf install -y {list}"),
         Backend::Apk => format!("apk add {list}"),
+        Backend::Pacman => format!("pacman -Syu --needed --noconfirm {list}"),
     }
 }
 
@@ -1800,6 +1904,24 @@ mod tests {
             host_tools(&[stratum("a", "debian"), stratum("b", "debian")]),
             ["debootstrap", "dpkg", "debian-archive-keyring"]
         );
+    }
+
+    #[test]
+    fn arch_is_built_from_what_its_release_key_signed() {
+        let mut arch = stratum("arch", "arch");
+        assert!(can_build(&arch));
+        let cmd = pacman_bootstrap_cmd(&arch, "/r");
+        let check = cmd.find("gpgv ").unwrap();
+        assert!(cmd.find("/iso/latest/").unwrap() < check && check < cmd.find("tar -xf").unwrap(), "{cmd}");
+        assert_eq!(arch_servers(&arch).len(), 2);
+        // The key is whole: the armor's own lines aren't in it.
+        assert!(cmd.contains("echo 'mDMEY1") && !cmd.contains("BEGIN PGP") && !cmd.contains("=FFYH"));
+        // The packages of a day, but the archive has no bootstrap.
+        arch.snapshot = Some("20260701T000000Z".into());
+        assert_eq!(arch_servers(&arch), ["https://archive.archlinux.org/repos/2026/07/01"]);
+        assert!(pacman_bootstrap_cmd(&arch, "/r").contains("https://geo.mirror.pkgbuild.com/iso/latest/"));
+        assert_eq!(arch_archive("2026-07-01"), arch_archive("20260701T000000Z"));
+        assert!(package_list(&arch).unwrap().command.contains("/2026/07/01/extra/os/x86_64/extra.db"));
     }
 
     #[test]

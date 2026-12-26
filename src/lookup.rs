@@ -35,9 +35,7 @@ pub fn check(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     let mut problems = Vec::new();
     let unknown = match manifest.base.distro {
         Base::Arch => in_arch(manifest, &wanted, &repos, ctx)?,
-        base @ (Base::Debian | Base::Ubuntu) => not_in(&crate::apt::list_command(manifest), &wanted, base.name())?,
-        Base::Fedora => not_in(&crate::dnf::list_command(manifest), &wanted, "Fedora")?,
-        Base::OpenSuse => not_in(&crate::zypp::list_command(manifest), &wanted, "openSUSE")?,
+        _ => not_there(manifest, &wanted)?,
     };
     if !unknown.is_empty() {
         problems.push(match manifest.base.distro {
@@ -64,9 +62,27 @@ pub fn check(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-/// Those that aren't in the lists `command` prints, which are `whose`.
-fn not_in(command: &str, wanted: &[String], whose: &str) -> Result<Vec<String>> {
-    let list = names_from(command).with_context(|| format!("couldn't download {whose}'s package lists"))?;
+/// Every package `base` has, or had on the day `snapshot`, by the names it can be
+/// asked for by. Not for Arch, whose names go to pacman.
+pub fn list(base: &crate::base::Spec, snapshot: Option<&str>) -> Result<HashSet<String>> {
+    let day: serde_json::Map<_, _> = snapshot.map(|s| ("snapshot".to_string(), s.into())).into_iter().collect();
+    let m = Manifest::from_str(&serde_json::json!({ "schema_version": "1.0.0", "base": base.value(), "repos": day }).to_string())?;
+    names_of(&m)
+}
+
+fn names_of(m: &Manifest) -> Result<HashSet<String>> {
+    let command = match m.base.distro {
+        Base::Arch => bail!("pacman is asked about Arch's packages"),
+        Base::Debian | Base::Ubuntu => crate::apt::list_command(m),
+        Base::Fedora => crate::dnf::list_command(m),
+        Base::OpenSuse => crate::zypp::list_command(m),
+    };
+    names_from(&command).with_context(|| format!("couldn't download {}'s package lists", m.base.distro.name()))
+}
+
+/// Those that aren't in the base's lists.
+fn not_there(m: &Manifest, wanted: &[String]) -> Result<Vec<String>> {
+    let list = names_of(m)?;
     Ok(wanted.iter().filter(|p| plain_name(p).is_some_and(|n| !list.contains(n))).cloned().collect())
 }
 
@@ -126,7 +142,7 @@ fn plain_name(request: &str) -> Option<&str> {
 /// The names in a distro's package list: of packages, and of what they provide.
 /// Reads Debian's `Packages`, Alpine's `APKINDEX` and Fedora's `primary.xml`,
 /// the last already cut down to the elements that have names.
-fn names_provided(list: &str) -> HashSet<String> {
+pub(crate) fn names_provided(list: &str) -> HashSet<String> {
     let mut out = HashSet::new();
     let mut add = |n: &str| {
         let n = n.trim().split([' ', '=', '<', '>', '~']).next().unwrap_or_default();

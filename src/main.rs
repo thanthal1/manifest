@@ -66,6 +66,16 @@ enum Command {
         #[arg(long)]
         answers: Option<PathBuf>,
     },
+    /// Rewrite a manifest for another base distro, and print it: its packages get
+    /// the names they have there, and those that distro doesn't have come from Arch.
+    /// For one that doesn't say its `base`; one that does is made for that.
+    Port {
+        /// Path to a manifest.json, or its address.
+        file: PathBuf,
+        /// The base: arch, debian, ubuntu, fedora or opensuse.
+        #[arg(long)]
+        to: String,
+    },
     /// List the packages an install would ask the host's package manager for,
     /// dependencies not included,
     /// and the repositories it adds to Arch's, as JSON. Read-only.
@@ -781,6 +791,16 @@ fn run() -> Result<()> {
             if problems > 0 {
                 std::process::exit(1);
             }
+            Ok(())
+        }
+        Command::Port { file, to } => {
+            let mut doc: serde_json::Value = serde_json::from_str(&follow::read(&file.to_string_lossy())?)?;
+            let to: manifest::base::Spec = serde_json::from_value(to.into())?;
+            let root = doc.as_object_mut().context("the manifest is not a JSON object")?;
+            for change in manifest::port::looked_up(root, &to)? {
+                eprintln!("  · {change}");
+            }
+            println!("{}", serde_json::to_string_pretty(&doc)?);
             Ok(())
         }
         Command::Verify { file } => {

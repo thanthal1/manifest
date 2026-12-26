@@ -97,13 +97,17 @@ pub(crate) fn settle(written: &mut Value, keys: &[String]) -> Result<()> {
         return Ok(());
     }
     let registry = load_registry(&inline)?;
+    let base: crate::base::Spec = root.get("base").map(|b| serde_json::from_value(b.clone())).transpose()?.unwrap_or_default();
+    let base = base.distro;
     let (mut fragments, mut later) = (Vec::new(), Vec::new());
     for key in keys {
         let (Some(plugin), Some(block)) = (registry.get(key), root.get(key)) else { continue };
         if block.to_string().contains("{{") {
             later.push(serde_json::to_value(plugin)?);
         } else {
-            fragments.push(render(plugin, block).with_context(|| format!("expanding plugin block `{key}`"))?);
+            let mut frag = render(plugin, block).with_context(|| format!("expanding plugin block `{key}`"))?;
+            crate::port::plugins_packages(&mut frag, base);
+            fragments.push(frag);
             root.remove(key);
         }
     }
@@ -142,8 +146,9 @@ pub fn expand(json: &str) -> Result<String> {
         match registry.get(key) {
             Some(plugin) => {
                 let block = obj.get(key).cloned().unwrap_or(Value::Null);
-                let frag = render(plugin, &block)
+                let mut frag = render(plugin, &block)
                     .with_context(|| format!("expanding plugin block `{key}`"))?;
+                crate::port::plugins_packages(&mut frag, manifest.base.distro);
                 fragments.push(frag);
                 obj.remove(key);
             }

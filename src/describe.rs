@@ -38,6 +38,9 @@ pub struct Summary {
     pub flatpak: bool,
     /// What to tell the person before they install it. See [`crate::advice`].
     pub warnings: Vec<String>,
+    /// How it does on each base a system can be built on, those it can't be
+    /// installed on included, with why. See [`crate::port`].
+    pub bases: Vec<crate::port::Fit>,
     /// The survey questions an install will ask, in order: the manifest's
     /// own, then the ones every install asks that it leaves unset
     /// (`system.timezone`, `system.locale`, `system.keyboard`).
@@ -69,6 +72,7 @@ pub fn summary(raw: &str) -> Result<Summary> {
     // The questions an install asks: the manifest's own, checked, and the
     // ones every install asks that it leaves unset.
     s.survey = crate::survey::questions(&expanded)?;
+    s.bases = crate::port::fits(raw);
     Ok(s)
 }
 
@@ -97,6 +101,7 @@ fn summarise(m: &Manifest) -> Summary {
         windows: m.windows.is_some(),
         flatpak: m.flatpak.is_some(),
         warnings: crate::advice::warnings(m),
+        bases: Vec::new(),
         survey: m.survey.clone(),
     }
 }

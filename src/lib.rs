@@ -48,6 +48,7 @@ pub mod packages;
 pub mod pacman;
 pub mod pkglock;
 pub mod placement;
+pub mod port;
 pub mod plugins;
 pub mod printing;
 pub mod renew;

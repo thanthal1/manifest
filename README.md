@@ -165,6 +165,26 @@ from. Left out, it's Arch. It's chosen when a system is installed, by
 for another base is refused. Packages from any other distro still fit beside it,
 [with its name in front](#packages-from-another-distro).
 
+**Share a setup without a `base`** and it can go on any of them. It's written with
+Arch's names, and whoever installs it picks the base: an installer, or
+`manifest port setup.json --to debian`, then writes one that says the same there.
+
+- Packages get the names that distro has for them: `firefox` is `firefox-esr` on
+  Debian, `docker` is `moby-engine` on Fedora.
+- One it doesn't have comes from Arch, as `arch:starship`. A small Arch goes beside
+  the system for those, about 1 GB. It's built from Arch's own bootstrap archive,
+  with its signature checked.
+- What only Arch can do is left out, and said: another kernel, 32-bit packages,
+  CachyOS's repositories.
+- What's under `conditional` for a base by its name stays as it is, for what the
+  engine can't know.
+
+It's refused where the desktop isn't there at all, and for `android`, `windows` and
+hooks that run `pacman`. A setup that only works on one base says so with `base`, `"arch"`
+included, and then it isn't moved. `manifest describe` has how a setup does on each
+base, under `bases`. A setup that a system [follows](#a-manifest-on-github) goes through the
+same each time it changes.
+
 | | Arch | Debian | Ubuntu | Fedora | openSUSE |
 |---|---|---|---|---|---|
 | Packages | pacman, and the AUR through paru | apt | apt | dnf | zypper |
@@ -177,9 +197,9 @@ for another base is refused. Packages from any other distro still fit beside it,
 | `boot.secure_boot` | yes | with systemd-boot | with systemd-boot | with systemd-boot | with systemd-boot |
 | `repos.multilib`, `repos.cachyos`, `android`, `windows` | yes | not yet | not yet | not yet | not yet |
 
-**`packages` has the names the base gives them**: `network-manager` on Debian is
-`networkmanager` on Arch and `NetworkManager` on Fedora and openSUSE. So one manifest for
-several bases puts those under `conditional`:
+**With a `base`, `packages` has the names that base gives them**: `network-manager` on
+Debian is `networkmanager` on Arch and `NetworkManager` on Fedora and openSUSE. What
+should differ from base to base goes under `conditional`:
 
 ```json
 "conditional": [
@@ -704,9 +724,9 @@ Bedrock strata, equal to the one the engine runs in: nothing is under `/strata`,
 there are no shims, and everything a stratum installs is on the PATH and in the
 menu at once. `expose` puts a program ahead of another stratum's of that name
 (a `pin/bin` line in `bedrock.conf`), and `share` does nothing, as Bedrock
-decides that for all strata. The engine still builds Debian, Ubuntu, Fedora and
-Alpine itself, checking their signatures, and hands them to `brl import`.
-`arch`, `centos`, `devuan`, `gentoo`, `opensuse`, `void` and `void-musl` work
+decides that for all strata. The engine still builds Debian, Ubuntu, Fedora, Alpine
+and Arch itself, checking their signatures, and hands them to `brl import`.
+`centos`, `devuan`, `gentoo`, `opensuse`, `void` and `void-musl` work
 there too, through `brl fetch`, which doesn't check signatures: the engine warns.
 An installer that converts the system to Bedrock after applying the manifest
 says so with `manifest install --before-bedrock`, and the strata join on the
@@ -1301,6 +1321,7 @@ manifest verify  <file.json>               # validate structure + schema version
 manifest describe <file.json> [--answers a.json]   # what it builds + its survey, as JSON; checks answers
 manifest packages <file.json> [--answers a.json]   # the packages an install would ask for, as JSON
 manifest packages <file.json> --check       # look every one up, without changing anything
+manifest port <file.json> --to debian             # rewrite a setup for another base, and print it
 manifest export  [-o out.json] [--install-hook]   # capture the running system into a manifest
 manifest diff    [<file.json>]             # preview what applying would change, or how this system differs
 manifest snapshot [<name>] [--dry-run]     # save what was changed by hand into this system's manifest
@@ -1318,7 +1339,7 @@ manifest pin-versions [on | off]           # hold every package at its version, 
 manifest update [--dry-run]                # update Arch, strata, Bedrock Linux, Flatpak, Waydroid
 manifest bedrock [--dry-run]               # after converting to Bedrock Linux: apply what had to wait for it
 manifest desktops | kernels                # list supported desktops/WMs / kernels
-manifest strata add <distro> [--expose …]  # add a Debian/Ubuntu/Fedora/Alpine stratum
+manifest strata add <distro> [--expose …]  # add a Debian/Ubuntu/Fedora/Alpine/Arch stratum
 manifest paru                              # install the paru AUR helper
 manifest android                           # set up Android apps via Waydroid
 manifest windows-setup                     # install Wine and what Windows apps need

@@ -709,8 +709,19 @@ pub fn followed(address: &str) -> bool {
 /// A manifest from somewhere else, to apply on a system that has one: with what
 /// only that says. Its users above all, since they'd lose `sudo` otherwise.
 pub fn for_here(text: &str) -> Result<String> {
-    let Some(own) = history::current_json() else { return Ok(text.to_string()) };
-    keep_own(text, &serde_json::from_str(&own)?)
+    let (text, changes) = on_this_base(text)?;
+    changes.iter().for_each(|c| println!("  · {c}"));
+    let Some(own) = history::current_json() else { return Ok(text) };
+    keep_own(&text, &serde_json::from_str(&own)?)
+}
+
+/// A manifest from a repository is often written for Arch, or for any base: as it
+/// is for the one this system has, and what's different about that.
+fn on_this_base(text: &str) -> Result<(String, Vec<String>)> {
+    let mut v: Value = serde_json::from_str(text)?;
+    let changes = crate::port::for_here(v.as_object_mut().context("the manifest is not a JSON object")?)?;
+    // Untouched, where nothing had to be moved.
+    Ok((if v.get("base").is_some() { v.to_string() } else { text.to_string() }, changes))
 }
 
 fn keep_own(text: &str, own: &Value) -> Result<String> {
@@ -748,7 +759,9 @@ struct New {
 fn brought_in(before: &str, after: &str, ask: bool) -> Result<New> {
     // With what was changed by hand, which would be undone otherwise.
     let (json, _) = history::with_changes()?;
-    let (merged, kept) = merged(before, after, &json, ask)?;
+    let (before, _) = on_this_base(before).context("the version before")?;
+    let (after, _) = on_this_base(after).context("the new version")?;
+    let (merged, kept) = merged(&before, &after, &json, ask)?;
     let same = merged == serde_json::from_str::<Value>(&json)?;
     let loaded = load::again(&(serde_json::to_string_pretty(&merged)? + "\n"), &Map::new())?;
     let changes = diff::compute(&loaded.manifest, Some(&history::resolved(&json)?));

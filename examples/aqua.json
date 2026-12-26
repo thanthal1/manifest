@@ -1,5 +1,6 @@
 {
   "schema_version": "1.0.0",
+  "base": "arch",
   "meta": {
     "name": "Project AQUA",
     "description": "A maximalist Frutiger Aero desktop on niri: a glass Quickshell (bar, orb launcher, dock, control center, bubble notifications), real-photo wallpapers that follow the sun and the weather, a glass lock screen, 22 desktop gadgets, desktop pets, synthesized glassy sounds and aqua app themes.",

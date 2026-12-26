@@ -77,6 +77,24 @@ impl TryFrom<Written> for Spec {
     }
 }
 
+impl Spec {
+    /// As someone would write it: just the name, if that's all there is.
+    pub fn value(&self) -> serde_json::Value {
+        match (&self.suite, &self.mirror) {
+            (None, None) => self.distro.key().into(),
+            _ => serde_json::to_value(self).expect("names and addresses are JSON"),
+        }
+    }
+
+    /// Its name for people, with the release.
+    pub fn title(&self) -> String {
+        match &self.suite {
+            Some(suite) if suite != self.distro.release() => format!("{} {suite}", self.distro.name()),
+            _ => self.distro.title(),
+        }
+    }
+}
+
 impl Base {
     /// Its name in a manifest, and of its stratum on Bedrock Linux.
     pub fn key(self) -> &'static str {
@@ -106,6 +124,28 @@ impl Base {
             Base::Ubuntu => "Ubuntu",
             Base::Fedora => "Fedora",
             Base::OpenSuse => "openSUSE",
+        }
+    }
+
+    /// Its name with the release a new system gets, as its users say it.
+    pub fn title(self) -> String {
+        match self {
+            Base::Arch => "Arch".into(),
+            Base::Debian => "Debian 13".into(),
+            Base::Ubuntu => "Ubuntu 26.04 LTS".into(),
+            Base::Fedora => format!("Fedora {}", crate::dnf::RELEASE),
+            Base::OpenSuse => "openSUSE Tumbleweed".into(),
+        }
+    }
+
+    /// What it's like to have as a base, for someone choosing one.
+    pub fn about(self) -> &'static str {
+        match self {
+            Base::Arch => "New versions as soon as they're out, and the most software. What setups are written for",
+            Base::Debian => "Changes little for years, apart from fixes",
+            Base::Ubuntu => "Debian's software in newer versions, looked after for years",
+            Base::Fedora => "New versions every half year, and a new release to move to",
+            Base::OpenSuse => "New versions all the time, tested together before they come out",
         }
     }
 
@@ -289,7 +329,7 @@ pub fn check_here(manifest: &Manifest, dry_run: bool) -> Result<()> {
     }
     bail!(
         "this manifest is for a system built on {}, and this one is built on {}. The base is chosen when a system is \
-         installed; `{}:` in front of a package gets it from {} here too",
+         installed. `manifest port` can rewrite a manifest for another; `{}:` in front of a package gets it from {} here too",
         wanted.name(),
         here.name(),
         wanted.key(),
@@ -323,6 +363,7 @@ const DEBIAN: &[(&str, &str)] = &[
     ("grub", "grub-common grub2-common"),
     ("dnf5", "dnf"),
     ("distribution-gpg-keys", NOT_THERE),
+    ("gnupg", "gnupg gpgv"),
     // Every desktop's.
     ("pipewire", "pipewire pipewire-bin"),
     ("bluez-utils", "bluez"),
@@ -367,6 +408,45 @@ const DEBIAN: &[(&str, &str)] = &[
     ("qt5-wayland", "qtwayland5"),
     ("xmonad-contrib", "libghc-xmonad-contrib-dev"),
     ("python-pyxdg", "python3-xdg"),
+    // What setups list, where it's called something else or isn't there.
+    ("firefox", "firefox-esr"),
+    ("docker", "docker.io"),
+    ("fd", "fd-find"),
+    ("openssh", "openssh-client openssh-server"),
+    ("cronie", "cron"),
+    ("p7zip", "7zip"),
+    ("python", "python3"),
+    ("python-pip", "python3-pip"),
+    ("python-gobject", "python3-gi"),
+    ("python-numpy", "python3-numpy"),
+    ("go", "golang-go"),
+    ("rust", "rustc cargo"),
+    ("jdk-openjdk", "default-jdk"),
+    ("libreoffice-fresh", "libreoffice"),
+    ("libreoffice-still", "libreoffice"),
+    ("kdeplasma-addons", "plasma-widgets-addons"),
+    ("breeze-gtk", "breeze-gtk-theme"),
+    ("kvantum", "qt6-style-kvantum"),
+    ("librsvg", "librsvg2-bin"),
+    ("xorg-xcursorgen", "x11-apps"),
+    ("sof-firmware", "firmware-sof-signed"),
+    ("noto-fonts-cjk", "fonts-noto-cjk"),
+    ("ttf-liberation", "fonts-liberation"),
+    ("ttf-roboto", "fonts-roboto"),
+    ("ttf-opensans", "fonts-open-sans"),
+    ("ttf-jetbrains-mono", "fonts-jetbrains-mono"),
+    ("ttf-fira-code", "fonts-firacode"),
+    ("otf-font-awesome", "fonts-font-awesome"),
+    ("inter-font", "fonts-inter"),
+    ("hyprpicker", NOT_THERE),
+    ("noctalia", NOT_THERE),
+    ("ttf-nunito", NOT_THERE),
+    ("ttf-jetbrains-mono-nerd", NOT_THERE),
+    ("ttf-firacode-nerd", NOT_THERE),
+    ("ttf-nerd-fonts-symbols", NOT_THERE),
+    ("adw-gtk-theme", NOT_THERE),
+    ("capitaine-cursors", NOT_THERE),
+    ("tela-circle-icon-theme-red", NOT_THERE),
 ];
 
 /// Where Ubuntu 26.04 differs from that.
@@ -377,6 +457,12 @@ const UBUNTU: &[(&str, &str)] = &[
     // Its Mesa has the video drivers in it. A package by their name came later.
     ("mesa", "libgl1-mesa-dri libegl-mesa0 libglx-mesa0"),
     ("hyprland", "hyprland"),
+    ("hyprpicker", "hyprpicker"),
+    ("ttf-nunito", "fonts-nunito"),
+    // Its own is only a way to get the snap, which wants Ubuntu's own init.
+    ("firefox", NOT_THERE),
+    ("chromium", NOT_THERE),
+    ("thunderbird", NOT_THERE),
 ];
 
 /// The same for Fedora 45.
@@ -394,6 +480,7 @@ const FEDORA: &[(&str, &str)] = &[
     ("amd-ucode", "amd-ucode-firmware"),
     ("networkmanager", "NetworkManager NetworkManager-wifi"),
     ("sbctl", "sbsigntools openssl bsdtar"),
+    ("gnupg", "gnupg2 gnupg2-verify"),
     ("base-devel", "gcc gcc-c++ make patch"),
     ("git", "git-core"),
     ("systemd-boot", "systemd-boot-unsigned"),
@@ -439,6 +526,40 @@ const FEDORA: &[(&str, &str)] = &[
     ("qt6-wayland", "qt6-qtwayland"),
     ("xmonad-contrib", "ghc-xmonad-contrib-devel"),
     ("python-pyxdg", "python3-pyxdg"),
+    // What setups list, where it's called something else or isn't there.
+    ("docker", "moby-engine"),
+    ("fd", "fd-find"),
+    ("openssh", "openssh-clients openssh-server"),
+    ("p7zip", "7zip"),
+    ("python", "python3"),
+    ("python-pip", "python3-pip"),
+    ("python-gobject", "python3-gobject"),
+    ("python-numpy", "python3-numpy"),
+    ("go", "golang"),
+    ("rust", "rust cargo"),
+    ("jdk-openjdk", "java-latest-openjdk-devel"),
+    ("libreoffice-fresh", "libreoffice"),
+    ("libreoffice-still", "libreoffice"),
+    ("imagemagick", "ImageMagick"),
+    ("librsvg", "librsvg2-tools"),
+    ("xorg-xcursorgen", "xcursorgen"),
+    ("sof-firmware", "alsa-sof-firmware"),
+    ("noto-fonts-cjk", "google-noto-sans-cjk-vf-fonts"),
+    ("ttf-liberation", "liberation-fonts"),
+    ("ttf-roboto", "google-roboto-fonts"),
+    ("ttf-opensans", "open-sans-fonts"),
+    ("ttf-nunito", "vernnobile-nunito-fonts"),
+    ("ttf-jetbrains-mono", "jetbrains-mono-fonts"),
+    ("ttf-fira-code", "fira-code-fonts"),
+    ("inter-font", "rsms-inter-fonts"),
+    ("adw-gtk-theme", "adw-gtk3-theme"),
+    ("starship", NOT_THERE),
+    ("hyprpicker", NOT_THERE),
+    ("ttf-jetbrains-mono-nerd", NOT_THERE),
+    ("ttf-firacode-nerd", NOT_THERE),
+    ("ttf-nerd-fonts-symbols", NOT_THERE),
+    ("capitaine-cursors", NOT_THERE),
+    ("tela-circle-icon-theme-red", NOT_THERE),
 ];
 
 /// openSUSE Tumbleweed's.
@@ -452,6 +573,7 @@ const OPENSUSE: &[(&str, &str)] = &[
     ("btrfs-progs", "btrfsprogs"),
     ("networkmanager", "NetworkManager"),
     ("sbctl", "sbctl openssl bsdtar"),
+    ("gnupg", "gpg2"),
     ("mokutil", "mokutil"),
     ("base-devel", "gcc gcc-c++ make patch"),
     ("git", "git-core"),
@@ -497,6 +619,38 @@ const OPENSUSE: &[(&str, &str)] = &[
     ("qt6-wayland", "qt6-wayland"),
     ("xmonad-contrib", "ghc-xmonad-contrib"),
     ("python-pyxdg", "python3-pyxdg"),
+    // What setups list, where it's called something else or isn't there.
+    ("firefox", "MozillaFirefox"),
+    ("thunderbird", "MozillaThunderbird"),
+    ("p7zip", "7zip"),
+    ("python", "python3"),
+    ("python-pip", "python3-pip"),
+    ("python-gobject", "python3-gobject"),
+    ("python-numpy", "python3-numpy"),
+    ("rust", "rust cargo"),
+    ("libreoffice-fresh", "libreoffice"),
+    ("libreoffice-still", "libreoffice"),
+    ("imagemagick", "ImageMagick"),
+    ("librsvg", "rsvg-convert"),
+    ("libnotify", "libnotify-tools"),
+    ("xorg-xcursorgen", "xcursorgen"),
+    ("kdeplasma-addons", "kdeplasma6-addons"),
+    ("breeze-gtk", "gtk3-metatheme-breeze6"),
+    ("kvantum", "kvantum-qt6"),
+    ("noto-fonts-cjk", "google-noto-sans-cjk-fonts"),
+    ("ttf-roboto", "google-roboto-fonts"),
+    ("ttf-liberation", "liberation-fonts"),
+    ("ttf-opensans", "google-opensans-fonts"),
+    ("ttf-jetbrains-mono", "jetbrains-mono-fonts"),
+    ("ttf-fira-code", "fira-code-fonts"),
+    ("inter-font", "inter-fonts"),
+    ("adw-gtk-theme", NOT_THERE),
+    ("ttf-nunito", NOT_THERE),
+    ("ttf-jetbrains-mono-nerd", NOT_THERE),
+    ("ttf-firacode-nerd", NOT_THERE),
+    ("ttf-nerd-fonts-symbols", NOT_THERE),
+    ("capitaine-cursors", NOT_THERE),
+    ("tela-circle-icon-theme-red", NOT_THERE),
 ];
 
 #[cfg(test)]
@@ -513,6 +667,7 @@ mod tests {
         let sid = Base::Debian.as_written("sid");
         let read: Spec = serde_json::from_value(sid).unwrap();
         assert_eq!((read.distro, read.suite.as_deref()), (Base::Debian, Some("sid")));
+        assert_eq!((read.title(), Spec { suite: None, ..read }.title()), ("Debian sid".into(), "Debian 13".into()));
     }
 
     #[test]

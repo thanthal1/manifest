@@ -275,7 +275,8 @@ pub fn resolve(manifest: &Manifest) -> Result<Option<Resolved>> {
     let base = manifest.base.distro;
     let own = r.core.iter().copied().chain(dm.as_ref().map(|dm| dm.package));
     if let Some(p) = own.into_iter().find(|p| base.named(p).is_none()) {
-        bail!("{} doesn't have `{p}`, so `{}` can't be set up with {} as the base", base.name(), r.key, base.name());
+        let why = if p == r.key { String::new() } else { format!(": `{p}` isn't there") };
+        bail!("{} doesn't have {}{why}", base.name(), if why.is_empty() { r.display_name } else { "all it takes" });
     }
     // Assemble the package set, de-duplicated, order preserved.
     let mut packages: Vec<String> = Vec::new();
