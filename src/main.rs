@@ -457,8 +457,9 @@ fn main() {
 /// itself. If invoked via `sudo` (SUDO_USER set), bail with a clear message
 /// instead of the cryptic "makepkg as root" failure. pkexec (the GUI path) does
 /// not set SUDO_USER, so this only catches an explicit `sudo manifest …`.
+/// Other bases have no AUR, so there it's fine.
 fn refuse_if_run_via_sudo(cmd: &str) -> Result<()> {
-    if std::env::var_os("SUDO_USER").is_some() {
+    if std::env::var_os("SUDO_USER").is_some() && manifest::base::Base::here() == manifest::base::Base::Arch {
         anyhow::bail!(
             "`manifest {cmd}` builds from the AUR (paru/makepkg), which can't run under sudo.\n\
              Run it WITHOUT sudo — it prompts for your password only when it needs root:\n\
