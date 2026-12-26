@@ -141,7 +141,24 @@
     },
     {
       "path": "~/.config/foot/foot.ini",
-      "content": "# Managed by Manifest OS — foot\nfont=JetBrainsMono Nerd Font:size=11\npad=12x12\n\n[colors-dark]\nalpha={{opacity}}\nbackground=1e1e2e\nforeground=cdd6f4\n"
+      "content": "# Managed by Manifest OS — foot\nfont=JetBrainsMono Nerd Font:size=11\npad=12x12\n\n[colors-dark]\nalpha={{opacity}}\nbackground=1e1e2e\nforeground=cdd6f4\n",
+      "when": {
+        "base": [
+          "arch",
+          "fedora",
+          "opensuse"
+        ]
+      }
+    },
+    {
+      "path": "~/.config/foot/foot.ini",
+      "content": "# Managed by Manifest OS — foot\nfont=JetBrainsMono Nerd Font:size=11\npad=12x12\n\n[colors]\nalpha={{opacity}}\nbackground=1e1e2e\nforeground=cdd6f4\n",
+      "when": {
+        "base": [
+          "debian",
+          "ubuntu"
+        ]
+      }
     },
     {
       "path": "~/.config/starship.toml",

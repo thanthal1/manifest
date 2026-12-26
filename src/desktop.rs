@@ -603,7 +603,10 @@ fn greetd_config(command: &str, base: Base) -> String {
         Base::Fedora => "greetd",
         Base::OpenSuse => "greeter",
     };
-    format!("[terminal]\nvt = 1\n\n[default_session]\ncommand = \"{command}\"\nuser = \"{user}\"\n")
+    // The console its unit keeps the text login off. On another, both would read
+    // what's typed.
+    let vt = if base.apt() { 7 } else { 1 };
+    format!("[terminal]\nvt = {vt}\n\n[default_session]\ncommand = \"{command}\"\nuser = \"{user}\"\n")
 }
 
 const SDDM_THEME_QML: &str = include_str!("../assets/sddm-theme/Main.qml");
@@ -1144,6 +1147,12 @@ mod tests {
         assert!(!needs_dm_switch(Some("gdm.service"), target));
         // A different one is live — that is the case worth acting on.
         assert!(needs_dm_switch(Some("sddm.service"), target));
+    }
+
+    #[test]
+    fn the_login_screen_has_its_console_to_itself() {
+        assert!(greetd_config("x", Base::Arch).contains("vt = 1\n") && greetd_config("x", Base::Fedora).contains("vt = 1\n"));
+        assert!(greetd_config("x", Base::Debian).contains("vt = 7\n") && greetd_config("x", Base::Ubuntu).contains("vt = 7\n"));
     }
 
     #[test]
