@@ -76,6 +76,7 @@ fn gone(manifest: &Manifest, d: &Dropped, ctx: &Ctx) -> bool {
         diff::SWAP => system::set_zram(false, ctx).is_ok(),
         diff::RESTORE_POINTS => crate::restore::set_up(0, "", ctx).is_ok(),
         diff::ROLLING => true, // the same
+        diff::FOLLOWS => true, // `follow::set_up` did
         diff::SNAPSHOT => true, // `snapshot::apply` did, as this takes a sync
         diff::PRINTING if manifest.services.system.iter().any(|s| s.starts_with("cups")) => true,
         diff::PRINTING => d.detail != "on" || printing::apply(Printing::Set(false), ctx).is_ok(),

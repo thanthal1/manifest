@@ -71,7 +71,8 @@ The core install flow:
   (strata, Android, [Windows apps](#windows-apps)) ·
   [Missing commands and foreign files](#missing-commands-and-foreign-files)
 - Done for you: [Hardware fixes](#hardware-fixes-automatic)
-- Living with it: [Packages of one day](#packages-of-one-day) ·
+- Living with it: [A manifest on GitHub](#a-manifest-on-github) ·
+  [Packages of one day](#packages-of-one-day) ·
   [History, rollback and package versions](#history-rollback-and-package-versions) ·
   [Commands](#commands)
 - Getting it: [Try it](#try-it-safely-anywhere) · [Manifest OS](#manifest-os)
@@ -141,6 +142,7 @@ Every top-level field:
 | `display`, `settings` | HiDPI scale, and a settings panel after install | [Display scaling](#display-scaling--settings-app) |
 | `login` | the login screen | [Login screen](#login-screen) |
 | `branding` | the system's name and logo | [Branding](#branding) |
+| `follow` | the repository it comes from, and what to do when it changes there | [A manifest on GitHub](#a-manifest-on-github) |
 | `bedrock` | Bedrock Linux's own settings | [Bedrock Linux](#bedrock-linux) |
 | `gestures` | touchpad gestures | [Touchpad gestures](#touchpad-gestures) |
 | `strata`, `android`, `windows` | Debian/Fedora/…, Android and Windows apps | [Foreign software](#foreign-software-run-non-arch-apps) |
@@ -998,6 +1000,73 @@ configs live in [`examples/reference/`](examples/reference).
 > Every package name across the catalog is validated against the real Arch repos
 > in CI-style container runs — no broken package names.
 
+## A manifest on GitHub
+
+Wherever a command takes a manifest, it takes one on GitHub too:
+
+```bash
+manifest describe github.com/you/setup                              # its manifest.json
+manifest sync https://github.com/you/setup/blob/main/laptop.json    # or the link to a file
+```
+
+`github.com/you/setup#next` is another branch. Any other git repository works by
+what `git clone` takes, if that ends in `.git` or starts with `git@`, `ssh://` or
+`file://`. Any other web address is taken for the file itself.
+
+One that's applied to a system that has a manifest keeps that one's user, computer
+name, and `boot` and `disk` if it has none.
+
+**Following it** brings later changes to this system too:
+
+```bash
+manifest sync github.com/you/setup --follow         # apply it, and say when it changes
+manifest sync github.com/you/setup --follow=auto    # apply its changes too, by itself
+manifest follow github.com/you/setup                # only what changes from now on
+manifest follow                                     # what's followed, and whether there's news
+manifest pull [--check | --dry-run]                 # get what changed, or only look
+manifest follow --updates auto                      # or ask, or off
+manifest follow --stop
+```
+
+It's a field of this system's manifest:
+
+```json
+"follow": {
+  "source": "https://github.com/you/setup",
+  "branch": "main", "path": "laptop.json",
+  "updates": "auto", "every": "day"
+}
+```
+
+- **`updates`** is `ask` (the default), `auto` or `off`. With `ask` a notification
+  says there's news, and `manifest pull` applies it. `manifest update` says so too,
+  or with `auto` applies it.
+- **`every`** is how often to look: `hour` (the default), `day` or `week`.
+- **`branch`** is the repository's own default if left out, and **`path`** is
+  `manifest.json`.
+
+**With `auto`, whoever can change the repository can change this computer, as
+root.** So only follow one that's yours, or whose owners you'd give your password.
+A manifest that's read from somewhere else can't switch this on: its own `follow` is
+ignored.
+
+What happens with a change:
+
+- **Only what changed there changes here.** What this system has of its own stays:
+  its user, its name, its answers, apps you added. Where both changed the same
+  thing, this system's stays, and `pull` says so.
+- **It's a sync like any other**, in the history with the commit it came from.
+  What you changed by hand is recorded first. `manifest rollback` undoes it, and
+  it stays undone: only later changes come.
+- **What needs someone waits for them**, with a notification: a new question
+  without a default, or an app that only the AUR has, which can't be built as root.
+- **One that fails isn't tried again by itself.** A newer one is, so pushing the
+  fix is enough.
+- It waits while something else is being installed.
+
+A private repository needs a key that root can use, since root looks for changes.
+Without one, `manifest pull` still works as you.
+
 ## Packages of one day
 
 Normally a manifest installs the newest packages, so the same one gives other
@@ -1187,6 +1256,8 @@ manifest export  [-o out.json] [--install-hook]   # capture the running system i
 manifest diff    [<file.json>]             # preview what applying would change, or how this system differs
 manifest snapshot [<name>] [--dry-run]     # save what was changed by hand into this system's manifest
 manifest sync    <file.json> [--keep-apps]  # re-apply an edited manifest (full)
+manifest follow [<repository>] [--updates ask|auto|off] [--stop]   # have changes on GitHub come to this system
+manifest pull [--check | --dry-run]        # get what changed there
 manifest reconfigure <file.json>           # the same, doing no more than the edit needs
 manifest answers [<id>=<value> …] [--from a.json] [--dry-run]   # what this system's manifest asks, or change an answer
 manifest current                           # print this system's manifest: the last one applied
@@ -1204,6 +1275,8 @@ manifest android                           # set up Android apps via Waydroid
 manifest windows-setup                     # install Wine and what Windows apps need
 manifest windows-vm [--link] [--debloat] [--file m.json]   # set up the Windows VM tier
 ```
+
+`<file.json>` can be [on GitHub](#a-manifest-on-github), or any web address.
 
 `--dry-run` prints every command without executing — safe to inspect on any OS.
 

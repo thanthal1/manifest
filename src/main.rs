@@ -12,7 +12,7 @@ use clap::{Parser, Subcommand};
 use manifest::exec::Ctx;
 use manifest::manifest::Manifest;
 use manifest::{
-    android, brl, desktop, diff, export, history, install, kernel, load, lookup, pacman, pkglock, restore, secureboot, strata, system,
+    android, brl, desktop, diff, export, follow, history, install, kernel, load, lookup, pacman, pkglock, restore, secureboot, strata, system,
     survey, update, winapps, wincompat, windows as winapps_wine,
 };
 use std::path::PathBuf;
@@ -34,7 +34,8 @@ struct Cli {
 // the small variants doesn't matter, and boxing would clutter the flag structs.
 #[allow(clippy::large_enum_variant)]
 enum Command {
-    /// Install from a local manifest file (catalog-by-name comes later).
+    /// Install from a manifest: a file, one on GitHub, or a web address. Every command
+    /// that takes a manifest takes these.
     Install {
         /// Path to a manifest.json.
         file: PathBuf,
@@ -183,8 +184,12 @@ enum Command {
     /// are switched off. Nothing is uninstalled, and the manifest is recorded as
     /// it's written. Idempotent; safe to re-run.
     Sync {
-        /// Path to a manifest.json.
+        /// A manifest.json, or where on GitHub one is: `github.com/you/setup`.
         file: PathBuf,
+        /// Follow it there: say when it changes, or with `=auto` apply that too.
+        /// See `manifest follow`.
+        #[arg(long, value_name = "UPDATES", num_args = 0..=1, require_equals = true, default_missing_value = "ask")]
+        follow: Option<follow::Updates>,
         /// Also write the apps this system has into the manifest, if it doesn't
         /// name them. Without this they stay installed, and `manifest diff` lists them.
         #[arg(long)]
@@ -195,6 +200,36 @@ enum Command {
         /// JSON object of survey answers ({"id": value}) for unattended syncs.
         #[arg(long)]
         answers: Option<PathBuf>,
+    },
+    /// Follow a manifest on GitHub, or in another git repository: what changes
+    /// there from now on comes to this system. Without an address, say what's
+    /// followed and whether there's news.
+    Follow {
+        /// `github.com/you/setup`, or a link to the file on GitHub.
+        address: Option<String>,
+        /// What to do when it changes: `ask` says so, `auto` applies it with
+        /// nobody there, and `off` leaves it to `manifest pull`.
+        #[arg(long)]
+        updates: Option<follow::Updates>,
+        /// No longer follow anything. The system stays as it is.
+        #[arg(long, conflicts_with_all = ["address", "updates"])]
+        stop: bool,
+        /// Print every step without executing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Get what changed in the manifest this system follows, and apply that. What
+    /// was changed on this system stays.
+    Pull {
+        /// Show what would change.
+        #[arg(long)]
+        dry_run: bool,
+        /// Only look whether there's news, and remember it for `manifest follow`.
+        #[arg(long, conflicts_with = "dry_run")]
+        check: bool,
+        /// What systemd runs.
+        #[arg(long, hide = true)]
+        scheduled: bool,
     },
     /// Apply an edited manifest, doing no more than the edit needs. Settings,
     /// theme, wallpaper, keybindings and files are written again in seconds.
@@ -438,7 +473,7 @@ fn run() -> Result<()> {
             answers,
             before_bedrock,
         } => {
-            let (manifest, json) = load_manifest(&file, answers.as_deref())?;
+            let (manifest, json) = load_manifest(&file, answers.as_deref(), Here::Not)?;
             let mut ctx = Ctx::new(dry_run);
             ctx.before_bedrock = before_bedrock;
             history::apply(&manifest, &json, Some(install::Mode::Install), &ctx)
@@ -518,7 +553,7 @@ fn run() -> Result<()> {
             // Take settings from a manifest when given one, else sensible defaults.
             let vm = match &file {
                 Some(f) => {
-                    let (m, _) = load_manifest(f, None)?;
+                    let (m, _) = load_manifest(f, None, Here::Not)?;
                     m.windows
                         .as_ref()
                         .and_then(|w| w.vm.clone())
@@ -576,13 +611,41 @@ fn run() -> Result<()> {
             dry_run,
             keep_apps,
             answers,
+            follow,
         } => {
-            let (mut manifest, mut json) = load_manifest(&file, answers.as_deref())?;
+            let address = file.to_string_lossy();
+            if follow::is_remote(&address) && follow::followed(&address) {
+                println!("This system follows that, so this gets what changed there, as `manifest pull` does.\n");
+                if follow.is_some() {
+                    follow::run(None, follow, false, &Ctx::new(dry_run))?;
+                }
+                return follow::pull(follow::Pull::Now, &Ctx::new(dry_run));
+            }
+            let follow = follow.map(|updates| follow::Follow::at(&address, updates)).transpose()?;
+            let (mut manifest, mut json) = load_manifest(&file, answers.as_deref(), Here::With(follow.as_ref()))?;
             if keep_apps {
                 json = history::keep_apps(&mut manifest, json)?;
             }
             let ctx = Ctx::new(dry_run);
-            history::apply(&manifest, &json, Some(install::Mode::Sync), &ctx)
+            history::apply(&manifest, &json, Some(install::Mode::Sync), &ctx)?;
+            if follow.is_none() && manifest.follow.is_none() && follow::is_remote(&address) && !dry_run {
+                println!("\nTo have what changes there later as well: manifest follow {address}");
+            }
+            Ok(())
+        }
+        Command::Follow { address, updates, stop, dry_run } => {
+            follow::run(address.as_deref(), updates, stop, &Ctx::new(dry_run))
+        }
+        Command::Pull { dry_run, check, scheduled } => {
+            if !scheduled && !dry_run && !check {
+                refuse_if_run_via_sudo("pull")?;
+            }
+            let how = match (scheduled, check) {
+                (_, true) => follow::Pull::Look,
+                (true, _) => follow::Pull::Scheduled,
+                _ => follow::Pull::Now,
+            };
+            follow::pull(how, &Ctx::new(dry_run))
         }
         Command::Reconfigure {
             file,
@@ -590,7 +653,7 @@ fn run() -> Result<()> {
             keep_apps,
             answers,
         } => {
-            let (mut manifest, mut json) = load_manifest(&file, answers.as_deref())?;
+            let (mut manifest, mut json) = load_manifest(&file, answers.as_deref(), Here::With(None))?;
             if keep_apps {
                 json = history::keep_apps(&mut manifest, json)?;
             }
@@ -601,7 +664,7 @@ fn run() -> Result<()> {
         }
         Command::Diff { file, answers } => {
             let Some(file) = file else { return history::show_changes() };
-            let (manifest, _) = load_manifest(&file, answers.as_deref())?;
+            let (manifest, _) = load_manifest(&file, answers.as_deref(), Here::With(None))?;
             diff::run(&manifest, history::current().as_ref());
             Ok(())
         }
@@ -613,7 +676,7 @@ fn run() -> Result<()> {
             }
         }
         Command::Packages { file, check, answers } => {
-            let raw = std::fs::read_to_string(&file).with_context(|| format!("reading manifest at {}", file.display()))?;
+            let raw = follow::read(&file.to_string_lossy())?;
             let answers = answers.as_deref().map(survey::read_answers).transpose()?.unwrap_or_default();
             let manifest = load::load(&raw, &answers, false)?.manifest;
             if check {
@@ -686,8 +749,7 @@ fn run() -> Result<()> {
             Some(other) => anyhow::bail!("unknown state `{other}` — use `on` or `off`"),
         },
         Command::Describe { file, answers } => {
-            let raw = std::fs::read_to_string(&file)
-                .with_context(|| format!("reading manifest at {}", file.display()))?;
+            let raw = follow::read(&file.to_string_lossy())?;
             let summary = manifest::describe::summary(&raw)?;
             let mut out = serde_json::to_value(&summary)?;
             let mut problems = 0;
@@ -707,8 +769,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         Command::Verify { file } => {
-            let raw = std::fs::read_to_string(&file)
-                .with_context(|| format!("reading manifest at {}", file.display()))?;
+            let raw = follow::read(&file.to_string_lossy())?;
             // Expand plugin blocks first, so an unknown block is a verify error
             // and the reported package count includes what plugins contribute.
             let expanded = manifest::plugins::expand(&raw)?;
@@ -903,15 +964,33 @@ fn strata_remove(name: &str, dry_run: bool, yes: bool) -> Result<()> {
     Ok(())
 }
 
+/// What a manifest is for.
+enum Here<'a> {
+    /// A system that has none yet.
+    Not,
+    /// This one, which has users and a boot loader that one from somewhere else
+    /// doesn't know. And what it's to follow from now on.
+    With(Option<&'a follow::Follow>),
+}
+
 /// Read a manifest and its answers and get it ready to apply, asking on a
 /// terminal what the answers leave open. See [`manifest::load`].
 fn load_manifest(
     file: &std::path::Path,
     answers: Option<&std::path::Path>,
+    here: Here,
 ) -> Result<(Manifest, String)> {
     use std::io::IsTerminal;
-    let raw = std::fs::read_to_string(file)
-        .with_context(|| format!("reading manifest at {}", file.display()))?;
+    let file = file.to_string_lossy();
+    let mut raw = follow::read(&file)?;
+    if let Here::With(follow) = here {
+        if follow::is_remote(&file) {
+            raw = follow::for_here(&raw)?;
+        }
+        if let Some(follow) = follow {
+            raw = follow::following(&raw, follow)?;
+        }
+    }
     let answers = answers.map(survey::read_answers).transpose()?.unwrap_or_default();
     let ask = std::io::stdin().is_terminal();
     let loaded = match manifest::answers::from_before(&raw, &answers) {

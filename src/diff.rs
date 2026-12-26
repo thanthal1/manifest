@@ -60,6 +60,7 @@ pub const SECURE_BOOT: &str = "Secure Boot";
 pub const ROLLING: &str = "Always the newest";
 pub const SNAPSHOT: &str = "Arch's packages as of";
 pub(crate) const DISK: &str = "Disk";
+pub const FOLLOWS: &str = "Follows";
 /// Stands in for a value that isn't set.
 const NONE: &str = "(none)";
 
@@ -115,6 +116,9 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
     let listed = |m: &Manifest| m.boot.as_ref().and_then(|b| b.other_systems).map(|on| if on { "listed" } else { "not listed" });
     value_change(&mut out, OTHER_SYSTEMS, listed(old), listed(new));
     boot_changes(&mut out, old, new);
+
+    let followed = |m: &Manifest| m.follow.as_ref().map(crate::follow::summary);
+    value_change(&mut out, FOLLOWS, followed(old).as_deref(), followed(new).as_deref());
 
     if old.bedrock != new.bedrock {
         out.push(changed("Bedrock Linux", "settings changed"));
@@ -220,6 +224,7 @@ pub fn needs(new: &Manifest, old: &Manifest) -> Need {
         theme: _,
         display: _,
         bedrock: _,
+        follow: _,
         // No apply changes a disk.
         disk: _,
         // These say what's in the others, and don't do anything themselves.

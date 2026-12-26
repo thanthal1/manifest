@@ -53,6 +53,13 @@ pub fn apply_answers(manifest: &Manifest, json: &str, about: &str, ctx: &Ctx) ->
     apply_as(manifest, json, None, &format!("answer {} — {}", tidy(about), stamp(ctx)), ctx)
 }
 
+/// Apply this system's manifest with what changed in the one it follows, `from`
+/// there.
+pub(crate) fn apply_pulled(manifest: &Manifest, json: &str, from: &str, ctx: &Ctx) -> Result<()> {
+    let name = if manifest.meta.name.is_empty() { "(unnamed)" } else { &manifest.meta.name };
+    apply_as(manifest, json, None, &format!("apply {name}, {from} — {}", stamp(ctx)), ctx)
+}
+
 fn apply_as(manifest: &Manifest, json: &str, mode: Option<Mode>, title: &str, ctx: &Ctx) -> Result<()> {
     install::check_here(manifest, ctx)?;
     let applied = current();
@@ -534,6 +541,7 @@ pub fn view(id: Option<&str>) -> Result<Value> {
         "versions": crate::pkglock::entries(),
         "held": crate::pkglock::pin_status(),
         "snapshot": snapshot::current(),
+        "follow": crate::follow::view(&now),
         "rolling": snapshot::rolling(),
         // How many are kept, and those there are.
         "restore_points": crate::restore::kept(),

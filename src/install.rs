@@ -89,6 +89,7 @@ pub fn check(manifest: &Manifest) -> Result<()> {
     users::check(&manifest.users)?;
     strata::check(&placement::strata(manifest)?)?;
     bedrock::check(&manifest.bedrock)?;
+    crate::follow::check(manifest.follow.as_ref())?;
     if let Some(b) = &manifest.branding {
         branding::check(b)?;
     }
@@ -393,6 +394,7 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
     if full {
         run_hooks("post_install", &manifest.post_install, ctx)?;
     }
+    crate::follow::set_up(manifest.follow.as_ref(), ctx)?;
     if set_up {
         if let Some(d) = &desktop {
             desktop::check_greeter(d, ctx)?;

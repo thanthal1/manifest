@@ -271,6 +271,12 @@ fn kept_for(raw: &str, given: &Map<String, Value>, record: &str) -> Option<Map<S
     if name(&new)? != name(&old)? {
         return None;
     }
+    carried(raw, given, &old)
+}
+
+/// The answers in the record `old` that `raw`, another version of it, can use.
+pub(crate) fn carried(raw: &str, given: &Map<String, Value>, old: &Value) -> Option<Map<String, Value>> {
+    let new: Value = serde_json::from_str(raw).ok()?;
     let mut out = Map::new();
     for q in survey::changeable(&new).ok()? {
         let Some(answer) = old["answers"].get(&q.id) else { continue };

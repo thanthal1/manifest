@@ -199,6 +199,10 @@ pub struct Manifest {
     /// base distro's. See [`Branding`] and [`crate::branding`].
     pub branding: Option<Branding>,
 
+    /// The repository this system's manifest comes from, and what to do when it
+    /// changes there. See [`crate::follow`].
+    pub follow: Option<crate::follow::Follow>,
+
     /// Bedrock Linux's settings: sections of keys, as in its `bedrock.conf`.
     /// Does nothing on a system that isn't Bedrock. See [`crate::bedrock`].
     #[serde(default)]

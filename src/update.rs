@@ -41,6 +41,10 @@ pub fn run(ctx: &Ctx) -> Result<()> {
     part("Flatpak", update_flatpak(ctx));
     part("Android", update_android(ctx));
 
+    if let Some(setup) = crate::follow::with_update(ctx) {
+        part("your setup", setup);
+    }
+
     if kernel_replaced() || std::fs::read_to_string(BEDROCK_RELEASE).ok() != bedrock {
         println!("\n→ Restart the computer to finish the update.");
     }
@@ -54,7 +58,7 @@ pub fn run(ctx: &Ctx) -> Result<()> {
 /// Whether the kernel that's running was updated or removed: its modules are
 /// gone then, so anything not loaded yet (a USB stick, a VPN) fails until the
 /// next start.
-fn kernel_replaced() -> bool {
+pub(crate) fn kernel_replaced() -> bool {
     std::fs::read_to_string("/proc/sys/kernel/osrelease")
         .is_ok_and(|r| Path::new("/usr/lib/modules").is_dir() && !Path::new("/usr/lib/modules").join(r.trim()).exists())
 }
