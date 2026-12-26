@@ -87,7 +87,7 @@ fn script(esp: &str, base: Base) -> String {
 # Managed by manifest: the newest kernel is on the EFI partition, where
 # systemd-boot starts it.
 set -e
-esp={esp} boot="${{1:-/boot}}" modules="${{2:-/usr/lib/modules}}" sign="${{3:-{sign}}}" signed="${{4:-{SIGNED}}}"
+esp={esp} boot="${{1:-/boot}}" modules="${{2:-/usr/lib/modules}}" sign="${{3:-{sign}}}" signed="${{4:-{SIGNED}}}" lock="${{5:-{lock}}}"
 if [ ! -d "$esp/loader" ]; then
     echo "manifest: $esp isn't mounted, so it keeps the kernel it has"
     exit 0
@@ -106,6 +106,11 @@ fi
     cp "$image" "$esp/initramfs-linux.img.new"
     [ ! -x "$sign" ] || "$sign" --only "$esp/vmlinuz-linux.new"
     sync -f "$esp"
+    if [ -x "$sign" ]; then
+        # Not while the one that's there is being signed.
+        exec 9>"$lock"
+        flock 9
+    fi
     mv -f "$esp/vmlinuz-linux.new" "$esp/vmlinuz-linux"
     mv -f "$esp/initramfs-linux.img.new" "$esp/initramfs-linux.img"
     sync -f "$esp"
@@ -116,6 +121,7 @@ done
 "#,
         esp = quote(esp),
         sign = crate::secureboot::SIGN,
+        lock = crate::secureboot::LOCK,
     )
 }
 
@@ -193,7 +199,7 @@ mod tests {
         let run = || {
             let out = std::process::Command::new("sh")
                 .args(["-c", &script(esp.to_str().unwrap(), Base::Fedora), "sh"])
-                .args([&boot, &dir.join("modules"), &sign, &dir.join("noted")])
+                .args([&boot, &dir.join("modules"), &sign, &dir.join("noted"), &dir.join("lock")])
                 .status();
             assert!(out.unwrap().success());
             fs::read_to_string(esp.join("vmlinuz-linux")).unwrap()

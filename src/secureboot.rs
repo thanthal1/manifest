@@ -77,6 +77,8 @@ const SIGN_ONE: &str = r#"sign() {
 pub(crate) const SIGN: &str = "/usr/local/bin/manifest-sign-kernels";
 /// What signs the kernels, and hands the key to the firmware.
 pub const TOOLS: [&str; 2] = ["sbctl", "mokutil"];
+/// Held while kernels are signed: sbctl signs no file that's replaced meanwhile.
+pub(crate) const LOCK: &str = "/run/manifest-sign-kernels.lock";
 const HOOK: &str = "/etc/pacman.d/hooks/zz-manifest-sign-kernels.hook";
 const SERVICE: &str = "/etc/systemd/system/manifest-sign-kernels.service";
 const WATCH: &str = "/etc/systemd/system/manifest-sign-kernels.path";
@@ -286,7 +288,7 @@ fn sign_script(esp: &str, base: Base) -> String {
         r#"#!/bin/sh
 # Managed by Manifest OS: Secure Boot starts only signed kernels.
 esp={esp}
-{SIGN_ONE}exec 9>/run/manifest-sign-kernels.lock
+{SIGN_ONE}exec 9>{LOCK}
 flock 9
 if [ "${{1:-}}" = --only ]; then
     sign "$2" && exit 0
