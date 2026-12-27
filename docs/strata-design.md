@@ -43,7 +43,7 @@
 > Cross-refs: [`src/flatpak.rs`](../src/flatpak.rs) (the module this copies its
 > shape from), [`src/install.rs`](../src/install.rs) (`apply()` step order),
 > [`src/exec.rs`](../src/exec.rs) (`Ctx`), [`src/plugins.rs`](../src/plugins.rs)
-> (could ship as a plugin instead of core), [`marketplace/scan.py`](https://github.com/thanthal1/manifest-os/blob/main/marketplace/scan.py)
+> (could ship as a plugin instead of core), [`marketplace/scan.py`](https://github.com/thanthal1/manifest-os/blob/arch-reference/marketplace/scan.py)
 > (new attack surface), [HANDOFF.md](https://github.com/thanthal1/manifest-os/blob/main/HANDOFF.md).
 
 ## 0. One-line mental model
@@ -116,7 +116,7 @@ resolution with path rewriting; the chroot just has it.
 ### 1.2 Shims are pure orchestration; crossfs is bespoke magic
 
 A generated shim is a 3-line shell script — greppable, diffable, reproducible,
-trivially rolled back, and reviewable by [`marketplace/scan.py`](https://github.com/thanthal1/manifest-os/blob/main/marketplace/scan.py).
+trivially rolled back, and reviewable by [`marketplace/scan.py`](https://github.com/thanthal1/manifest-os/blob/arch-reference/marketplace/scan.py).
 crossfs is a vendored C FUSE daemon in the hot path of **every** `exec()` and
 library load. That is the precise antithesis of "thin orchestrator, no bespoke
 magic." Leading with shims keeps the subsystem inside the repo's design contract;
@@ -422,7 +422,7 @@ is invisible to the inner loop.
 ## 9. Security / marketplace impact
 
 A shared manifest that bootstraps a foreign distro and runs its package manager
-**as root** is a large new attack surface. [`marketplace/scan.py`](https://github.com/thanthal1/manifest-os/blob/main/marketplace/scan.py)
+**as root** is a large new attack surface. [`marketplace/scan.py`](https://github.com/thanthal1/manifest-os/blob/arch-reference/marketplace/scan.py)
 must learn about `strata`:
 
 - **Foreign mirror URL** — flag non-official mirrors (anything but the distro's

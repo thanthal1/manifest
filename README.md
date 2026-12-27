@@ -1386,7 +1386,7 @@ for the line between the two.
 Two auditors keep the bundled examples honest:
 [`scripts/audit-examples.sh`](scripts/audit-examples.sh) (fast: URL liveness,
 package existence, compositor-config validity) and Manifest OS's
-[`scripts/audit-vms.sh`](https://github.com/thanthal1/manifest-os/blob/main/scripts/audit-vms.sh) (full VM installs).
+[`scripts/audit-vms.sh`](https://github.com/thanthal1/manifest-os/blob/arch-reference/scripts/audit-vms.sh) (full VM installs).
 
 ## License
 
