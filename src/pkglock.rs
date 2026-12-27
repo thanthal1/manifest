@@ -393,18 +393,14 @@ pub fn restore(reference: Option<&str>, ctx: &Ctx) -> Result<()> {
     let there = match ctx.base {
         Base::Fedora => crate::dnf::available(&targets, ctx)?,
         Base::OpenSuse => crate::zypp::available(&targets, ctx)?,
-        _ => Default::default(),
+        Base::Debian | Base::Ubuntu => crate::apt::available(&targets, ctx),
+        Base::Arch => package_files(&targets, ctx),
     };
-    let there = if ctx.base == Base::Arch { package_files(&targets, ctx) } else { there };
     for (name, ver) in &targets {
-        let file = match ctx.base {
-            Base::Debian | Base::Ubuntu => crate::apt::file_of(name, ver, ctx),
-            Base::Arch | Base::Fedora | Base::OpenSuse => there.get(name).cloned(),
-        };
-        match file {
+        match there.get(name) {
             Some(path) => {
                 println!("  · {name} → {}", short_ver(ver));
-                files.push(path);
+                files.push(path.clone());
             }
             None => missing.push(format!("{name} {ver}")),
         }
@@ -465,18 +461,11 @@ fn package_files(targets: &[(String, String)], ctx: &Ctx) -> BTreeMap<String, St
         if missing.is_empty() {
             break;
         }
-        // -f fails on 404 so a miss doesn't leave a 0-byte/HTML file behind.
-        let mut args: Vec<String> = [
-            "-fsSL", "--connect-timeout", "20", "--speed-limit", "1", "--speed-time", "60", "--remove-on-error", "--parallel", "--parallel-max", "5",
-        ]
-        .map(String::from)
-        .to_vec();
-        for (name, start) in &missing {
+        let from = |(name, start): &(&String, String)| {
             let first = name.chars().next().unwrap_or_default();
-            args.extend(["-o".into(), format!("{CACHE_DIR}/{start}{end}"), format!("{ALA}/{first}/{name}/{start}{end}")]);
-        }
-        // It fails if one of them isn't there. The others are.
-        let _ = ctx.sudo("curl", &args.iter().map(String::as_str).collect::<Vec<_>>());
+            (format!("{ALA}/{first}/{name}/{start}{end}"), format!("{CACHE_DIR}/{start}{end}"))
+        };
+        download(&missing.iter().map(from).collect::<Vec<_>>(), ctx);
         missing.retain(|(name, start)| {
             let file = format!("{CACHE_DIR}/{start}{end}");
             let there = !ctx.dry_run && std::path::Path::new(&file).exists();
@@ -487,6 +476,20 @@ fn package_files(targets: &[(String, String)], ctx: &Ctx) -> BTreeMap<String, St
         });
     }
     found
+}
+
+/// Download these addresses to these files as root, several at once. Whatever isn't
+/// there or fails leaves no file.
+pub(crate) fn download(files: &[(String, String)], ctx: &Ctx) {
+    if files.is_empty() {
+        return;
+    }
+    // -f fails on 404 so a miss doesn't leave a 0-byte/HTML file behind.
+    let mut args = vec!["-fsSL", "--connect-timeout", "20", "--speed-limit", "1", "--speed-time", "60", "--remove-on-error"];
+    args.extend(["--parallel", "--parallel-max", "5"]);
+    args.extend(files.iter().flat_map(|(from, to)| ["-o", to, from]));
+    // It fails if one of them does. The others are there.
+    let _ = ctx.sudo("curl", &args);
 }
 
 fn is_pkg_file(name: &str) -> bool {

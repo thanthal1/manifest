@@ -414,43 +414,104 @@ pub fn set_pin(on: bool, ctx: &Ctx) -> Result<()> {
     }
 }
 
-/// A package's file: from apt's cache, or else from the distro's archive of every
-/// version there was, into the cache.
-pub fn file_of(name: &str, version: &str, ctx: &Ctx) -> Option<String> {
-    const ARCHIVE: &str = "https://snapshot.debian.org";
-    const LAUNCHPAD: &str = "https://launchpad.net/ubuntu/+archive/primary/+files";
-    let full = version;
+/// Files for these versions, by package: from apt's cache, or else from the
+/// distro's archive of every version there was, into the cache. Without those
+/// that neither has.
+pub fn available(targets: &[(String, String)], ctx: &Ctx) -> BTreeMap<String, String> {
     const CACHE: &str = "/var/cache/apt/archives";
-    let bare = name.split(':').next().unwrap_or(name);
-    // An epoch's colon is written out in a file's name.
-    let start = format!("{bare}_{}_", version.replace(':', "%3a"));
-    let cached = std::fs::read_dir(CACHE).ok()?.flatten().filter_map(|f| f.file_name().into_string().ok());
-    if let Some(file) = cached.filter(|f| f.starts_with(&start) && f.ends_with(".deb")).max() {
-        return Some(format!("{CACHE}/{file}"));
+    let entries = std::fs::read_dir(CACHE).into_iter().flatten().flatten();
+    let cached: Vec<String> = entries.filter_map(|f| f.file_name().into_string().ok()).filter(|f| f.ends_with(".deb")).collect();
+    let mut found = BTreeMap::new();
+    let mut missing = Vec::new();
+    for (name, version) in targets {
+        // An epoch's colon is written out in a file's name.
+        let start = format!("{}_{}_", bare(name), version.replace(':', "%3a"));
+        match cached.iter().filter(|f| f.starts_with(&start)).max() {
+            Some(file) => _ = found.insert(name.clone(), format!("{CACHE}/{file}")),
+            None => missing.push(Old { name, version, to: format!("{CACHE}/{start}manifest.deb") }),
+        }
     }
-    let to = format!("{CACHE}/{start}manifest.deb");
-    let args = ["-fsSL", "--connect-timeout", "20", "--speed-limit", "1", "--speed-time", "60", "--remove-on-error", "-o", &to];
     if ctx.base == Base::Ubuntu {
-        // The epoch isn't in a file's name there.
-        let version = version.split_once(':').map_or(version, |(_, v)| v);
-        let arch = name.split(':').nth(1).unwrap_or("amd64");
-        let is_it = "[ \"$(dpkg-deb -f \"$1\" Package Version | cut -d' ' -f2 | paste -sd' ')\" = \"$2\" ]";
-        return [arch, "all"].iter().find_map(|arch| {
-            let from = format!("{LAUNCHPAD}/{bare}_{version}_{arch}.deb");
-            ctx.sudo("curl", &[&args[..], &[&from]].concat()).ok()?;
-            ctx.sudo_check("sh", &["-c", is_it, "sh", &to, &format!("{bare} {full}")]).then(|| to.clone())
+        from_launchpad(missing, &mut found, ctx);
+    } else {
+        from_snapshot(&missing, &mut found, ctx);
+    }
+    found
+}
+
+/// A version to download, and where it goes.
+struct Old<'a> {
+    name: &'a str,
+    version: &'a str,
+    to: String,
+}
+
+/// A package's name without its architecture.
+fn bare(name: &str) -> &str {
+    name.split(':').next().unwrap_or(name)
+}
+
+fn architecture(name: &str) -> &str {
+    name.split(':').nth(1).unwrap_or("amd64")
+}
+
+fn from_launchpad(mut missing: Vec<Old>, found: &mut BTreeMap<String, String>, ctx: &Ctx) {
+    const LAUNCHPAD: &str = "https://launchpad.net/ubuntu/+archive/primary/+files";
+    // Each file, then what's to be in it. Prints those that have it.
+    const RIGHT: &str = "while [ $# -gt 1 ]; do \
+        [ \"$(dpkg-deb -f \"$1\" Package Version | cut -d' ' -f2 | paste -sd' ')\" = \"$2\" ] && echo \"$1\"; shift 2; done; true";
+    for any in [false, true] {
+        let from = |old: &Old| {
+            // The epoch isn't in a file's name there.
+            let version = old.version.split_once(':').map_or(old.version, |(_, v)| v);
+            let arch = if any { "all" } else { architecture(old.name) };
+            format!("{LAUNCHPAD}/{}_{version}_{arch}.deb", bare(old.name))
+        };
+        let files: Vec<(String, String)> = missing.iter().map(|old| (from(old), old.to.clone())).collect();
+        crate::pkglock::download(&files, ctx);
+        let mut args = vec!["-c".to_string(), RIGHT.into(), "sh".into()];
+        args.extend(missing.iter().flat_map(|old| [old.to.clone(), format!("{} {}", bare(old.name), old.version)]));
+        let right = ctx.output(true, "sh", &args.iter().map(String::as_str).collect::<Vec<_>>()).unwrap_or_default();
+        missing.retain(|old| {
+            let is_it = right.lines().any(|file| file == old.to);
+            if is_it {
+                found.insert(old.name.into(), old.to.clone());
+            }
+            !is_it
         });
     }
-    let get = |url: &str| {
-        let out = Command::new("curl").args(["-fsSL", "--connect-timeout", "20", "--max-time", "60", "--retry", "2", url]).output().ok()?;
-        out.status.success().then_some(out.stdout)
+}
+
+fn from_snapshot(missing: &[Old], found: &mut BTreeMap<String, String>, ctx: &Ctx) {
+    const ARCHIVE: &str = "https://snapshot.debian.org";
+    let hash = |old: &Old| {
+        let version = old.version.replace('+', "%2B").replace('~', "%7E");
+        let url = format!("{ARCHIVE}/mr/binary/{}/{version}/binfiles", bare(old.name));
+        let out = Command::new("curl").args(["-fsSL", "--connect-timeout", "20", "--max-time", "60", "--retry", "2", &url]).output().ok()?;
+        hash_in(&out.stdout, architecture(old.name)).filter(|_| out.status.success())
     };
-    let url = format!("{ARCHIVE}/mr/binary/{bare}/{}/binfiles", version.replace('+', "%2B").replace('~', "%7E"));
-    let hash = hash_in(&get(&url)?, name.split(':').nth(1).unwrap_or("amd64"))?;
-    let from = format!("{ARCHIVE}/file/{hash}");
-    ctx.sudo("curl", &[&args[..], &[&from]].concat()).ok()?;
-    // What the archive calls a file is its SHA-1.
-    ctx.sudo_check("sh", &["-c", "echo \"$1  $2\" | sha1sum -c --status", "sh", &hash, &to]).then_some(to)
+    // The archive is asked about a few at once: it turns away who asks for more.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let ask = || {
+        let mut mine = Vec::new();
+        while let Some(old) = missing.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            mine.extend(hash(old).map(|hash| (old, hash)));
+        }
+        mine
+    };
+    let known: Vec<(&Old, String)> = std::thread::scope(|scope| {
+        let asking: Vec<_> = (0..4).map(|_| scope.spawn(ask)).collect();
+        asking.into_iter().flat_map(|a| a.join().expect("asking doesn't panic")).collect()
+    });
+    let files: Vec<(String, String)> = known.iter().map(|(old, hash)| (format!("{ARCHIVE}/file/{hash}"), old.to.clone())).collect();
+    crate::pkglock::download(&files, ctx);
+    // What the archive calls a file is its SHA-1. Prints those that have it.
+    const RIGHT: &str = "while [ $# -gt 1 ]; do echo \"$2  $1\" | sha1sum -c --status && echo \"$1\"; shift 2; done; true";
+    let mut args = vec!["-c", RIGHT, "sh"];
+    args.extend(known.iter().flat_map(|(old, hash)| [old.to.as_str(), hash]));
+    let right = ctx.output(true, "sh", &args).unwrap_or_default();
+    let ours = known.iter().filter(|(old, _)| right.lines().any(|file| file == old.to));
+    found.extend(ours.map(|(old, _)| (old.name.to_string(), old.to.clone())));
 }
 
 /// The file for `arch` in the archive's answer.
