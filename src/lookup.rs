@@ -9,8 +9,10 @@ use crate::exec::Ctx;
 use crate::manifest::{Manifest, Repos, Stratum};
 use crate::{install, pacman, placement, strata};
 use anyhow::{bail, Context, Result};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const AUR_RPC: &str = "https://aur.archlinux.org/rpc/v5";
 /// How many names go into one question to the AUR, to keep its URL short.
@@ -64,13 +66,13 @@ pub fn check(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
 
 /// Every package `base` has, or had on the day `snapshot`, by the names it can be
 /// asked for by. Not for Arch, whose names go to pacman.
-pub fn list(base: &crate::base::Spec, snapshot: Option<&str>) -> Result<HashSet<String>> {
+pub fn list(base: &crate::base::Spec, snapshot: Option<&str>) -> Result<Arc<HashSet<String>>> {
     let day: serde_json::Map<_, _> = snapshot.map(|s| ("snapshot".to_string(), s.into())).into_iter().collect();
     let m = Manifest::from_str(&serde_json::json!({ "schema_version": "1.0.0", "base": base.value(), "repos": day }).to_string())?;
     names_of(&m)
 }
 
-fn names_of(m: &Manifest) -> Result<HashSet<String>> {
+fn names_of(m: &Manifest) -> Result<Arc<HashSet<String>>> {
     let command = match m.base.distro {
         Base::Arch => bail!("pacman is asked about Arch's packages"),
         Base::Debian | Base::Ubuntu => crate::apt::list_command(m),
@@ -118,8 +120,22 @@ fn in_stratum(s: &Stratum) -> Result<Option<Vec<String>>> {
     Ok(Some(s.packages.iter().filter(|p| plain_name(p).is_some_and(|n| !has.contains(n))).cloned().collect()))
 }
 
-/// The names in the package list that `command` prints.
-fn names_from(command: &str) -> Result<HashSet<String>> {
+/// The names in the package list that `command` prints. An install asks for the same
+/// list twice, to move the setup to its base and to look for what it lacks, so one
+/// is kept for a while.
+fn names_from(command: &str) -> Result<Arc<HashSet<String>>> {
+    type Kept = BTreeMap<String, (Instant, Arc<HashSet<String>>)>;
+    static KEPT: Mutex<Kept> = Mutex::new(BTreeMap::new());
+    let kept = || KEPT.lock().expect("nothing panics with it");
+    if let Some((_, names)) = kept().get(command).filter(|(at, _)| at.elapsed() < Duration::from_secs(600)) {
+        return Ok(names.clone());
+    }
+    let names = Arc::new(names_now(command)?);
+    kept().insert(command.into(), (Instant::now(), names.clone()));
+    Ok(names)
+}
+
+fn names_now(command: &str) -> Result<HashSet<String>> {
     let out = Command::new("bash")
         .args(["-o", "pipefail", "-ec", command])
         .env("LC_ALL", "C") // far quicker for grep, and all names are ASCII
@@ -172,7 +188,8 @@ fn look_up(wanted: &[String], extra: &[&str], repos: &Repos, dir: &std::path::Pa
     std::fs::write(&conf, crate::repos::for_lookup(&ours, &repos.custom))?;
     std::fs::create_dir(&db)?;
     let place = ["--config".into(), conf.to_string_lossy().into_owned(), "--dbpath".into(), db.to_string_lossy().into_owned()];
-    let mut sync = vec!["-Sy", "--disable-download-timeout", "--logfile", "/dev/null"];
+    // pacman leaves a mirror that goes quiet for the next one, unless told not to.
+    let mut sync = vec!["-Sy", "--logfile", "/dev/null"];
     sync.extend(place.iter().map(String::as_str));
     ctx.sudo("pacman", &sync).context("couldn't download the package lists")?;
     unknown(wanted, &place)

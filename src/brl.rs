@@ -15,12 +15,15 @@
 //! are built then, while there's a network and someone watching, and a service
 //! has them join on the first boot ([`finish`]).
 
-use crate::exec::Ctx;
+use crate::exec::{as_root, itself, Ctx};
 use crate::manifest::{BedrockSettings, Stratum};
 use crate::strata::{self, shell_quote};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
+use std::io::Write;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
 
 const STAGE: &str = "/var/lib/manifest-os/strata";
 const STRATA: &str = "/bedrock/strata";
@@ -51,7 +54,7 @@ pub fn can_fetch(distro: &str) -> bool {
 
 /// The stratum the engine runs in: the "host", as far as packages go.
 fn own() -> String {
-    let out = std::process::Command::new(BRL).arg("which").output();
+    let out = Command::new(BRL).arg("which").output();
     out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 
@@ -107,6 +110,73 @@ pub fn apply(strata: &[Stratum], locale: Option<&str>, ctx: &Ctx) -> Result<()> 
     }
     ctx.write_root(&format!("/etc/systemd/system/{UNIT}"), &unit(strata))?;
     ctx.sudo("systemctl", &["enable", UNIT])
+}
+
+/// Strata that are being built while something else goes on. They take the time that
+/// one processor needs, and so do a system's packages.
+pub struct Early {
+    child: Child,
+    log: std::path::PathBuf,
+}
+
+/// Start on those of `strata` that need nothing of this system but the tools it has
+/// by then. Only on one that isn't finished: elsewhere someone looks on, and asks for
+/// one thing at a time. `None` if there's nothing to start on.
+pub fn begin(strata: &[Stratum], locale: Option<&str>, ctx: &Ctx) -> Result<Option<Early>> {
+    let Some(exe) = itself().filter(|_| ctx.before_bedrock && !ctx.dry_run) else { return Ok(None) };
+    let ready: Vec<&Stratum> = strata.iter().filter(|s| !s.is_empty() && strata::builds_alone(s)).collect();
+    if ready.is_empty() {
+        return Ok(None);
+    }
+    strata::ensure_host_tools(&ready.iter().map(|s| (*s).clone()).collect::<Vec<_>>(), ctx)?;
+    let names = ready.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ");
+    println!("  · building meanwhile: {names}");
+    let log = std::env::temp_dir().join(format!("manifest-strata-{}.log", std::process::id()));
+    let out = std::fs::File::create(&log).with_context(|| format!("creating {}", log.display()))?;
+    let mut child = Command::new(exe)
+        .arg("__strata")
+        .stdin(Stdio::piped())
+        .stdout(out.try_clone()?)
+        .stderr(out)
+        .process_group(0)
+        .spawn()
+        .context("starting on the strata")?;
+    let what = serde_json::to_vec(&(ready, locale))?;
+    let told = child.stdin.take().expect("piped stdin").write_all(&what);
+    let early = Early { child, log };
+    told.context("starting on the strata")?;
+    Ok(Some(early))
+}
+
+impl Early {
+    /// Wait for them, and show what was done. What didn't work out is left for
+    /// [`apply`], which builds whatever isn't there and says what's wrong with it.
+    pub fn finish(mut self) {
+        let done = self.child.wait().is_ok_and(|s| s.success());
+        print!("{}", std::fs::read_to_string(&self.log).unwrap_or_default());
+        if !done {
+            println!("  · that didn't work out: once more, now that nothing else goes on");
+        }
+    }
+}
+
+/// Whatever ends this ends them.
+impl Drop for Early {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = as_root("kill").args(["--", &format!("-{}", self.child.id())]).status();
+            let _ = self.child.wait();
+        }
+        let _ = std::fs::remove_file(&self.log);
+    }
+}
+
+/// What [`begin`] starts.
+pub fn build_early() -> Result<()> {
+    let (strata, locale): (Vec<Stratum>, Option<String>) = serde_json::from_reader(std::io::stdin())?;
+    let mut ctx = Ctx::new(false);
+    ctx.before_bedrock = true;
+    strata.iter().try_for_each(|s| stage(s, locale.as_deref(), &ctx))
 }
 
 /// Build a stratum beside the others, not yet one of them.

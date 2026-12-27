@@ -64,6 +64,7 @@ pub mod strata;
 pub mod survey;
 pub mod system;
 pub mod theming;
+pub mod unsynced;
 pub mod update;
 pub mod winapps;
 pub mod zypp;

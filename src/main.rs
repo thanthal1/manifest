@@ -188,6 +188,12 @@ enum Command {
     /// (internal) What libzypp runs before and after packages change.
     #[command(name = "__zypp-plugin", hide = true)]
     ZyppPlugin { job: String },
+    /// (internal) Run a shell command that doesn't wait for the disk.
+    #[command(name = "__unsynced", hide = true)]
+    Unsynced { line: String },
+    /// (internal) Build the strata on standard input, for [`manifest::brl::begin`].
+    #[command(name = "__strata", hide = true)]
+    EarlyStrata,
     /// (internal) What applying the manifest on standard input would write as root.
     #[command(name = "__files", hide = true)]
     Files,
@@ -751,6 +757,8 @@ fn run() -> Result<()> {
                 Some(RestoreAction::Started) => restore::started(),
             }
         }
+        Command::EarlyStrata => manifest::brl::build_early(),
+        Command::Unsynced { line } => Err(manifest::unsynced::run(&line).into()),
         Command::ZyppPlugin { job } => manifest::zypp::talk(&job),
         Command::SnapshotPackages => pkglock::snapshot(&Ctx::new(false)),
         Command::SecureBoot { action } => {

@@ -379,7 +379,7 @@ impl Lists {
 
     fn refresh(&self, how: &str, ctx: &Ctx) -> Result<()> {
         let place = self.place();
-        let mut args = vec![how, "--disable-download-timeout"];
+        let mut args = vec![how];
         args.extend(place.iter().map(String::as_str));
         ctx.sudo("pacman", &args).context("couldn't download the package lists")
     }

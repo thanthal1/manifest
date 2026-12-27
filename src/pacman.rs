@@ -160,7 +160,7 @@ pub fn sync_system(pinned: bool, moved: Moved, ctx: &Ctx) -> Result<()> {
     if moved == Moved::On {
         // As `manifest update` does: after months, new packages are signed by
         // people this system doesn't know yet.
-        ctx.shell(&with_retries("pacman -Syy --needed --noconfirm --disable-download-timeout archlinux-keyring", TRIES), true)?;
+        ctx.shell_packages(&with_retries("pacman -Syy --needed --noconfirm --disable-download-timeout archlinux-keyring", TRIES))?;
     }
     let how = match (pinned, moved) {
         (true, _) => "-Syyuu",
@@ -170,10 +170,7 @@ pub fn sync_system(pinned: bool, moved: Moved, ctx: &Ctx) -> Result<()> {
     // --disable-download-timeout: don't abort a slow-but-progressing download
     // (a busy mirror trickling bytes) — pacman's default kills it at <1 B/s.
     // Retried: a mirror blip mid-`-Syu` shouldn't sink the install.
-    ctx.shell(
-        &with_retries(&format!("pacman {how} --noconfirm --disable-download-timeout"), TRIES),
-        true,
-    )
+    ctx.shell_packages(&with_retries(&format!("pacman {how} --noconfirm --disable-download-timeout"), TRIES))
 }
 
 /// `build_jobs MB TRY` prints how many files to compile at a time when each may
@@ -337,7 +334,7 @@ pub fn bootstrap_paru(ctx: &Ctx) -> Result<()> {
     if !needed.is_empty() {
         println!("  · installing what builds need ({})", needed.join(", "));
         let install = format!("pacman -S --needed --noconfirm --disable-download-timeout {}", needed.join(" "));
-        ctx.shell(&with_retries(&install, TRIES), true)?;
+        ctx.shell_packages(&with_retries(&install, TRIES))?;
     }
 
     if ctx.check("sh", &["-c", "command -v paru"]) {
@@ -376,7 +373,7 @@ pub fn bootstrap_paru(ctx: &Ctx) -> Result<()> {
     let rustup_present = ctx.check("sh", &["-c", "pacman -Qq rustup >/dev/null 2>&1"]);
     if !rustup_present {
         println!("  · installing rust to build it with");
-        ctx.shell(&with_retries("pacman -S --needed --noconfirm --disable-download-timeout rust", TRIES), true)?;
+        ctx.shell_packages(&with_retries("pacman -S --needed --noconfirm --disable-download-timeout rust", TRIES))?;
     }
 
     println!("  · building paru from the AUR");
@@ -442,7 +439,7 @@ pub fn install(pkgs: &[String], ctx: &Ctx) -> Result<()> {
         println!("  · {} from official repos → pacman", official.len());
         let list = official.iter().map(|p| shell_quote(p)).collect::<Vec<_>>().join(" ");
         let cmd = format!("pacman -S --needed --noconfirm --disable-download-timeout {list}");
-        ctx.shell(&with_retries(&cmd, TRIES), true)?;
+        ctx.shell_packages(&with_retries(&cmd, TRIES))?;
     }
 
     // AUR packages that are already installed are left alone: installing only

@@ -58,6 +58,46 @@ pub fn apply(boot: &Boot, kernel: &Kernel, name: Option<&str>, ctx: &Ctx) -> Res
     Ok(())
 }
 
+/// The packages this boot loader is made of here, by the engine's names. They're
+/// installed with all the others, and [`apply`] looks for them again.
+pub fn packages_here(boot: &Boot, ctx: &Ctx) -> Vec<&'static str> {
+    packages(boot, detect_firmware(ctx), ctx.base)
+}
+
+fn packages(boot: &Boot, fw: Firmware, base: Base) -> Vec<&'static str> {
+    if boot.loader == "systemd-boot" && matches!(fw, Firmware::Uefi) {
+        let mut pkgs = vec!["efibootmgr"];
+        // Arch has it in systemd itself. On Debian it's not the package of that name,
+        // which would write entries of its own.
+        if base != Base::Arch {
+            pkgs.push("systemd-boot");
+        }
+        pkgs.extend(detect_ucode());
+        return pkgs;
+    }
+    let mut pkgs = vec!["grub"];
+    if let Firmware::Uefi = fw {
+        pkgs.push("efibootmgr");
+    }
+    if base.apt() {
+        // Its other GRUB packages run grub-install themselves, for their own
+        // choice of disk.
+        pkgs.push(if let Firmware::Uefi = fw { "grub-efi-amd64-bin" } else { "grub-pc-bin" });
+    }
+    if base == Base::Fedora {
+        pkgs.push(if let Firmware::Uefi = fw { "grub2-efi-x64-modules" } else { "grub2-pc-modules" });
+    }
+    if base == Base::OpenSuse {
+        pkgs.push(if let Firmware::Uefi = fw { "grub2-x86_64-efi" } else { "grub2-i386-pc" });
+    }
+    if boot.other_systems == Some(true) {
+        // It looks into the other partitions with grub-mount, which needs fuse3.
+        // Without it, it finds nothing, and says nothing.
+        pkgs.extend(["os-prober", "fuse3"]);
+    }
+    pkgs
+}
+
 /// Whether to set the system up for Secure Boot.
 fn secure(boot: &Boot, fw: Firmware) -> bool {
     boot.secure_boot == Some(true) && matches!(fw, Firmware::Uefi)
@@ -125,26 +165,15 @@ fn systemd_boot(boot: &Boot, kernel: &Kernel, name: &str, fw: Firmware, ctx: &Ct
     // The firmware's entry is made below, and for Secure Boot it's shim's. In a
     // chroot, which is how an installer runs this, bootctl takes the system for a
     // container: it makes none, or if told to, one that points at no disk.
-    let bootctl = if ctx.base.apt() {
-        // Not Debian's `systemd-boot`, which would write entries of its own.
-        crate::packages::ensure(&["systemd-boot", "efibootmgr"], ctx)?;
-        // Its bootctl is from before `--variables`.
-        "--no-variables"
-    } else {
-        // Arch has it in systemd itself.
-        let more: &[&str] = if ctx.base == Base::Arch { &[] } else { &["systemd-boot"] };
-        crate::packages::ensure(&[&["efibootmgr"], more].concat(), ctx)?;
-        "--variables=no"
-    };
+    crate::packages::ensure(&packages(boot, fw, ctx.base), ctx)?;
+    // Debian's bootctl is from before `--variables`.
+    let bootctl = if ctx.base.apt() { "--no-variables" } else { "--variables=no" };
     ctx.sudo("bootctl", &[bootctl, "--graceful", &format!("--esp-path={}", boot.esp), "install"])?;
     if !secure(boot, fw) {
         ctx.shell(&firmware_entry(&boot.esp, SYSTEMD_BOOT), true)?;
     }
 
     let mut ucode = detect_ucode();
-    if let Some(u) = ucode {
-        crate::packages::ensure(&[u], ctx)?;
-    }
     crate::initramfs::release(ctx)?;
     if ctx.base != Base::Arch {
         crate::esp::set_up(&boot.esp, ctx)?;
@@ -253,27 +282,7 @@ pub fn brought(installed: &[String]) -> Vec<&'static str> {
 
 fn grub(boot: &Boot, name: &str, fw: Firmware, ctx: &Ctx) -> Result<()> {
     println!("  · bootloader: grub");
-    let mut pkgs = vec!["grub"];
-    if let Firmware::Uefi = fw {
-        pkgs.push("efibootmgr");
-    }
-    if ctx.base.apt() {
-        // Its other GRUB packages run grub-install themselves, for their own
-        // choice of disk.
-        pkgs.push(if let Firmware::Uefi = fw { "grub-efi-amd64-bin" } else { "grub-pc-bin" });
-    }
-    if ctx.base == Base::Fedora {
-        pkgs.push(if let Firmware::Uefi = fw { "grub2-efi-x64-modules" } else { "grub2-pc-modules" });
-    }
-    if ctx.base == Base::OpenSuse {
-        pkgs.push(if let Firmware::Uefi = fw { "grub2-x86_64-efi" } else { "grub2-i386-pc" });
-    }
-    if boot.other_systems == Some(true) {
-        // It looks into the other partitions with grub-mount, which needs fuse3.
-        // Without it, it finds nothing, and says nothing.
-        pkgs.extend(["os-prober", "fuse3"]);
-    }
-    crate::packages::ensure(&pkgs, ctx)?;
+    crate::packages::ensure(&packages(boot, fw, ctx.base), ctx)?;
     crate::initramfs::release(ctx)?;
 
     if ctx.base.apt() {
@@ -511,6 +520,20 @@ fn detect_ucode() -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_boot_loaders_packages_are_known_ahead() {
+        let boot = |loader: &str| -> Boot { serde_json::from_value(serde_json::json!({ "loader": loader })).unwrap() };
+        let of = |loader: &str, fw, base| {
+            let cpus = ["intel-ucode", "amd-ucode"];
+            packages(&boot(loader), fw, base).into_iter().filter(|p| !cpus.contains(p)).collect::<Vec<_>>()
+        };
+        assert_eq!(of("systemd-boot", Firmware::Uefi, Base::Arch), ["efibootmgr"]);
+        assert_eq!(of("systemd-boot", Firmware::Uefi, Base::Fedora), ["efibootmgr", "systemd-boot"]);
+        // Which a BIOS can't start.
+        assert_eq!(of("systemd-boot", Firmware::Bios, Base::Arch), ["grub"]);
+        assert_eq!(of("grub", Firmware::Uefi, Base::Debian), ["grub", "efibootmgr", "grub-efi-amd64-bin"]);
+    }
 
     #[test]
     fn the_disk_is_found_under_every_layer() {

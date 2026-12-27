@@ -283,7 +283,7 @@ pub fn list_command(manifest: &Manifest) -> String {
 /// Everything at its newest, or at its version of the day.
 pub fn sync_system(pinned: bool, ctx: &Ctx) -> Result<()> {
     let back = if pinned { " --allow-downgrades" } else { "" };
-    ctx.shell(&retried(&format!("{APT} update && {APT}{back} full-upgrade")), true)
+    ctx.shell_packages(&retried(&format!("{APT} update && {APT}{back} full-upgrade")))
 }
 
 /// Install these, by apt's names. What's there already is only taken note of
@@ -293,7 +293,7 @@ pub fn install(packages: &[String], ctx: &Ctx) -> Result<()> {
         return Ok(());
     }
     let list = packages.iter().map(|p| quote(p)).collect::<Vec<_>>().join(" ");
-    ctx.shell(&retried(&format!("{APT} install {list}")), true)
+    ctx.shell_packages(&retried(&format!("{APT} install {list}")))
 }
 
 /// Install those that are missing, without asking for root if none are.
@@ -305,7 +305,7 @@ pub fn ensure(packages: &[String], ctx: &Ctx) -> Result<()> {
     }
     // The lists can be older than what's left of the mirror, or not there yet.
     let list = missing.iter().map(|p| quote(p)).collect::<Vec<_>>().join(" ");
-    ctx.shell(&retried(&format!("{APT} install {list} || {{ {APT} update && {APT} install {list}; }}")), true)
+    ctx.shell_packages(&retried(&format!("{APT} install {list} || {{ {APT} update && {APT} install {list}; }}")))
 }
 
 /// Whether this package is installed.
@@ -505,7 +505,7 @@ pub fn build(manifest: &Manifest, root: &str, more: &[&str], cache: Option<&str>
         // Links, if it can: apt checks each against its lists before it uses it.
         ctx.shell(&format!("cp -n {}/*.deb {}/ 2>/dev/null || true", quote(cache), quote(&archives)), true)?;
     }
-    ctx.shell(
+    ctx.shell_unsynced(
         &retried(&format!(
             "debootstrap --variant=minbase --arch=amd64 --components={} --include=ca-certificates --keyring={keyring} {} {} {}",
             components.replace(' ', ","),
@@ -513,7 +513,6 @@ pub fn build(manifest: &Manifest, root: &str, more: &[&str], cache: Option<&str>
             quote(root),
             quote(&mirror(spec, day)),
         )),
-        true,
     )?;
     ctx.write_root(&format!("{root}{SOURCES}"), &sources(spec, &suite, day))?;
     if base == Base::Ubuntu {

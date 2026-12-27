@@ -17,6 +17,7 @@ use crate::base::{self, Base};
 use crate::bedrock;
 use crate::boot;
 use crate::branding;
+use crate::brl;
 use crate::graphics;
 use crate::hardware;
 use crate::defaults;
@@ -187,6 +188,9 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
     let kernel = kernel::resolve_bootable(manifest.system.kernel.as_deref())?;
     let desktop = desktop::resolve(manifest)?;
 
+    // The locale is set further down, so what's declared goes first.
+    let locale = manifest.system.locale.clone().or_else(system::current_locale);
+    let mut early = None;
     if full {
         step("Enabling repositories");
         let moved = packages::enable_repos(manifest, kernel, ctx)?;
@@ -199,6 +203,7 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
         // build is 20-30 min, so an all-official install skips it entirely).
 
         run_hooks("pre_install", &manifest.pre_install, ctx)?;
+        early = brl::begin(&strata, locale.as_deref(), ctx)?;
 
         if manifest.system.nvidia.is_some() {
             step("Setting up the graphics driver");
@@ -214,7 +219,14 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
         if let Some(d) = &desktop {
             println!("  · desktop: {} (+{} packages)", d.display_name, d.packages.len());
         }
-        let wanted = packages::wanted(manifest, kernel, &desktop_pkgs)?;
+        let mut wanted = packages::wanted(manifest, kernel, &desktop_pkgs)?;
+        // What later steps need goes with the rest: one step is quicker than three.
+        let mut later = manifest.boot.as_ref().map(|b| boot::packages_here(b, ctx)).unwrap_or_default();
+        if ctx.before_bedrock {
+            later.extend(packages::not_in_base(manifest)?);
+        }
+        let later: Vec<String> = ctx.base.need(&later)?.into_iter().filter(|p| !wanted.contains(p)).collect();
+        wanted.extend(later);
         println!("  {} package(s) total", wanted.len());
         packages::install(&wanted, ctx)?;
     }
@@ -238,8 +250,9 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
         // then lean on a shimmed binary). See docs/strata-design.md.
         if !strata.is_empty() {
             step("Setting up strata");
-            // The locale is set further down, so what's declared goes first.
-            let locale = manifest.system.locale.clone().or_else(system::current_locale);
+            if let Some(early) = early.take() {
+                early.finish();
+            }
             strata::apply(&strata, locale.as_deref(), ctx)?;
         }
 
@@ -305,6 +318,10 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
         kernel::ensure_headers(kernel, ctx)?;
     }
 
+    if ctx.before_bedrock {
+        // The packages didn't wait for it. Boot loaders read the disk itself.
+        ctx.write_out("/")?;
+    }
     if set_up {
         if let Some(boot_cfg) = &manifest.boot {
             step("Configuring bootloader");

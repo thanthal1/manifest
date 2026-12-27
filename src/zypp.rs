@@ -37,6 +37,11 @@ const CAME_ALONG: &str = "/var/lib/zypp/AutoInstalled";
 const Z: &str = "z() { LC_ALL=C.UTF-8 ZYPP_LOCK_TIMEOUT=600 zypper --non-interactive \"$@\"; s=$?; \
     case $s in 0|100|101|102|103|107) ;; *) return $s ;; esac; }; ";
 
+/// While a new system is installed, one step for all packages instead of one for
+/// each. zypper has it, but not yet as what it does by itself, so a system that's in
+/// use is left with that.
+const AT_ONCE: &str = "export ZYPP_SINGLE_RPMTRANS=1; ";
+
 /// What a new system starts with, before anything a manifest asks for: enough to
 /// start, to be online and for the engine to run in. By openSUSE's names.
 pub const BASE_PACKAGES: &[&str] = &[
@@ -115,7 +120,7 @@ pub fn list_command(manifest: &Manifest) -> String {
 
 /// Everything as the newest edition has it, which is how Tumbleweed is updated.
 pub fn update(ctx: &Ctx) -> Result<()> {
-    ctx.shell(&retried(&format!("{Z}z refresh && z dist-upgrade --auto-agree-with-licenses")), true)
+    ctx.shell_packages(&retried(&format!("{Z}z refresh && z dist-upgrade --auto-agree-with-licenses")))
 }
 
 /// Install these, by openSUSE's names, and have them down as asked for: zypper
@@ -125,7 +130,9 @@ pub fn install(packages: &[String], ctx: &Ctx) -> Result<()> {
         return Ok(());
     }
     let wanted = packages.iter().map(|p| quote(p)).collect::<Vec<_>>().join(" ");
-    ctx.shell(&retried(&format!("{Z}z install --auto-agree-with-licenses {wanted}")), true)?;
+    // Tumbleweed's lists change every day, and then name packages that the ones here don't.
+    let how = if ctx.before_bedrock { AT_ONCE } else { "" };
+    ctx.shell_packages(&retried(&format!("{how}{Z}z install --auto-agree-with-licenses {wanted} || {{ z refresh --force; false; }}")))?;
     ctx.shell(
         &format!(
             "[ -e {CAME_ALONG} ] || exit 0\nn=$(mktemp)\nprintf '%s\\n' {wanted} | grep -vxFf - {CAME_ALONG} > \"$n\"\n\
@@ -376,7 +383,7 @@ pub fn build(manifest: &Manifest, root: &str, more: &[&str], cache: Option<&str>
          --setopt=cachedir={cache} --setopt=keepcache=True --setopt=install_weak_deps=False install {list}",
         cache = quote(cache.unwrap_or(&its_own)),
     );
-    ctx.shell(&retried(&crate::strata::with_folders(root, &inside)), true).context("installing openSUSE's base system")?;
+    ctx.shell_unsynced(&retried(&crate::strata::with_folders(root, &inside))).context("installing openSUSE's base system")?;
     // dnf's own notes go, and zypper gets its kind: what came along.
     let along = format!(
         "mkdir -p \"$R/var/lib/zypp\"\nprintf '%s\\n' {list} > \"$R/run/asked\"\n\

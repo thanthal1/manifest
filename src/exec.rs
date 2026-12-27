@@ -52,6 +52,21 @@ pub(crate) fn as_root(program: &str) -> Command {
     c
 }
 
+/// This program, for it to run again, if it's `manifest` and not another one that
+/// has the engine in it. The file it was started from may have been replaced by an
+/// update since, which this still reaches.
+pub(crate) fn itself() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let name = exe.file_name()?.to_str()?;
+    if name.trim_end_matches(" (deleted)") != "manifest" {
+        return None;
+    }
+    // Not [`std::process::id`]: in an installer's chroot, /proc can be the live
+    // system's, where this process has another number.
+    let me = std::fs::read_link("/proc/self").ok()?;
+    Some(format!("/proc/{}/exe", me.display()))
+}
+
 /// curl, giving up on a connection that has died. By itself it waits for ever
 /// when nothing more arrives, and so does whatever would have tried again. A
 /// slow download is left alone.
@@ -220,6 +235,27 @@ impl Ctx {
     /// Run a raw shell command line via `sh -c`. Used for pre/post hooks and
     /// multi-step bootstraps. Set `root` to wrap the whole line in `sudo sh -c`.
     pub fn shell(&self, line: &str, root: bool) -> Result<()> {
+        self.shell_with(line, root, false)
+    }
+
+    /// [`Ctx::shell`] as root, for what changes packages. On a system that isn't
+    /// finished it doesn't wait for the disk ([`crate::unsynced`]).
+    pub fn shell_packages(&self, line: &str) -> Result<()> {
+        self.shell_with(line, true, self.before_bedrock)
+    }
+
+    /// The same for a system that's only being made: one in a folder of its own.
+    /// [`Ctx::write_out`] goes after the last of these.
+    pub fn shell_unsynced(&self, line: &str) -> Result<()> {
+        self.shell_with(line, true, true)
+    }
+
+    /// Have the disk that has `path` keep all that was written so far.
+    pub fn write_out(&self, path: &str) -> Result<()> {
+        self.sudo("sync", &["-f", path])
+    }
+
+    fn shell_with(&self, line: &str, root: bool, unsynced: bool) -> Result<()> {
         self.check_cancelled()?;
         if line.contains("systemctl") {
             self.reload_units();
@@ -229,14 +265,20 @@ impl Ctx {
         if self.dry_run {
             return Ok(());
         }
-        let mut cmd = if root {
-            let mut c = as_root("sh");
-            c.arg("-c");
-            c
-        } else {
-            let mut c = Command::new("sh");
-            c.arg("-c");
-            c
+        let mut cmd = match itself().filter(|_| root && unsynced && !is_root()) {
+            Some(exe) => {
+                let mut c = as_root(&exe);
+                c.arg("__unsynced");
+                c
+            }
+            None => {
+                let mut c = if root { as_root("sh") } else { Command::new("sh") };
+                if root && unsynced && is_root() {
+                    crate::unsynced::unsynced(&mut c);
+                }
+                c.arg("-c");
+                c
+            }
         };
         match cmd.arg(line).status() {
             Ok(s) if s.success() => Ok(()),

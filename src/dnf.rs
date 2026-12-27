@@ -190,7 +190,7 @@ pub fn sync_system(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
         println!("  · to Fedora {wanted}");
         return ctx.shell(&retried(&format!("{DNF} --refresh --releasever={} distro-sync --allowerasing", quote(&wanted))), true);
     }
-    ctx.shell(&retried(&format!("{DNF} --refresh upgrade")), true)
+    ctx.shell_packages(&retried(&format!("{DNF} --refresh upgrade")))
 }
 
 /// Install these, by Fedora's names. What's there already is only taken note of
@@ -199,7 +199,7 @@ pub fn install(packages: &[String], ctx: &Ctx) -> Result<()> {
     if packages.is_empty() {
         return Ok(());
     }
-    ctx.shell(&retried(&format!("{DNF} install {}", list(packages))), true)
+    ctx.shell_packages(&retried(&format!("{DNF} install {}", list(packages))))
 }
 
 /// Install those that are missing, without asking for root if none are.
@@ -224,7 +224,7 @@ pub fn has(package: &str) -> bool {
 /// `manifest update`, the part of the base. dnf keeps the last few kernels, and
 /// takes older ones away itself.
 pub fn update(ctx: &Ctx) -> Result<()> {
-    ctx.shell(&retried(&format!("{DNF} --refresh upgrade")), true)
+    ctx.shell_packages(&retried(&format!("{DNF} --refresh upgrade")))
 }
 
 /// Another kernel than the one that's running starts next time.
@@ -397,6 +397,9 @@ pub fn go_back(packages: &[String], ctx: &Ctx) -> Result<()> {
 const KEYRING: &str = "/usr/share/distribution-gpg-keys/fedora";
 /// Keeps dracut from running for each kernel while the base is installed.
 pub const HELD: &str = "/etc/kernel/install.d/50-dracut.install";
+/// And depmod, which takes seconds each time: the kernel's packages have run it
+/// themselves by then.
+pub const HELD_TOO: &str = "/etc/kernel/install.d/50-depmod.install";
 
 /// What this system's startup image is made of. Made for this computer, but not
 /// as tight as Fedora's own: that leaves out what isn't in use at the moment, and
@@ -424,7 +427,9 @@ pub fn build(manifest: &Manifest, root: &str, more: &[&str], cache: Option<&str>
     ctx.write_root(&format!("{root}/etc/kernel/install.conf"), "# Written by manifest.\nlayout=other\n")?;
     ctx.write_root(&format!("{root}/etc/dracut.conf.d/manifest.conf"), DRACUT)?;
     ctx.sudo("mkdir", &["-p", &format!("{root}/etc/kernel/install.d")])?;
-    ctx.sudo("ln", &["-sfn", "/dev/null", &format!("{root}{HELD}")])?;
+    for held in [HELD, HELD_TOO] {
+        ctx.sudo("ln", &["-sfn", "/dev/null", &format!("{root}{held}")])?;
+    }
     let from = "/run/manifest-fedora";
     ctx.write_root(&format!("{from}/fedora.repo"), &repos(spec, &release, KEYRING))?;
     let cache = cache.map(String::from).unwrap_or_else(|| format!("{root}/var/cache/libdnf5"));
@@ -435,7 +440,7 @@ pub fn build(manifest: &Manifest, root: &str, more: &[&str], cache: Option<&str>
         cache = quote(&cache),
         release = quote(&release),
     );
-    ctx.shell(&retried(&crate::strata::with_folders(root, &inside)), true)
+    ctx.shell_unsynced(&retried(&crate::strata::with_folders(root, &inside)))
         .context("installing Fedora's base system")?;
     ctx.sudo("rm", &["-rf", from])?;
     ctx.write_root(&format!("{root}{REPOS}"), &repos(spec, &release, ITS_KEYS))?;

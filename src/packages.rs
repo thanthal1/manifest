@@ -79,6 +79,15 @@ pub fn wanted(manifest: &Manifest, kernel: &Kernel, desktop: &[String]) -> Resul
     Ok(pkgs)
 }
 
+/// What an installer leaves out of a new Arch's base for the engine to install:
+/// CachyOS has firmware of its own, and Arch's would only be there to be replaced.
+/// That's a few hundred megabytes.
+pub fn not_in_base(manifest: &Manifest) -> Result<&'static [&'static str]> {
+    let kernel = crate::kernel::resolve_bootable(manifest.system.kernel.as_deref())?;
+    let theirs = manifest.base.distro == Base::Arch && pacman::extra_repos(manifest, kernel).contains(&"cachyos");
+    Ok(if theirs { &["linux-firmware"] } else { &[] })
+}
+
 /// Install those of `packages` that are missing, by the base's own names.
 pub fn install(packages: &[String], ctx: &Ctx) -> Result<()> {
     match ctx.base {
@@ -153,6 +162,14 @@ mod tests {
     fn git_is_always_installed_for_rollback() {
         assert_eq!(wanted_by(r#"{"schema_version":"1.0.0","packages":["htop"]}"#, &["niri"]), ["linux", "niri", "htop", "git"]);
         assert_eq!(wanted_by(r#"{"schema_version":"1.0.0","packages":["git","niri"]}"#, &["niri"]), ["linux", "niri", "git"]);
+    }
+
+    #[test]
+    fn firmware_is_installed_once() {
+        let left = |json: &str| not_in_base(&Manifest::from_str(json).unwrap()).unwrap();
+        assert_eq!(left(r#"{"schema_version":"1.0.0","repos":{"cachyos":true}}"#), ["linux-firmware"]);
+        assert!(left(r#"{"schema_version":"1.0.0"}"#).is_empty());
+        assert!(left(r#"{"schema_version":"1.0.0","base":"debian"}"#).is_empty());
     }
 
     #[test]

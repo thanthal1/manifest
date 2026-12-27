@@ -666,7 +666,7 @@ pub struct WindowsApp {
 /// entered (never booted) via a private-mount-namespace chroot, and exposed on
 /// the host PATH one binary at a time. See [`crate::strata`] and
 /// `docs/strata-design.md`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Stratum {
     /// Stratum id → directory name (`/strata/<name>`) and shim namespace.
     /// Keep it a bare word (`debian`, `ubuntu-noble`); it names files.

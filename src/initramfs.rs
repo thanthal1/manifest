@@ -47,8 +47,9 @@ const DEBIAN_RELEASE: &str = "for k in /boot/vmlinuz-*; do v=${k#/boot/vmlinuz-}
 /// runs it is what its kernel packages run: it goes to the boot loader too.
 fn fedora_release() -> String {
     format!(
-        "[ -L {hook} ] || exit 0\nrm {hook}\ncat > {hook} <<'END'\n{FEDORA_BUILD}END\nchmod 755 {hook}\necho '  · building the initramfs, now that everything it needs is there'\n{FEDORA_REBUILD}",
-        hook = crate::dnf::HELD
+        "[ -L {hook} ] || exit 0\ntrap 'rm -f {depmod}' EXIT\nrm {hook}\ncat > {hook} <<'END'\n{FEDORA_BUILD}END\nchmod 755 {hook}\necho '  · building the initramfs, now that everything it needs is there'\n{FEDORA_REBUILD}",
+        hook = crate::dnf::HELD,
+        depmod = crate::dnf::HELD_TOO,
     )
 }
 

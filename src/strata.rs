@@ -211,6 +211,11 @@ pub fn check_here(strata: &[Stratum], ctx: &Ctx) -> Result<()> {
     }
 }
 
+/// Whether building it only takes [`host_tools`], and no other package on the way.
+pub(crate) fn builds_alone(s: &Stratum) -> bool {
+    matches!(backend_for(&s.distro), Some(Backend::Pacman | Backend::Apk))
+}
+
 /// Whether the engine can build this distro itself, checking its signatures.
 pub fn can_build(s: &Stratum) -> bool {
     backend_for(&s.distro).is_some()
@@ -311,6 +316,9 @@ pub fn build(s: &Stratum, root: &str, locale: Option<&str>, ctx: &Ctx) -> Result
             _ => in_stratum_install_cmd(backend, &s.packages),
         };
         in_new_root(root, &install, ctx)?;
+    }
+    if !ctx.before_bedrock {
+        ctx.write_out(root)?;
     }
     Ok(())
 }
@@ -448,9 +456,9 @@ fn bootstrap(s: &Stratum, backend: Backend, root: &str, keyring: Option<&str>, c
     }
     println!("  · bootstrapping rootfs (this pulls a base system — minutes)");
     let cmd = bootstrap_cmd(s, backend, root, keyring)?;
-    ctx.shell(&retried(&cmd), true)?;
+    ctx.shell_unsynced(&retried(&cmd))?;
     if backend == Backend::Pacman {
-        in_new_root(root, &arch_first_steps(), ctx)?;
+        in_new_root(root, &arch_first_steps(&s.packages), ctx)?;
     }
     if let Some(lines) = update_sources(s) {
         ctx.shell(&format!("printf %s {} >> {}", shell_quote(&lines), shell_quote(&format!("{root}/etc/apt/sources.list"))), true)?;
@@ -507,7 +515,7 @@ pub(crate) fn in_new_root(root: &str, inner: &str, ctx: &Ctx) -> Result<()> {
          {inside}",
         inside = with_folders(root, &format!("chroot \"$R\" /bin/sh -c {}", shell_quote(inner))),
     );
-    ctx.shell(&retried(&cmd), true)
+    ctx.shell_unsynced(&retried(&cmd))
 }
 
 /// Write the per-stratum "enter" helper into libexec and mark it executable.
@@ -1543,9 +1551,10 @@ fn arch_servers(s: &Stratum) -> Vec<String> {
 }
 
 /// What makes a new Arch ready to be used: its keys, and the packages of today, or
-/// of the day of its `snapshot`.
-fn arch_first_steps() -> String {
-    let up_to_date = in_a_chroot("-Syyuu");
+/// of the day of its `snapshot`. The stratum's own `packages` come in the same step.
+fn arch_first_steps(packages: &[String]) -> String {
+    let more = packages.iter().map(|p| shell_quote(p)).collect::<Vec<_>>().join(" ");
+    let up_to_date = in_a_chroot(&format!("-Syyuu --needed {more}"));
     format!("pacman-key --init && pacman-key --populate archlinux && {up_to_date} && ln -sf ../usr/lib/os-release /etc/os-release")
 }
 
