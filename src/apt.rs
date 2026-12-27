@@ -250,7 +250,7 @@ pub fn exists(date: &str, spec: &Spec) -> Result<()> {
 
 /// Prints the `Package:` and `Provides:` lines of everything an install could
 /// use, for [`crate::lookup`].
-pub fn list_command(manifest: &Manifest) -> String {
+pub fn list_commands(manifest: &Manifest) -> Vec<String> {
     let (spec, day) = (&manifest.base, manifest.repos.snapshot.as_deref());
     let (main, suite) = (mirror(spec, day), suite(spec));
     let get = format!("{GET} --retry 3");
@@ -273,7 +273,7 @@ pub fn list_command(manifest: &Manifest) -> String {
             format!("{{ {get} {} || {get} {} | gzip -dc; }} | {names}", quote(p), quote(&format!("{p}.gz")))
         }));
     }
-    lines.join("\n")
+    lines
 }
 
 // ---------------------------------------------------------------------------

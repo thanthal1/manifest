@@ -151,8 +151,8 @@ pub(crate) fn read_custom(file: &str, base: Base, key: impl Fn(&str) -> String) 
 }
 
 /// Prints the name of everything in the repositories at `places`, and what those
-/// provide, in the words of their own lists.
-pub fn names_command(places: &[String]) -> String {
+/// provide, in the words of their own lists: a command for each.
+pub fn names_commands(places: &[String]) -> Vec<String> {
     let get = format!("{GET} --retry 3");
     let lines = places.iter().map(|place| {
         format!(
@@ -162,11 +162,11 @@ pub fn names_command(places: &[String]) -> String {
              grep -oE '<name>[^<]*|<rpm:entry name=\"[^\"]*\"'"
         )
     });
-    lines.collect::<Vec<_>>().join("\n")
+    lines.collect()
 }
 
-/// [`names_command`] for everything an install could use, for [`crate::lookup`].
-pub fn list_command(manifest: &Manifest) -> String {
+/// [`names_commands`] for everything an install could use, for [`crate::lookup`].
+pub fn list_commands(manifest: &Manifest) -> Vec<String> {
     let (spec, release) = (&manifest.base, release(&manifest.base));
     let server = spec.mirror.as_deref().unwrap_or(SERVER).trim_end_matches('/');
     let mut places: Vec<String> = [format!("releases/{release}/Everything/x86_64/os"), format!("updates/{release}/Everything/x86_64")]
@@ -175,7 +175,7 @@ pub fn list_command(manifest: &Manifest) -> String {
         .collect();
     let variables = |s: &str| s.trim_end_matches('/').replace("$releasever", &release).replace("$basearch", "x86_64");
     places.extend(manifest.repos.custom.iter().filter(|r| r.base == Base::Fedora).map(|r| quote(&variables(&r.server))));
-    names_command(&places)
+    names_commands(&places)
 }
 
 // ---------------------------------------------------------------------------

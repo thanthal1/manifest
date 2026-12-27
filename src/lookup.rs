@@ -73,13 +73,13 @@ pub fn list(base: &crate::base::Spec, snapshot: Option<&str>) -> Result<Arc<Hash
 }
 
 fn names_of(m: &Manifest) -> Result<Arc<HashSet<String>>> {
-    let command = match m.base.distro {
+    let commands = match m.base.distro {
         Base::Arch => bail!("pacman is asked about Arch's packages"),
-        Base::Debian | Base::Ubuntu => crate::apt::list_command(m),
-        Base::Fedora => crate::dnf::list_command(m),
-        Base::OpenSuse => crate::zypp::list_command(m),
+        Base::Debian | Base::Ubuntu => crate::apt::list_commands(m),
+        Base::Fedora => crate::dnf::list_commands(m),
+        Base::OpenSuse => crate::zypp::list_commands(m),
     };
-    names_from(&command).with_context(|| format!("couldn't download {}'s package lists", m.base.distro.name()))
+    names_from(&commands).with_context(|| format!("couldn't download {}'s package lists", m.base.distro.name()))
 }
 
 /// Those that aren't in the base's lists.
@@ -112,7 +112,7 @@ fn in_arch(manifest: &Manifest, wanted: &[String], repos: &[&'static str], ctx: 
 /// release that doesn't exist.
 fn in_stratum(s: &Stratum) -> Result<Option<Vec<String>>> {
     let Some(list) = strata::package_list(s) else { return Ok(None) };
-    let has = match names_from(&list.command) {
+    let has = match names_from(&list.commands) {
         Ok(has) => has,
         Err(_) if !list.its_mirror => return Ok(None),
         Err(e) => bail!("stratum '{}': couldn't read {}'s package list: {e}", s.name, s.distro),
@@ -120,22 +120,35 @@ fn in_stratum(s: &Stratum) -> Result<Option<Vec<String>>> {
     Ok(Some(s.packages.iter().filter(|p| plain_name(p).is_some_and(|n| !has.contains(n))).cloned().collect()))
 }
 
-/// The names in the package list that `command` prints. An install asks for the same
+/// The names in the package lists that `commands` print. An install asks for the same
 /// list twice, to move the setup to its base and to look for what it lacks, so one
 /// is kept for a while.
-fn names_from(command: &str) -> Result<Arc<HashSet<String>>> {
-    type Kept = BTreeMap<String, (Instant, Arc<HashSet<String>>)>;
+fn names_from(commands: &[String]) -> Result<Arc<HashSet<String>>> {
+    type Kept = BTreeMap<Vec<String>, (Instant, Arc<HashSet<String>>)>;
     static KEPT: Mutex<Kept> = Mutex::new(BTreeMap::new());
     let kept = || KEPT.lock().expect("nothing panics with it");
-    if let Some((_, names)) = kept().get(command).filter(|(at, _)| at.elapsed() < Duration::from_secs(600)) {
+    if let Some((_, names)) = kept().get(commands).filter(|(at, _)| at.elapsed() < Duration::from_secs(600)) {
         return Ok(names.clone());
     }
-    let names = Arc::new(names_now(command)?);
-    kept().insert(command.into(), (Instant::now(), names.clone()));
+    let names = Arc::new(names_now(commands)?);
+    kept().insert(commands.into(), (Instant::now(), names.clone()));
     Ok(names)
 }
 
-fn names_now(command: &str) -> Result<HashSet<String>> {
+/// All of them at once, as each takes seconds to download and to read.
+fn names_now(commands: &[String]) -> Result<HashSet<String>> {
+    let lists: Vec<_> = std::thread::scope(|scope| {
+        let asked: Vec<_> = commands.iter().map(|c| scope.spawn(|| names_in_one(c))).collect();
+        asked.into_iter().map(|a| a.join().expect("the lookup doesn't panic")).collect()
+    });
+    let mut all = HashSet::new();
+    for list in lists {
+        all.extend(list?);
+    }
+    Ok(all)
+}
+
+fn names_in_one(command: &str) -> Result<HashSet<String>> {
     let out = Command::new("bash")
         .args(["-o", "pipefail", "-ec", command])
         .env("LC_ALL", "C") // far quicker for grep, and all names are ASCII

@@ -1156,7 +1156,7 @@ fn mounts_under(mountinfo: &str, root: &str) -> Vec<String> {
 }
 
 /// mountinfo writes space, tab, newline and backslash in paths as octal escapes.
-fn unescape_mountinfo(s: &str) -> String {
+pub(crate) fn unescape_mountinfo(s: &str) -> String {
     s.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
 }
 
@@ -1304,7 +1304,7 @@ fn default_suite(distro: &str) -> &'static str {
 /// Where to read which packages a distro has.
 pub struct PackageList {
     /// Prints it.
-    pub command: String,
+    pub commands: Vec<String>,
     /// Whether that's where the stratum's packages would come from, too.
     pub its_mirror: bool,
 }
@@ -1316,17 +1316,16 @@ pub fn package_list(s: &Stratum) -> Option<PackageList> {
     let suite = s.suite.as_deref().unwrap_or(default_suite(&s.distro));
     let mirror = resolve_mirror(s, backend);
     let mirror = mirror.trim_end_matches('/');
-    let command = match backend {
+    let commands = match backend {
         Backend::Debootstrap => components(&s.distro)
             .split(',')
             .map(|part| shell_quote(&format!("{mirror}/dists/{suite}/{part}/binary-amd64/Packages.xz")))
             .map(|url| format!("{get} {url} | xz -dc | grep -E '^(Package|Provides): '"))
-            .collect::<Vec<_>>()
-            .join("\n"),
+            .collect(),
         Backend::Apk => ["main", "community"]
             .map(|repo| shell_quote(&format!("{mirror}/{suite}/{repo}/x86_64/APKINDEX.tar.gz")))
             .map(|url| format!("{get} {url} | tar -xziO APKINDEX | grep -E '^[Pp]:'"))
-            .join("\n"),
+            .to_vec(),
         Backend::Pacman => ["core", "extra"]
             .map(|repo| shell_quote(&format!("{mirror}/{repo}/os/x86_64/{repo}.db")))
             .map(|url| {
@@ -1335,7 +1334,7 @@ pub fn package_list(s: &Stratum) -> Option<PackageList> {
                      NF && p == \"%PROVIDES%\" {{ print \"Provides: \" $0 }}'"
                 )
             })
-            .join("\n"),
+            .to_vec(),
         // dnf picks its own mirrors, so this one being down says nothing. The
         // release in it is the default's, unless there is a newer one.
         Backend::Dnf => {
@@ -1344,11 +1343,11 @@ pub fn package_list(s: &Stratum) -> Option<PackageList> {
                 None => format!("$({get} {FEDORA_RELEASES} | grep -o 'href=\"[0-9]*/' | tr -dc '0-9\\n' | sort -n | tail -n1)"),
             };
             let places = ["releases/$r/Everything/x86_64/os", "updates/$r/Everything/x86_64"];
-            let names = crate::dnf::names_command(&places.map(|p| format!("https://dl.fedoraproject.org/pub/fedora/linux/{p}")));
-            format!("r={release}\n{names}")
+            let names = crate::dnf::names_commands(&places.map(|p| format!("https://dl.fedoraproject.org/pub/fedora/linux/{p}")));
+            names.into_iter().map(|names| format!("r={release}\n{names}")).collect()
         }
     };
-    Some(PackageList { command, its_mirror: backend != Backend::Dnf })
+    Some(PackageList { commands, its_mirror: backend != Backend::Dnf })
 }
 
 /// Build the bootstrap command line for a backend. debootstrap needs the caller
@@ -1930,7 +1929,7 @@ mod tests {
         assert_eq!(arch_servers(&arch), ["https://archive.archlinux.org/repos/2026/07/01"]);
         assert!(pacman_bootstrap_cmd(&arch, "/r").contains("https://geo.mirror.pkgbuild.com/iso/latest/"));
         assert_eq!(arch_archive("2026-07-01"), arch_archive("20260701T000000Z"));
-        assert!(package_list(&arch).unwrap().command.contains("/2026/07/01/extra/os/x86_64/extra.db"));
+        assert!(package_list(&arch).unwrap().commands[1].contains("/2026/07/01/extra/os/x86_64/extra.db"));
     }
 
     #[test]

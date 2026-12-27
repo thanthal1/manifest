@@ -7,7 +7,7 @@
 //! that's gone from the manifest is gone from the system.
 
 use crate::base::{Base, Spec};
-use crate::dnf::{custom_repos, key_file, names_command, read_custom, versions, KEYS};
+use crate::dnf::{custom_repos, key_file, names_commands, read_custom, versions, KEYS};
 use crate::exec::{quote, Ctx, GET};
 use crate::manifest::{CustomRepo, Manifest};
 use crate::strata::retried;
@@ -105,13 +105,13 @@ pub fn custom() -> Vec<CustomRepo> {
     read_custom(&file, Base::OpenSuse, |name| std::fs::read_to_string(key_file(name)).unwrap_or_default())
 }
 
-/// [`names_command`] for everything an install could use, for [`crate::lookup`].
-pub fn list_command(manifest: &Manifest) -> String {
+/// [`names_commands`] for everything an install could use, for [`crate::lookup`].
+pub fn list_commands(manifest: &Manifest) -> Vec<String> {
     let mut places: Vec<String> =
         PARTS.iter().map(|(_, path)| quote(&format!("{}/{path}", server(&manifest.base)))).collect();
     let ours = manifest.repos.custom.iter().filter(|r| r.base == Base::OpenSuse);
     places.extend(ours.map(|r| quote(r.server.trim_end_matches('/'))));
-    names_command(&places)
+    names_commands(&places)
 }
 
 // ---------------------------------------------------------------------------

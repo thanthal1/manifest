@@ -367,11 +367,11 @@ pub fn restore(reference: Option<&str>, ctx: &Ctx) -> Result<()> {
         Base::OpenSuse => crate::zypp::available(&targets, ctx)?,
         _ => Default::default(),
     };
+    let there = if ctx.base == Base::Arch { package_files(&targets, ctx) } else { there };
     for (name, ver) in &targets {
         let file = match ctx.base {
-            Base::Arch => resolve_package_file(name, ver, ctx),
             Base::Debian | Base::Ubuntu => crate::apt::file_of(name, ver, ctx),
-            Base::Fedora | Base::OpenSuse => there.get(name).cloned(),
+            Base::Arch | Base::Fedora | Base::OpenSuse => there.get(name).cloned(),
         };
         match file {
             Some(path) => {
@@ -413,41 +413,52 @@ pub fn restore(reference: Option<&str>, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-/// Find a package file for `name`-`version`: the local pacman cache first (most
+/// The package files for these versions: from the local pacman cache first (most
 /// reliable — pacman keeps downloaded packages by default), then the Arch Linux
-/// Archive for official-repo packages. Returns a local path ready for `pacman
-/// -U` (Archive files are downloaded into the cache first). `None` when neither
-/// has it (typically an AUR/foreign package whose cache was cleared).
-fn resolve_package_file(name: &str, version: &str, ctx: &Ctx) -> Option<String> {
-    // Local cache: match `<name>-<version>-<arch>.pkg.tar.*`, skipping `.sig`.
-    if let Ok(entries) = std::fs::read_dir(CACHE_DIR) {
-        let prefix = format!("{name}-{version}-");
-        for e in entries.flatten() {
-            let fname = e.file_name().to_string_lossy().to_string();
-            if fname.starts_with(&prefix) && is_pkg_file(&fname) {
-                return Some(format!("{CACHE_DIR}/{fname}"));
-            }
+/// Archive for official-repo packages. Returns local paths ready for `pacman -U`,
+/// by name (Archive files are downloaded into the cache first). Without those
+/// neither has (typically an AUR/foreign package whose cache was cleared).
+fn package_files(targets: &[(String, String)], ctx: &Ctx) -> BTreeMap<String, String> {
+    let entries = std::fs::read_dir(CACHE_DIR).into_iter().flatten().flatten();
+    let cached: Vec<String> = entries.filter_map(|e| e.file_name().into_string().ok()).filter(|f| is_pkg_file(f)).collect();
+    let mut found = BTreeMap::new();
+    let mut missing = Vec::new();
+    for (name, version) in targets {
+        // `<name>-<version>-<arch>.pkg.tar.*`
+        let start = format!("{name}-{version}-");
+        match cached.iter().find(|f| f.starts_with(&start)) {
+            Some(file) => _ = found.insert(name.clone(), format!("{CACHE_DIR}/{file}")),
+            None => missing.push((name, start)),
         }
     }
-    // Arch Linux Archive: only official-repo packages live there. Try the common
-    // arch/extension combos; the first that downloads into the cache wins.
-    let first = name.chars().next()?;
-    for arch in ["x86_64", "any"] {
-        for ext in ["zst", "xz"] {
-            let file = format!("{name}-{version}-{arch}.pkg.tar.{ext}");
-            let url = format!("{ALA}/{first}/{name}/{file}");
-            let dest = format!("{CACHE_DIR}/{file}");
-            // -f fails on 404 so a miss doesn't leave a 0-byte/HTML file behind.
-            if ctx
-                .sudo("curl", &["-fsSL", "--connect-timeout", "20", "--speed-limit", "1", "--speed-time", "60", "--remove-on-error", "-o", &dest, &url])
-                .is_ok()
-                && std::path::Path::new(&dest).exists()
-            {
-                return Some(dest);
-            }
+    // The Archive has only official-repo packages. Try the common arch/extension
+    // combos, each for all that aren't found yet at once.
+    for end in ["x86_64.pkg.tar.zst", "any.pkg.tar.zst", "x86_64.pkg.tar.xz", "any.pkg.tar.xz"] {
+        if missing.is_empty() {
+            break;
         }
+        // -f fails on 404 so a miss doesn't leave a 0-byte/HTML file behind.
+        let mut args: Vec<String> = [
+            "-fsSL", "--connect-timeout", "20", "--speed-limit", "1", "--speed-time", "60", "--remove-on-error", "--parallel", "--parallel-max", "5",
+        ]
+        .map(String::from)
+        .to_vec();
+        for (name, start) in &missing {
+            let first = name.chars().next().unwrap_or_default();
+            args.extend(["-o".into(), format!("{CACHE_DIR}/{start}{end}"), format!("{ALA}/{first}/{name}/{start}{end}")]);
+        }
+        // It fails if one of them isn't there. The others are.
+        let _ = ctx.sudo("curl", &args.iter().map(String::as_str).collect::<Vec<_>>());
+        missing.retain(|(name, start)| {
+            let file = format!("{CACHE_DIR}/{start}{end}");
+            let there = !ctx.dry_run && std::path::Path::new(&file).exists();
+            if there {
+                found.insert(name.to_string(), file);
+            }
+            !there
+        });
     }
-    None
+    found
 }
 
 fn is_pkg_file(name: &str) -> bool {
