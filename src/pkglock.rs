@@ -24,6 +24,7 @@ use crate::exec::{self, as_root, Ctx};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::process::Command;
 
 /// Root-only git repo holding the version lockfile timeline.
@@ -234,6 +235,32 @@ pub fn snapshot(ctx: &Ctx) -> Result<()> {
     ctx.sudo("git", &["-C", DIR, "commit", "-q", "-m", &msg])?;
     println!("  · package versions snapshotted — {name}");
     Ok(())
+}
+
+/// Tell systemd that what it does after an update is done.
+///
+/// A hook of systemd's own marks `/usr` as changed after nearly every transaction,
+/// and the next start then does again what pacman and the hooks before that one
+/// did already: the linker's cache, the accounts, the hardware database and the
+/// journal's messages. The first of those holds everything up for 600 ms.
+///
+/// Not in a system that's being installed: its first start does it all.
+pub fn spare_the_next_start() {
+    const DONE: &str = "/usr/lib/systemd/systemd-update-done";
+    let runs = Path::new("/run/systemd/system").is_dir();
+    if exec::is_root() && Base::here() == Base::Arch && runs && only_marked(Path::new("/")) {
+        let _ = Command::new(DONE).status();
+    }
+}
+
+/// Whether the system in `root` is marked as changed since it last started, and
+/// pacman has been through everything since the last package changed. It has the
+/// linker's cache made after that.
+fn only_marked(root: &Path) -> bool {
+    let at = |path: &str| std::fs::metadata(root.join(path)).and_then(|m| m.modified()).ok();
+    let (Some(usr), Some(started)) = (at("usr"), at("etc/.updated")) else { return false };
+    let (Some(packages), Some(cache)) = (at("var/lib/pacman/local"), at("etc/ld.so.cache")) else { return false };
+    usr > started && cache >= packages
 }
 
 /// Install the pacman hook that snapshots versions after every transaction, and
@@ -684,6 +711,32 @@ mod tests {
     #[test]
     fn summarize_empty_change() {
         assert_eq!(summarize(&Change::default()), "no version changes");
+    }
+
+    #[test]
+    fn a_start_is_only_spared_what_pacman_did() {
+        let dir = std::env::temp_dir().join(format!("manifest-marked-{}", std::process::id()));
+        for d in ["usr", "etc", "var/lib/pacman/local"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let set = |path: &str, second: u64| {
+            let f = std::fs::File::open(dir.join(path)).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(second)).unwrap();
+        };
+        set("usr", 13);
+        assert!(!only_marked(&dir), "it never started");
+        std::fs::write(dir.join("etc/.updated"), "").unwrap();
+        std::fs::write(dir.join("etc/ld.so.cache"), "").unwrap();
+        for (updated, local, cache, usr, marked) in
+            [(5, 11, 12, 13, true), (13, 11, 12, 13, false), (5, 11, 10, 13, false), (5, 11, 11, 13, true)]
+        {
+            set("etc/.updated", updated);
+            set("var/lib/pacman/local", local);
+            set("etc/ld.so.cache", cache);
+            set("usr", usr);
+            assert_eq!(only_marked(&dir), marked, "{updated} {local} {cache} {usr}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

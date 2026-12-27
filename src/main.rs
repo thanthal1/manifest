@@ -761,7 +761,11 @@ fn run() -> Result<()> {
         Command::EarlyStrata => manifest::brl::build_early(),
         Command::Unsynced { line } => Err(manifest::unsynced::run(&line).into()),
         Command::ZyppPlugin { job } => manifest::zypp::talk(&job),
-        Command::SnapshotPackages => pkglock::snapshot(&Ctx::new(false)),
+        Command::SnapshotPackages => {
+            pkglock::snapshot(&Ctx::new(false))?;
+            pkglock::spare_the_next_start();
+            Ok(())
+        }
         Command::SecureBoot { action } => {
             let ctx = Ctx::new(false);
             match action {
