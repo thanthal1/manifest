@@ -379,9 +379,10 @@ fn apply_debloat_step() -> String {
        if ! rdp_ready; then
          echo '  · waiting for Windows to be ready'
          i=0
-         while [ $i -lt 90 ]; do          # ~3 min; a cold boot is not instant
+         end=$(($(date +%s) + 180))       # a cold boot is not instant
+         while [ $i -lt 90 ] || [ "$(date +%s)" -lt "$end" ]; do
            rdp_ready && break
-           i=$((i+1)); sleep 2
+           i=$((i+1)); sleep 0.5
          done
        fi
        rdp_ready || {{
@@ -936,7 +937,7 @@ MOSKIOSKEOF
          KPID=$(cat "$KIOSK_PIDF" 2>/dev/null || echo 0)
          if [ "$KPID" != 0 ] && kill -0 "$KPID" 2>/dev/null; then
            i=0
-           while [ $i -lt 10 ]; do
+           while [ $i -lt 50 ]; do        # 10 s
              if [ ! -f "$KIOSK_QUEUE" ]; then
                kiosk_raise
                # That window belongs to another windows-vm-run, so `wait` is not
@@ -944,10 +945,10 @@ MOSKIOSKEOF
                # app STARTED would run the caller's "what did it install?" step
                # against an installer still on its first page, and announce that
                # the user's installer had closed while they were looking at it.
-               while kill -0 "$KPID" 2>/dev/null; do sleep 2; done
+               while kill -0 "$KPID" 2>/dev/null; do sleep 0.5; done
                return 0
              fi
-             i=$((i+1)); sleep 1
+             i=$((i+1)); sleep 0.2
            done
            kill "$KPID" 2>/dev/null || true
            rm -f "$KIOSK_PIDF" 2>/dev/null || true
@@ -968,10 +969,10 @@ MOSKIOSKEOF
          echo "$KPID" > "$KIOSK_PIDF"
 
          i=0
-         while [ $i -lt 45 ]; do          # a cold session logon is not instant
+         while [ $i -lt 225 ]; do         # 45 s: a cold session logon is not instant
            [ -f "$KIOSK_ALIVE" ] && break
            kill -0 "$KPID" 2>/dev/null || break   # FreeRDP died; nothing to wait for
-           i=$((i+1)); sleep 1
+           i=$((i+1)); sleep 0.2
          done
 
          if [ ! -f "$KIOSK_ALIVE" ]; then
@@ -1124,9 +1125,10 @@ fi
 if ! rdp_ready; then
   echo "Waiting for Windows to be ready..."
   i=0
-  while [ $i -lt 60 ]; do            # ~2 minutes, then try anyway
+  end=$(($(date +%s) + 120))         # then try anyway
+  while [ $i -lt 60 ] || [ "$(date +%s)" -lt "$end" ]; do
     rdp_ready && break
-    i=$((i+1)); sleep 2
+    i=$((i+1)); sleep 0.5
   done
 fi
 
@@ -3295,7 +3297,7 @@ mod tests {
         // user is still clicking through had finished.
         assert!(f.contains("wait \"$KPID\""), "blocks until the window closes: {f}");
         assert!(
-            f.contains("while kill -0 \"$KPID\" 2>/dev/null; do sleep 2; done"),
+            f.contains("while kill -0 \"$KPID\" 2>/dev/null; do sleep 0.5; done"),
             "a launch into an open session blocks too: {f}"
         );
         // Root of the share only. The guest lists `Z:\Windows Transfer` stale,

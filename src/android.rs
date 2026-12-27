@@ -213,8 +213,8 @@ fn ensure_up() -> String {
            msudo systemctl start waydroid-container.service\n\
          waydroid status 2>/dev/null | grep -qi 'session.*running' || {\n  \
            waydroid session start >/dev/null 2>&1 &\n  \
-           i=0; while ! waydroid status 2>/dev/null | grep -qi 'session.*running'; do\n    \
-             i=$((i+1)); [ \"$i\" -gt 60 ] && break; sleep 1\n  \
+           end=$(($(date +%s) + 70)); while ! waydroid status 2>/dev/null | grep -qi 'session.*running'; do\n    \
+             [ \"$(date +%s)\" -gt \"$end\" ] && break; sleep 0.2\n  \
            done\n\
          }\n\
          # `session running` only means the container is up — Android's framework\n\
@@ -223,11 +223,11 @@ fn ensure_up() -> String {
          # Probed with `waydroid app list`, which runs as you: a root probe here\n\
          # would be up to 120 password prompts on a system without the sudoers rule.\n\
          wait_android_ready() {\n  \
-           k=0\n  \
-           while [ $k -lt 120 ]; do\n    \
+           k=0; ready_by=$(($(date +%s) + 240))\n  \
+           while [ $k -lt 120 ] || [ \"$(date +%s)\" -lt \"$ready_by\" ]; do\n    \
              if waydroid app list 2>/dev/null | grep -q packageName; then return 0; fi\n    \
              [ $k = 0 ] && echo \"  waiting for Android to finish booting...\"\n    \
-             k=$((k+1)); sleep 2\n  \
+             k=$((k+1)); sleep 0.5\n  \
            done\n  \
            echo \"  ! Android did not finish booting in time (pm may fail)\" >&2; return 1\n\
          }\n\
@@ -437,7 +437,7 @@ install_bundle() {
           # patch Android cold-boots, so wait for the framework, not just the
           # container (otherwise pm fails with "Can't find service").
           waydroid session start >/dev/null 2>&1 &
-          j=0; while ! waydroid status 2>/dev/null | grep -qi 'session.*running'; do j=$((j+1)); [ "$j" -gt 60 ] && break; sleep 1; done
+          end=$(($(date +%s) + 70)); while ! waydroid status 2>/dev/null | grep -qi 'session.*running'; do [ "$(date +%s)" -gt "$end" ] && break; sleep 0.2; done
           wait_android_ready || true
           [ "$arm_rc" = 0 ] || echo "  ! ARM translation setup failed — the app may not run" >&2 ;;
       esac ;;
@@ -914,19 +914,19 @@ pub fn launcher_script() -> String {
          # 2. Session up (runs as the user — no sudo needed).\n\
          if ! waydroid status 2>/dev/null | grep -qi 'session.*running'; then\n  \
            waydroid session start >/dev/null 2>&1 &\n  \
-           i=0; while ! waydroid status 2>/dev/null | grep -qi 'session.*running'; do\n    \
-             i=$((i+1)); [ \"$i\" -gt 60 ] && break; sleep 1\n  \
+           end=$(($(date +%s) + 70)); while ! waydroid status 2>/dev/null | grep -qi 'session.*running'; do\n    \
+             [ \"$(date +%s)\" -gt \"$end\" ] && break; sleep 0.2\n  \
            done\n\
          fi\n\
          # 3. Launch, retrying while Android's framework finishes registering.\n\
          # (Probing readiness needs root, so instead just retry the launch itself —\n\
          # it fails harmlessly until the package service is up.)\n\
-         n=0\n\
-         while [ $n -lt 45 ]; do\n  \
+         n=0; end=$(($(date +%s) + 90))\n\
+         while [ $n -lt 45 ] || [ \"$(date +%s)\" -lt \"$end\" ]; do\n  \
            if waydroid app launch \"$pkg\" >/dev/null 2>&1; then\n    \
              {stamp_indented}    exit 0\n  \
            fi\n  \
-           n=$((n+1)); sleep 2\n\
+           n=$((n+1)); sleep 0.5\n\
          done\n\
          say \"could not launch $pkg (Android may still be starting - try again in a moment)\"\n\
          exit 1\n",
@@ -954,7 +954,8 @@ fn idle_script(minutes: u32) -> String {
          IDLE={secs}\n\
          [ \"$IDLE\" -eq 0 ] && exit 0   # 0 = never auto-stop\n\
          ACT=\"${{XDG_STATE_HOME:-$HOME/.local/state}}/waydroid-activity\"\n\
-         # Nothing running → nothing to do.\n\
+         # Nothing running → nothing to do. The first look is the cheap one.\n\
+         systemctl is-active --quiet waydroid-container.service 2>/dev/null || exit 0\n\
          waydroid status 2>/dev/null | grep -qi 'session.*running' || exit 0\n\
          # Any Waydroid window open right now? Only the compositor that's running\n\
          # answers. With none that can be asked (GNOME, Plasma) it may well be in\n\
