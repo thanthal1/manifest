@@ -328,13 +328,14 @@ impl Place {
         if p.subvolume == self.running {
             bail!("that's the system that's running");
         }
-        self.btrfs(&format!(
-            "cd \"$top\"\nif [ -d {0} ]; then mv -T {0} {0}{PARTIAL}; fi",
-            quote(&p.subvolume)
-        ))
-        .with_context(|| format!("deleting the restore point of {}", p.made))?;
+        let rename = format!("cd \"$top\"\nif [ -d {0} ]; then mv -T {0} {0}{PARTIAL}; fi", quote(&p.subvolume));
+        let gone = self.btrfs(&format!("{rename}\n{}", delete_partial()));
+        if gone.is_err() {
+            self.btrfs(&rename).with_context(|| format!("deleting the restore point of {}", p.made))?;
+        }
         self.forget(&p.id);
-        self.clean()
+        self.clean_kernels()?;
+        gone.or_else(|_| self.btrfs(&delete_partial()))
     }
 
     /// Delete the copies of kernels no point uses, and what [`PARTIAL`] marks.
@@ -430,12 +431,7 @@ impl Place {
     }
 
     fn is_tight(&self) -> bool {
-        self.device.is_some()
-            && Command::new("df").args(["--output=size,avail", "/"]).output().is_ok_and(|o| {
-                let text = String::from_utf8_lossy(&o.stdout);
-                let mut n = text.lines().nth(1).unwrap_or_default().split_whitespace().filter_map(|w| w.parse::<u64>().ok());
-                matches!((n.next(), n.next()), (Some(size), Some(free)) if free < size / 100 * TIGHT_PERCENT)
-            })
+        self.device.is_some() && room_at(c"/").is_some_and(|(size, free)| free < size / 100 * TIGHT_PERCENT)
     }
 
     /// If the running system was picked in the boot menu, make it the one that
@@ -499,6 +495,16 @@ impl Place {
         self.clean()?;
         Ok(Some(point))
     }
+}
+
+/// The size of the filesystem at `path`, and how much is free, as `df` has them.
+fn room_at(path: &std::ffi::CStr) -> Option<(u64, u64)> {
+    // SAFETY: `stat` is only read if it was filled.
+    let stat = unsafe {
+        let mut stat = std::mem::zeroed::<libc::statvfs>();
+        (libc::statvfs(path.as_ptr(), &mut stat) == 0).then_some(stat)?
+    };
+    Some((stat.f_blocks * stat.f_frsize, stat.f_bavail * stat.f_frsize))
 }
 
 /// For [`Place::btrfs`]: what wasn't finished, or is no longer wanted.

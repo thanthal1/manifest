@@ -1938,7 +1938,7 @@ mod tests {
         assert!(check(&[stratum("x", "plan9")]).is_err());
         assert!(check(&[stratum("a/b", "debian")]).is_err());
         let mut ctx = Ctx::new(true);
-        assert!(check_here(&[stratum("v", "void")], &ctx).is_err());
+        assert_eq!(check_here(&[stratum("v", "void")], &ctx).is_ok(), brl::here(&ctx), "on Bedrock Linux it can");
         ctx.before_bedrock = true;
         assert!(check_here(&[stratum("v", "void")], &ctx).is_ok());
         assert!(!can_build(&stratum("v", "void")) && can_build(&stratum("d", "debian")));

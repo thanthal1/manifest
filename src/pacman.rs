@@ -553,7 +553,7 @@ fn partition_packages(pkgs: &[String], official: &HashSet<String>) -> (Vec<Strin
 /// Every installed package's name (`pacman -Qq`), as a set. Empty if it can't
 /// be read, which then drops nothing. Read-only, so no root needed.
 fn installed_packages(ctx: &Ctx) -> HashSet<String> {
-    if let Some(all) = crate::alpm::installed().filter(|_| !ctx.dry_run) {
+    if let Some(all) = (!ctx.dry_run).then(crate::alpm::installed).flatten() {
         return all.into_iter().map(|p| p.name).collect();
     }
     ctx.output(false, "pacman", &["-Qq"])

@@ -381,9 +381,8 @@ pub fn apply(d: &Resolved, ctx: &Ctx) -> Result<()> {
         println!("  · {} doesn't have {}, so it goes without", ctx.base.name(), d.without.join(", "));
     }
     // Extra system services (NetworkManager, etc.). The DM is handled below.
-    for svc in &d.services {
-        ctx.sudo("systemctl", &["enable", svc])?;
-    }
+    let services = d.services.iter().map(String::as_str);
+    ctx.sudo("systemctl", &std::iter::once("enable").chain(services).collect::<Vec<_>>())?;
 
     if let Some(dm) = &d.dm {
         println!("  · display manager: {}", dm.key);
