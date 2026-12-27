@@ -25,7 +25,7 @@ use crate::manifest::Manifest;
 use crate::{desktop, kernel};
 use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 /// Where `--install-hook` keeps a capture of the system: a view, see above.
@@ -177,11 +177,17 @@ pub fn remove_stratum(root: &mut Value, name: &str) -> bool {
 
 /// Build the manifest describing the current system.
 fn capture() -> Value {
-    // These take the longest, and this runs after every package change, so they
-    // run beside the rest. Each `pacman` takes a quarter of a second on Bedrock
-    // Linux, so it's asked once for all of them. It names those nothing here is
-    // or provides (`niri-git` is a niri).
-    let missing = std::thread::spawn(|| {
+    // This runs after every package change, so what takes long runs beside the
+    // rest, and pacman's own files are read where that does.
+    let alpm = if Base::here() == Base::Arch { crate::alpm::installed() } else { None };
+    // Those nothing here is or provides (`niri-git` is a niri).
+    let read = alpm.as_ref().map(|all| {
+        ["dkms"].into_iter().chain(desktop::signatures()).filter(|p| !crate::alpm::has(all, p)).map(String::from).collect::<Vec<_>>()
+    });
+    let missing = std::thread::spawn(move || {
+        if let Some(read) = read {
+            return read;
+        }
         if Base::here() != Base::Arch {
             let has = crate::packages::versions();
             let there = |p: &str| Base::here().named(p).is_some_and(|names| names.iter().all(|n| has.contains_key(*n)));
@@ -222,7 +228,7 @@ fn capture() -> Value {
     if let Some(v) = xkb_layout() {
         system.insert("keyboard".into(), json!(v));
     }
-    let installed = installed_explicit();
+    let installed = installed_explicit(alpm.as_deref());
     if let Some(k) = detect_kernel(&installed) {
         system.insert("kernel".into(), json!(k));
     }
@@ -247,7 +253,8 @@ fn capture() -> Value {
         m.insert("system".into(), Value::Object(system));
     }
 
-    if let Some(disk) = crate::disk::capture() {
+    let on = crate::disk::On::root();
+    if let Some(disk) = crate::disk::captured(&on) {
         m.insert("disk".into(), json!(disk));
     }
 
@@ -299,9 +306,12 @@ fn capture() -> Value {
     // packages: explicit installs minus base + desktop-implied + kernel, and minus
     // what the engine installs to do what the other blocks say.
     let mut skip = base_packages(base);
-    // Asked for only if it's there, since each `pacman` takes a while.
+    // Which packages no repository has takes pacman longer than all of this. One
+    // that somebody signed was in a repository, so it's asked only about others.
+    let foreign = |p: &String| alpm.as_ref().is_none_or(|all| all.iter().any(|a| a.name == *p && a.unsigned));
     let builds = base == Base::Arch && installed.iter().any(|p| p == "base-devel");
-    if builds && brings_build_tools(&lines_of(&pacman(&["-Qqem"]))) {
+    let may: Vec<String> = installed.iter().filter(|p| builds && foreign(p)).cloned().collect();
+    if brings_build_tools(&may) && brings_build_tools(&lines_of(&pacman(&["-Qqem"]))) {
         skip.push("base-devel".into());
     }
     skip.extend(crate::boot::brought(&installed).into_iter().map(String::from));
@@ -311,7 +321,7 @@ fn capture() -> Value {
     if restore.is_some() {
         skip.push("btrfs-progs".into());
     }
-    skip.extend(for_the_disk(base));
+    skip.extend(for_the_disk(base, &on));
     let strata: Vec<crate::manifest::Stratum> = serde_json::from_value(json!(strata)).unwrap_or_default();
     skip.extend(crate::strata::host_tools(&strata).into_iter().map(String::from));
     skip.extend(nvidia.into_iter().flat_map(|(_, brought)| brought));
@@ -614,14 +624,17 @@ fn active_dm_key() -> Option<String> {
 /// from source) that exist only locally — no repo or the AUR carries them, so
 /// declaring one makes a later `paru -S` fail with "could not find all required
 /// packages". Never something a manifest should carry.
-fn installed_explicit() -> Vec<String> {
+fn installed_explicit(alpm: Option<&[crate::alpm::Package]>) -> Vec<String> {
     match Base::here() {
         Base::Arch => {}
         Base::Debian | Base::Ubuntu => return crate::apt::asked_for(),
         Base::Fedora => return crate::dnf::asked_for(),
         Base::OpenSuse => return crate::zypp::asked_for(),
     }
-    let mut v = lines_of(&pacman(&["-Qqe"]));
+    let mut v = match alpm {
+        Some(all) => all.iter().filter(|p| p.asked).map(|p| p.name.clone()).collect(),
+        None => lines_of(&pacman(&["-Qqe"])),
+    };
     v.retain(|p| !p.ends_with("-debug"));
     v.sort();
     v
@@ -655,12 +668,8 @@ fn brings_build_tools(foreign: &[String]) -> bool {
 
 /// What an installer put there because of how this disk is laid out. Another
 /// computer's is laid out its own way, so no manifest has them.
-fn for_the_disk(base: Base) -> Vec<String> {
-    let said = Command::new("sh")
-        .args(["-c", "findmnt -no FSTYPE /; lsblk -snlo TYPE \"$(findmnt -nvo SOURCE /)\""])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
+fn for_the_disk(base: Base, on: &crate::disk::On) -> Vec<String> {
+    let said = format!("{}\n{}", on.root.fstype, on.below.as_deref().unwrap_or_default());
     tools_for(&said).into_iter().flat_map(|p| base.named(p).unwrap_or_default().into_iter().map(String::from).collect::<Vec<_>>()).collect()
 }
 
@@ -713,25 +722,76 @@ fn lines_of(s: &str) -> Vec<String> {
 // services + users
 // ---------------------------------------------------------------------------
 
-/// The services `systemctl list-unit-files` calls enabled. That reads each unit
-/// there is, and an enabled one is linked to from `/etc`: so ask about those.
-fn enabled_units() -> Vec<String> {
+/// The services `systemctl list-unit-files` calls enabled, of those `wanted`. That
+/// reads each unit there is, and an enabled one is linked to from `/etc`: so look
+/// at those. Most of them say so themselves, and `systemctl`, which takes 7 ms for
+/// each, is only asked about the rest.
+fn enabled_units(wanted: impl Fn(&str) -> bool) -> Vec<String> {
     // This system's own files. In a chroot, where an installer runs this,
     // systemctl otherwise asks the systemd outside, and tells of its services.
     let ask = |args: &[&str]| {
         let out = Command::new("systemctl").arg("--root=/").args(args).output();
         out.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
     };
-    let linked = linked_services(Path::new("/etc/systemd/system"));
+    let linked = linked_services(Path::new("/etc/systemd/system")).into_iter().filter(|u| wanted(u));
+    let (mut on, linked): (Vec<String>, Vec<String>) = linked.partition(|u| surely_enabled(Path::new("/"), u));
     if linked.is_empty() {
-        return Vec::new();
+        return on;
     }
     let states = ask(&[&["is-enabled"], linked.iter().map(String::as_str).collect::<Vec<_>>().as_slice()].concat());
     if states.lines().count() == linked.len() {
-        return linked.into_iter().zip(states.lines()).filter(|(_, state)| *state == "enabled").map(|(u, _)| u).collect();
+        on.extend(linked.into_iter().zip(states.lines()).filter(|(_, state)| *state == "enabled").map(|(u, _)| u));
+        on.sort();
+        return on;
     }
     let all = ask(&["list-unit-files", "--state=enabled", "--type=service", "--no-legend", "--plain"]);
-    all.lines().filter_map(|l| l.split_whitespace().next()).map(String::from).collect()
+    all.lines().filter_map(|l| l.split_whitespace().next()).filter(|u| wanted(u)).map(String::from).collect()
+}
+
+/// Where systemd looks for a unit, the first place first, and whether one that's
+/// found there is as the package or the administrator left it.
+const UNITS: [(&str, bool); 12] = [
+    ("etc/systemd/system.control", false),
+    ("run/systemd/system.control", false),
+    ("run/systemd/transient", false),
+    ("run/systemd/generator.early", false),
+    ("etc/systemd/system", true),
+    ("etc/systemd/system.attached", false),
+    ("run/systemd/system", false),
+    ("run/systemd/system.attached", false),
+    ("run/systemd/generator", false),
+    ("usr/local/lib/systemd/system", true),
+    ("usr/lib/systemd/system", true),
+    ("run/systemd/generator.late", false),
+];
+
+/// Whether `unit` is enabled beyond doubt: it's a file, not masked by a link to
+/// nothing or by an empty one, and something in `/etc` pulls it in by its own name.
+/// If not, it may be all the same, by an alias say.
+pub(crate) fn surely_enabled(root: &Path, unit: &str) -> bool {
+    let first = UNITS.iter().find_map(|(dir, plain)| {
+        let path = root.join(dir).join(unit);
+        Some((path.symlink_metadata().ok()?, path, *plain))
+    });
+    let Some((mut file, path, true)) = first else { return false };
+    if file.is_symlink() {
+        // To one of the same name that's kept elsewhere, as Bedrock Linux's are.
+        let to = std::fs::read_link(&path).ok().filter(|to| to.is_absolute() && to.file_name().is_some_and(|name| name == unit));
+        let Some(kept) = to.and_then(|to| root.join(to.strip_prefix("/").ok()?).symlink_metadata().ok()) else { return false };
+        file = kept;
+    }
+    if !file.is_file() || file.len() == 0 {
+        return false;
+    }
+    let folders = std::fs::read_dir(root.join("etc/systemd/system")).into_iter().flatten().flatten().map(|e| e.path());
+    folders.filter(|p| pulls_in(p)).any(|p| {
+        std::fs::read_link(p.join(unit)).is_ok_and(|to| to.file_name().is_some_and(|name| name == unit))
+    })
+}
+
+/// Whether what's in this folder is started along with something.
+fn pulls_in(dir: &Path) -> bool {
+    dir.extension().is_some_and(|e| ["wants", "requires", "upholds"].iter().any(|k| e == *k))
 }
 
 /// The services that links in `dir` lead to: the ones a target or another unit
@@ -739,8 +799,7 @@ fn enabled_units() -> Vec<String> {
 fn linked_services(dir: &Path) -> Vec<String> {
     let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
     let mut links = entries(dir);
-    let pulled_in = |p: &&PathBuf| p.extension().is_some_and(|e| ["wants", "requires", "upholds"].iter().any(|k| e == *k));
-    links.extend(links.iter().filter(pulled_in).flat_map(|d| entries(d)).collect::<Vec<_>>());
+    links.extend(links.iter().filter(|p| pulls_in(p)).flat_map(|d| entries(d)).collect::<Vec<_>>());
     let services = links.iter().filter_map(|l| std::fs::read_link(l).ok()?.file_name()?.to_str().map(String::from));
     services.filter(|n| n.ends_with(".service")).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
 }
@@ -780,23 +839,23 @@ fn enabled_services() -> Vec<String> {
     if matches!(Base::here(), Base::Fedora | Base::OpenSuse) {
         by_packages.extend(preset(Path::new("/usr/lib/systemd/system-preset")));
     }
-    enabled_units()
+    // Before anything is asked about them.
+    let wanted = |u: &str| {
+        !by_packages.contains(u)
+            && !ITS_OWN.contains(&u)
+            && !u.starts_with("systemd-")
+            && !u.starts_with("getty@")
+            && !u.starts_with("user@")
+            && !u.starts_with("dbus")
+            && !u.starts_with("polkit")
+            && !u.starts_with("NetworkManager")
+            && !u.starts_with("wpa_supplicant")
+            && !u.starts_with("ModemManager")
+            && !u.starts_with("reflector")
+            && Some(u) != dm.as_deref()
+    };
+    enabled_units(wanted)
         .iter()
-        .filter(|u| !by_packages.contains(*u))
-        .map(String::as_str)
-        .filter(|u| {
-            !ITS_OWN.contains(u)
-                && !u.starts_with("systemd-")
-                && !u.starts_with("getty@")
-                && !u.starts_with("user@")
-                && !u.starts_with("dbus")
-                && !u.starts_with("polkit")
-                && !u.starts_with("NetworkManager")
-                && !u.starts_with("wpa_supplicant")
-                && !u.starts_with("ModemManager")
-                && !u.starts_with("reflector")
-                && Some(*u) != dm.as_deref()
-        })
         .map(|u| u.trim_end_matches(".service").to_string())
         .collect()
 }
@@ -835,17 +894,13 @@ fn real_users() -> Vec<Value> {
     users
 }
 
-/// Supplementary groups for `user` (via `id -nG`), excluding the user's own
+/// Supplementary groups for `user`, as `id -nG` lists them, excluding the user's own
 /// primary group (conventionally same as the username).
 fn user_groups(user: &str) -> Vec<String> {
-    let out = Command::new("id")
-        .args(["-nG", user])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default();
+    let out = crate::users::groups_of(user).unwrap_or_default();
     // Manifests say `wheel`, whatever the base calls it.
     let named = |g: &str| if g == Base::here().administrators() { "wheel".to_string() } else { g.to_string() };
-    out.split_whitespace().filter(|g| *g != user).map(named).collect()
+    out.iter().filter(|g| *g != user).map(|g| named(g)).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -930,6 +985,53 @@ pub(crate) fn xkb_layout() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// systemctl is the judge, of a system in a folder. What it calls enabled and
+    /// this isn't sure of is asked about, so only the other way round is wrong.
+    #[test]
+    fn a_unit_that_surely_is_enabled_is() {
+        let root = std::env::temp_dir().join(format!("manifest-surely-{}", std::process::id()));
+        let unit = "[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n";
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let link = |path: &str, to: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(to, path).unwrap();
+        };
+        let (lib, etc) = ("usr/lib/systemd/system", "etc/systemd/system");
+        for name in ["on", "off", "masked", "empty", "own", "other", "dbus", "needed", "odd"] {
+            write(&format!("{lib}/{name}.service"), unit);
+        }
+        write(&format!("{lib}/plain.service"), "[Service]\nExecStart=/bin/true\n");
+        for name in ["on", "masked", "empty", "own", "gone", "plain", "odd"] {
+            link(&format!("{etc}/multi-user.target.wants/{name}.service"), &format!("/{lib}/{name}.service"));
+        }
+        link(&format!("{etc}/x.target.requires/needed.service"), &format!("/{lib}/needed.service"));
+        link(&format!("{etc}/x.target.wants/alias.service"), &format!("/{lib}/other.service"));
+        link(&format!("{etc}/dbus-org.x.service"), &format!("/{lib}/dbus.service"));
+        link(&format!("{etc}/masked.service"), "/dev/null");
+        write(&format!("{etc}/empty.service"), "");
+        write(&format!("{etc}/own.service"), unit);
+        link(&format!("{etc}/odd.service"), "/opt/odd.service");
+        write("opt/linked.service", unit);
+        link(&format!("{etc}/linked.service"), "/opt/linked.service");
+        link(&format!("{etc}/multi-user.target.wants/linked.service"), "/opt/linked.service");
+
+        let sure = |name: &str| surely_enabled(&root, &format!("{name}.service"));
+        assert_eq!(["on", "own", "needed", "plain", "linked"].map(sure), [true; 5]);
+        assert_eq!(["off", "masked", "empty", "gone", "other", "alias", "dbus", "odd", "none"].map(sure), [false; 9]);
+        for name in ["on", "own", "needed", "plain", "linked"] {
+            let out = Command::new("systemctl").arg(format!("--root={}", root.display())).args(["is-enabled", &format!("{name}.service")]).output();
+            if let Ok(out) = out {
+                assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "enabled", "{name}");
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn services_are_found_by_what_links_to_them() {

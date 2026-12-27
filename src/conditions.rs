@@ -440,10 +440,13 @@ pub fn default_scale() -> f64 {
 /// `systemd-detect-virt` prints `none` (exit 1) on bare metal, so stdout is
 /// authoritative regardless of exit status.
 fn detect_virt() -> String {
-    match cmd_stdout("systemd-detect-virt", &[]) {
+    // A manifest is resolved several times, and the machine stays what it is.
+    static VIRT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let ask = || match cmd_stdout("systemd-detect-virt", &[]) {
         Some(s) if !s.trim().is_empty() => s.trim().to_ascii_lowercase(),
         _ => "none".into(),
-    }
+    };
+    VIRT.get_or_init(ask).clone()
 }
 
 #[cfg(test)]

@@ -330,7 +330,7 @@ pub fn trust_cachyos(ctx: &Ctx) -> Result<()> {
 pub fn bootstrap_paru(ctx: &Ctx) -> Result<()> {
     // What every build needs, wherever paru came from: it doesn't ask for them
     // itself, and a build without them fails.
-    let needed: Vec<&str> = ["base-devel", "git"].into_iter().filter(|p| !ctx.check("pacman", &["-Q", p])).collect();
+    let needed: Vec<&str> = missing(&["base-devel", "git"], ctx);
     if !needed.is_empty() {
         println!("  · installing what builds need ({})", needed.join(", "));
         let install = format!("pacman -S --needed --noconfirm --disable-download-timeout {}", needed.join(" "));
@@ -479,7 +479,7 @@ pub fn install(pkgs: &[String], ctx: &Ctx) -> Result<()> {
 /// it alone if its version is newer than the repository's, but puts the older
 /// one in its place. And asking takes a password, which a launcher can't give.
 pub fn ensure(packages: &[&str], ctx: &Ctx) -> Result<()> {
-    let missing: Vec<&str> = packages.iter().copied().filter(|p| !ctx.check("pacman", &["-Q", p])).collect();
+    let missing = missing(packages, ctx);
     if missing.is_empty() {
         println!("  · already installed: {}", packages.join(", "));
         return Ok(());
@@ -487,6 +487,14 @@ pub fn ensure(packages: &[&str], ctx: &Ctx) -> Result<()> {
     let mut args = vec!["-S", "--needed", "--noconfirm"];
     args.extend(missing);
     ctx.sudo("pacman", &args)
+}
+
+/// Those of `packages` that nothing here is or provides, as `pacman -Q` would say.
+/// All of them in a dry run, which is about a system that's not there yet.
+pub(crate) fn missing<'a>(packages: &[&'a str], ctx: &Ctx) -> Vec<&'a str> {
+    let all = if ctx.dry_run { None } else { crate::alpm::installed() };
+    let has = |p: &str| all.as_ref().map_or_else(|| ctx.check("pacman", &["-Q", p]), |all| crate::alpm::has(all, p));
+    packages.iter().copied().filter(|p| !has(p)).collect()
 }
 
 /// Refuse, before anything is changed, a manifest that needs something built
@@ -515,6 +523,9 @@ pub fn check_aur_as_root(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
 
 /// Every installed package's version, those built from the AUR included.
 pub fn versions() -> std::collections::BTreeMap<String, String> {
+    if let Some(all) = crate::alpm::installed() {
+        return all.into_iter().map(|p| (p.name, p.version)).collect();
+    }
     let out = std::process::Command::new("pacman").arg("-Q").output().map(|o| o.stdout).unwrap_or_default();
     crate::pkglock::parse(&String::from_utf8_lossy(&out))
 }
@@ -542,6 +553,9 @@ fn partition_packages(pkgs: &[String], official: &HashSet<String>) -> (Vec<Strin
 /// Every installed package's name (`pacman -Qq`), as a set. Empty if it can't
 /// be read, which then drops nothing. Read-only, so no root needed.
 fn installed_packages(ctx: &Ctx) -> HashSet<String> {
+    if let Some(all) = crate::alpm::installed().filter(|_| !ctx.dry_run) {
+        return all.into_iter().map(|p| p.name).collect();
+    }
     ctx.output(false, "pacman", &["-Qq"])
         .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
         .unwrap_or_default()

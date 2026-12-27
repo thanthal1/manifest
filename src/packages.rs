@@ -26,7 +26,7 @@ pub fn ensure(packages: &[&str], ctx: &Ctx) -> Result<()> {
 /// Whether what the engine calls `package` is installed.
 pub fn has(package: &str, ctx: &Ctx) -> bool {
     match ctx.base {
-        Base::Arch => ctx.check("pacman", &["-Q", package]),
+        Base::Arch => pacman::missing(&[package], ctx).is_empty(),
         base => !ctx.dry_run && base.named(package).is_some_and(|names| names.iter().all(|n| is_installed(n))),
     }
 }
@@ -34,10 +34,7 @@ pub fn has(package: &str, ctx: &Ctx) -> bool {
 /// Whether a package is installed, by the base's own name for it.
 pub fn is_installed(package: &str) -> bool {
     match Base::here() {
-        Base::Arch => std::process::Command::new("pacman")
-            .args(["-Q", "--", package])
-            .output()
-            .is_ok_and(|o| o.status.success()),
+        Base::Arch => pacman::missing(&[package], &Ctx::new(false)).is_empty(),
         Base::Debian | Base::Ubuntu => apt::has(package),
         Base::Fedora | Base::OpenSuse => dnf::has(package),
     }

@@ -7,6 +7,7 @@
 //! `manifest install` inside it.
 
 pub mod advice;
+mod alpm;
 pub mod android;
 pub mod answers;
 pub mod apt;

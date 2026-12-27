@@ -688,14 +688,9 @@ pub fn check(manifest: &Manifest) -> Result<()> {
 
 /// A name in UTC, so that a later one always sorts later, and the time on the
 /// clock for people.
-fn now() -> Result<(String, String)> {
-    let date = |args: &[&str]| -> Result<String> {
-        let out = Command::new("date").env("LC_ALL", "C").args(args).output()?;
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
-    let now = date(&["+%s %-d %b %H:%M"])?;
-    let (at, made) = now.split_once(' ').context("`date` doesn't say what time it is")?;
-    Ok((date(&["-u", "-d", &format!("@{at}"), "+%Y-%m-%d-%H%M%S"])?, made.to_string()))
+fn now() -> (String, String) {
+    let at = exec::now();
+    (exec::clock(at, true, c"%Y-%m-%d-%H%M%S"), exec::clock(at, false, c"%-d %b %H:%M"))
 }
 
 /// A title for a line in the boot menu. A manifest's name can be anything.
@@ -708,7 +703,7 @@ fn one_line(title: &str) -> String {
 pub fn make(before: Option<&str>, holder: Option<u32>) -> Result<()> {
     let keep = kept().context("this system doesn't make restore points. Set `system.restore_points` in its manifest")?;
     let title = one_line(&before.map_or_else(|| "made by hand".to_string(), |b| format!("before {b}")));
-    let (id, made) = now()?;
+    let (id, made) = now();
     here(&esp())?.make(&title, keep, &id, &made)?;
     if let Some(pid) = holder {
         fs::write(HOLDER, pid.to_string())?;
@@ -739,7 +734,7 @@ pub fn before_packages() -> Result<()> {
 
 /// At every start.
 pub fn started() -> Result<()> {
-    let (id, made) = now()?;
+    let (id, made) = now();
     if let Some(p) = here(&esp())?.started(&id, &made)? {
         println!("this is the system of {}, {}. It starts by default from now on, and the one before it is in the boot menu", p.made, p.title);
     }

@@ -16,7 +16,7 @@
 //! settings a desktop keeps itself, and Flatpak or Android apps.
 
 use crate::diff::{self, Change, ChangeKind, Dropped};
-use crate::exec::Ctx;
+use crate::exec::{self, Ctx};
 use crate::install::Mode;
 use crate::manifest::{FileSpec, Manifest};
 use crate::answers::{relined, replaces_a_secret};
@@ -145,7 +145,20 @@ fn read(files: impl Iterator<Item = FileSpec>) -> BTreeMap<String, String> {
         by_owner.entry(owner.to_string()).or_default().push(f.path);
     }
     let mut texts = BTreeMap::new();
-    for (owner, paths) in by_owner {
+    for (owner, mut paths) in by_owner {
+        // Most can be read right here, and only root's own as root.
+        if owner == "root" || (!exec::is_root() && exec::is_me(&owner)) {
+            paths.retain(|p| match read_here(p) {
+                Some(text) => {
+                    texts.extend(text.map(|t| (p.clone(), t)));
+                    false
+                }
+                None => true,
+            });
+        }
+        if paths.is_empty() {
+            continue;
+        }
         let cat = |paths: &[String]| {
             Command::new("sudo").args(["-u", &owner, "--", "sh", "-c", CAT, "sh"]).args(paths).output().map(|o| o.stdout)
         };
@@ -160,6 +173,26 @@ fn read(files: impl Iterator<Item = FileSpec>) -> BTreeMap<String, String> {
     texts
 }
 
+/// The text of the file at `path`, or `None` in it if there's none to read. `None`
+/// if this user can't tell, but another may.
+fn read_here(path: &str) -> Option<Option<String>> {
+    let gone = |e: std::io::Error| (e.kind() == std::io::ErrorKind::NotFound).then_some(None);
+    match std::fs::metadata(path) {
+        Ok(file) if !file.is_file() => return Some(None),
+        Ok(_) => {}
+        Err(e) => return gone(e),
+    }
+    match std::fs::read(path) {
+        Ok(text) => Some(as_text(text)),
+        Err(e) => gone(e),
+    }
+}
+
+/// What's in a file, if it's text that someone could have edited.
+fn as_text(text: Vec<u8>) -> Option<String> {
+    String::from_utf8(text).ok().filter(|t| t.len() <= LARGEST && !t.contains('\0'))
+}
+
 /// Prints each file behind a `+`, or `-` if there's none to read, and a NUL.
 const CAT: &str = r#"for f; do if [ -f "$f" ] && [ -r "$f" ]; then printf +; cat -- "$f"; else printf -- -; fi; printf '\0'; done"#;
 
@@ -169,7 +202,7 @@ fn split(out: &[u8], count: usize) -> Option<Vec<Option<String>>> {
     (parts.len() == count).then(|| {
         parts
             .into_iter()
-            .map(|p| p.strip_prefix(b"+").filter(|t| t.len() <= LARGEST).and_then(|t| String::from_utf8(t.to_vec()).ok()))
+            .map(|p| p.strip_prefix(b"+").and_then(|t| as_text(t.to_vec())))
             .collect()
     })
 }
@@ -550,6 +583,27 @@ mod tests {
             apk("C:Q1\nP:figlet\nV:2\n\nP:musl\n", "figlet=2.2-r1\nmusl>1 edge@testing\n!busybox\n"),
             packages(&["figlet", "musl"], &["figlet", "musl", "edge"])
         );
+    }
+
+    #[test]
+    fn a_file_is_read_here_as_a_shell_reads_it() {
+        let dir = std::env::temp_dir().join(format!("manifest-here-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        for (name, text) in [("text", &b"a\nb"[..]), ("empty", b""), ("binary", b"a\0b"), ("latin", b"\xe9")] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        std::os::unix::fs::symlink("text", dir.join("link")).unwrap();
+        for name in ["text", "empty", "binary", "latin", "link", "folder", "none", "text/x"] {
+            let path = dir.join(name).to_string_lossy().into_owned();
+            let out = Command::new("sh").args(["-c", CAT, "sh", &path]).output().unwrap().stdout;
+            let said = split(&out, 1).and_then(|mut t| t.remove(0));
+            if let Some(here) = read_here(&path) {
+                assert_eq!(here, said, "{name}");
+            } else {
+                assert_eq!(name, "text/x");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

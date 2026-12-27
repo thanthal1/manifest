@@ -20,10 +20,11 @@
 //! "N applies ago" counting.
 
 use crate::base::Base;
-use crate::exec::{as_root, Ctx};
+use crate::exec::{self, as_root, Ctx};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::MetadataExt;
+use std::process::Command;
 
 /// Root-only git repo holding the version lockfile timeline.
 pub const DIR: &str = "/var/lib/manifest-os/versions";
@@ -223,7 +224,7 @@ pub fn snapshot(ctx: &Ctx) -> Result<()> {
     if previous.is_empty() && ctx.sudo_check("git", &["-C", DIR, "diff", "--cached", "--quiet"]) {
         return Ok(());
     }
-    let stamp = ctx.output(false, "date", &["+%Y-%m-%d %H:%M"]).unwrap_or_default();
+    let stamp = if ctx.dry_run { String::new() } else { exec::clock(exec::now(), false, c"%Y-%m-%d %H:%M") };
     let name = if previous.is_empty() {
         format!("baseline — {} packages", current.len())
     } else {
@@ -561,7 +562,7 @@ pub fn set_pin(on: bool, ctx: &Ctx) -> Result<()> {
 /// List recorded version snapshots, newest first (for `manifest history
 /// --versions` and the GUI).
 pub fn show() -> Result<()> {
-    let newest = crate::history::recorded_in(std::path::Path::new(DIR), LOCK_FILE, || as_root("git"))
+    let newest = crate::history::recorded_in(std::path::Path::new(DIR), LOCK_FILE, git)
         .context("couldn't read the history of package versions")?;
     if newest.is_none() {
         println!("No package version snapshots yet — they start on your next package change.");
@@ -583,23 +584,23 @@ pub fn entries() -> Vec<crate::history::Entry> {
 }
 
 fn ensure_repo(ctx: &Ctx) -> Result<()> {
-    // This runs after each change of packages, and nearly always it's there.
-    let mode = std::fs::metadata(DIR).map(|m| m.permissions().mode() & 0o7777);
-    if !ctx.dry_run && mode.is_ok_and(|m| m == 0o755) && std::path::Path::new(DIR).join(".git").is_dir() {
-        return Ok(());
-    }
-    ctx.sudo("mkdir", &["-p", DIR])?;
     // World-readable, unlike the manifest history (0700): a version lockfile is
     // just `pacman -Q` output — no secrets — and the desktop app lists snapshots
     // from here without needing root (only restoring, which changes the system,
     // does). Restore still goes through pkexec.
-    ctx.sudo("chmod", &["755", DIR])?;
-    if !ctx.sudo_check("test", &["-d", &format!("{DIR}/.git")]) {
-        ctx.sudo("git", &["-C", DIR, "init", "-q"])?;
-        ctx.sudo("git", &["-C", DIR, "config", "user.name", "Manifest OS"])?;
-        ctx.sudo("git", &["-C", DIR, "config", "user.email", "manifest-os@localhost"])?;
+    exec::ensure_repo(DIR, "755", ctx)
+}
+
+/// git, for reading. Anyone may read this history, so that takes no password; but
+/// git wants to be told that it's fine that it's root's.
+fn git() -> Command {
+    let open = |path: &str| std::fs::metadata(format!("{DIR}/.git/{path}")).is_ok_and(|m| m.mode() & 0o005 == 0o005);
+    if exec::is_root() || !open("objects") || std::fs::File::open(format!("{DIR}/.git/HEAD")).is_err() {
+        return as_root("git");
     }
-    Ok(())
+    let mut c = Command::new("git");
+    c.args(["-c", &format!("safe.directory={DIR}")]);
+    c
 }
 
 /// Read the lockfile at a git ref (`HEAD`, `HEAD~1`, a short hash…). `None` when
@@ -609,7 +610,7 @@ fn read_lock_at(refspec: &str) -> Option<String> {
 }
 
 fn capture_git(args: &[&str]) -> Result<String> {
-    let out = as_root("git")
+    let out = git()
         .args(["-C", DIR])
         .args(args)
         .output()

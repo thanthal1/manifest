@@ -51,6 +51,10 @@ fn enables(services: &Services) -> bool {
 }
 
 fn already_networked() -> bool {
+    let sure = |name: &&str| crate::export::surely_enabled(std::path::Path::new("/"), &format!("{name}.service"));
+    if NETWORKING.iter().any(sure) {
+        return true;
+    }
     Command::new("systemctl")
         .args(["--root=/", "is-enabled", "--quiet"]) // not of a system outside a chroot
         .args(NETWORKING)

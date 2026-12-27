@@ -19,6 +19,7 @@ use crate::diff::{Change, ChangeKind, DISK};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::Path;
 use std::process::Command;
 
 /// The filesystems an installer can be asked for.
@@ -137,8 +138,72 @@ pub(crate) struct Mounted {
 
 /// The filesystem `path` is on, or nothing in each if there's no telling.
 pub(crate) fn mounted(path: &str) -> Mounted {
+    let table = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    if let Some(found) = std::fs::canonicalize(path).ok().and_then(|real| mounted_at(&table, &real)) {
+        return found;
+    }
     let out = Command::new("findmnt").args(["-nvro", "SOURCE,FSTYPE,OPTIONS", "-T", path]).output();
     out.map(|o| mounted_in(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+}
+
+/// The filesystem `path` is on, in the kernel's list of them, as findmnt would say
+/// it. What the kernel has no device for by name is left to findmnt.
+fn mounted_at(table: &str, path: &Path) -> Option<Mounted> {
+    // The last of those that are nearest: one can be on top of another.
+    let (_, line) = table
+        .lines()
+        .filter_map(|l| Some((crate::strata::unescape_mountinfo(l.split(' ').nth(4)?), l)))
+        .filter(|(at, _)| path.starts_with(at))
+        .max_by_key(|(at, _)| Path::new(at).components().count())?;
+    let (mount, disk) = line.split_once(" - ")?;
+    let mut disk = disk.split(' ').map(crate::strata::unescape_mountinfo);
+    let (fstype, source, more) = (disk.next()?, disk.next()?, disk.next()?);
+    if !source.starts_with("/dev/") || source == "/dev/root" {
+        return None;
+    }
+    let its = mount.split(' ').nth(5)?;
+    // Both lists begin with whether it can be written to, and that takes both.
+    let (first, more) = more.split_once(',').unwrap_or((&more, ""));
+    let its = if first == "ro" { its.replacen("rw", "ro", 1) } else { its.to_string() };
+    let options = if more.is_empty() { its } else { format!("{its},{more}") };
+    Some(Mounted { source, fstype, options: crate::strata::unescape_mountinfo(&options) })
+}
+
+/// What `/` is on, and what that is on.
+pub(crate) struct On {
+    pub root: Mounted,
+    /// The kinds of the device and those below it, each on a line. `None` if
+    /// there's no telling.
+    pub below: Option<String>,
+}
+
+impl On {
+    pub fn root() -> On {
+        let root = mounted("/");
+        let known = std::fs::canonicalize(&root.source).ok().and_then(|device| below(Path::new("/sys/class/block"), device.file_name()?.to_str()?));
+        let below = known.or_else(|| {
+            let out = Command::new("lsblk").args(["-nslo", "TYPE", &root.source]).output().ok().filter(|o| o.status.success())?;
+            Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        });
+        On { root, below }
+    }
+}
+
+/// The kinds of a device and those below it, as lsblk names them, as far as it's
+/// made of partitions, LVM and encryption. lsblk is asked about anything else.
+fn below(devices: &Path, name: &str) -> Option<String> {
+    let dir = devices.join(name);
+    let text = |file: &str| std::fs::read_to_string(dir.join(file)).ok();
+    if text("partition").is_some() {
+        return Some("part\n".into()); // of a disk, which is the last there can be
+    }
+    let id = text("dm/uuid")?;
+    let kind = [("CRYPT-", "crypt\n"), ("LVM-", "lvm\n")].iter().find(|(start, _)| id.starts_with(start))?.1;
+    let mut out = kind.to_string();
+    for part in std::fs::read_dir(dir.join("slaves")).ok()?.flatten() {
+        out.push_str(&below(devices, part.file_name().to_str()?)?);
+    }
+    Some(out)
 }
 
 /// findmnt's raw line: three words, in which a space is `\x20`.
@@ -151,15 +216,19 @@ fn mounted_in(line: &str) -> Mounted {
 /// The disk this system is on, or `None` if it's on something no installer
 /// makes: a live system, a container, another filesystem.
 pub(crate) fn capture() -> Option<Disk> {
-    let Mounted { source: device, fstype: filesystem, .. } = mounted("/");
-    if !FILESYSTEMS.contains(&filesystem.as_str()) {
+    captured(&On::root())
+}
+
+/// [`capture`], when it's known already what `/` is `on`.
+pub(crate) fn captured(on: &On) -> Option<Disk> {
+    if !FILESYSTEMS.contains(&on.root.fstype.as_str()) {
         return None;
     }
-    let below = Command::new("lsblk").args(["-nslo", "TYPE", &device]).output().ok().filter(|o| o.status.success())?;
+    let below = on.below.as_ref()?;
     Some(Disk {
-        filesystem: Some(filesystem),
-        encrypted: Some(String::from_utf8_lossy(&below.stdout).lines().any(|t| t.trim() == "crypt")),
-        separate_home: Some(mounted("/home").source != device),
+        filesystem: Some(on.root.fstype.clone()),
+        encrypted: Some(below.lines().any(|t| t.trim() == "crypt")),
+        separate_home: Some(mounted("/home").source != on.root.source),
         // Said even if there's none, or a condition's wish would fill it in.
         swap_gb: Some(swap_gb(&std::fs::read_to_string("/proc/swaps").unwrap_or_default())),
     })
@@ -223,6 +292,54 @@ pub(crate) fn mismatch(wants: Option<&Disk>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_disk_is_made_of() {
+        let dir = std::env::temp_dir().join(format!("manifest-block-{}", std::process::id()));
+        let write = |path: &str, text: &str| {
+            std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(path), text).unwrap();
+        };
+        write("sda2/partition", "2\n");
+        write("dm-0/dm/uuid", "CRYPT-LUKS2-0a-root\n");
+        write("dm-0/slaves/sda2", "");
+        write("dm-1/dm/uuid", "LVM-abc\n");
+        write("dm-1/slaves/dm-0", "");
+        write("dm-2/dm/uuid", "LVM-abd\n");
+        write("dm-2/slaves/md0", "");
+        write("md0/md/level", "raid1\n");
+        assert_eq!(below(&dir, "sda2").unwrap(), "part\n");
+        assert_eq!(below(&dir, "dm-1").unwrap(), "lvm\ncrypt\npart\n");
+        assert_eq!(["dm-2", "md0", "none"].map(|d| below(&dir, d)), [None, None, None], "lsblk is asked");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_kernels_list_of_mounts_is_read_as_findmnt_reads_it() {
+        let table = "29 1 0:35 /@/x / rw,noatime shared:20 - btrfs /dev/sda2 rw,ssd,subvolid=256,subvol=/@\n\
+                     30 29 0:35 /@home /home rw - btrfs /dev/sda2 rw,subvolid=257,subvol=/@my\\040home\n\
+                     31 29 8:3 / /home/a\\040b rw - ext4 /dev/sda3 ro\n\
+                     32 29 0:9 / /tmp rw - tmpfs tmpfs rw,size=1k\n\
+                     33 29 8:4 / /home/a\\040b rw,nosuid - xfs /dev/mapper/x rw\n";
+        let at = |path: &str| mounted_at(table, Path::new(path)).map(|m| (m.source, m.fstype, m.options));
+        let is = |s: &str, f: &str, o: &str| Some((s.to_string(), f.to_string(), o.to_string()));
+        assert_eq!(at("/etc"), is("/dev/sda2", "btrfs", "rw,noatime,ssd,subvolid=256,subvol=/@"));
+        assert_eq!(at("/homes"), at("/etc"));
+        assert_eq!(at("/home/x"), is("/dev/sda2", "btrfs", "rw,subvolid=257,subvol=/@my home"));
+        assert_eq!(at("/home/a b"), is("/dev/mapper/x", "xfs", "rw,nosuid"), "the one on top");
+        assert_eq!(at("/tmp/x"), None, "findmnt is asked");
+        assert_eq!(mounted_at("31 29 8:3 / / rw - ext4 /dev/sda3 ro\n", Path::new("/")).unwrap().options, "ro");
+
+        // And of what's here, findmnt is the judge.
+        let here = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+        for path in ["/", "/home", "/boot", "/etc", "/usr/bin", "/var/log"] {
+            let Ok(real) = std::fs::canonicalize(path) else { continue };
+            let out = Command::new("findmnt").args(["-nvro", "SOURCE,FSTYPE,OPTIONS", "-T", path]).output();
+            if let (Some(is), Ok(out)) = (mounted_at(&here, &real), out) {
+                assert_eq!(is, mounted_in(&String::from_utf8_lossy(&out.stdout)), "{path}");
+            }
+        }
+    }
 
     #[test]
     fn a_mount_is_read_from_one_line() {

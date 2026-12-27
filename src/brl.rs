@@ -54,6 +54,15 @@ pub fn can_fetch(distro: &str) -> bool {
 
 /// The stratum the engine runs in: the "host", as far as packages go.
 fn own() -> String {
+    // Where `brl which` finds it too, with four programs.
+    let mut name = [0u8; 256];
+    // SAFETY: the names are C strings, and it's told how much fits.
+    let length = unsafe {
+        libc::getxattr(c"/".as_ptr(), c"user.bedrock.stratum".as_ptr(), name.as_mut_ptr().cast(), name.len())
+    };
+    if let Some(name) = usize::try_from(length).ok().and_then(|n| name.get(..n)).filter(|n| !n.is_empty()) {
+        return String::from_utf8_lossy(name).trim_matches(['\0', '\n', ' ']).to_string();
+    }
     let out = Command::new(BRL).arg("which").output();
     out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }

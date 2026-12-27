@@ -237,7 +237,7 @@ pub fn apply(manifest: &Manifest, kernel: &Kernel, ctx: &Ctx) -> Result<()> {
         }
     }
     let mut nvidias = installed(ctx);
-    if !nvidias.is_empty() && ctx.check("pacman", &["-Q", "nvidia-prime"]) {
+    if !nvidias.is_empty() && crate::packages::has("nvidia-prime", ctx) {
         nvidias.push("nvidia-prime".into()); // only runs things on its driver
     }
     remove(&nvidias, ctx)?;
@@ -306,8 +306,8 @@ fn configure(packages: &[String], ctx: &Ctx) -> Result<()> {
 
 /// The installed packages that are a driver's.
 fn installed(ctx: &Ctx) -> Vec<String> {
-    let all = ctx.output(false, "pacman", &["-Qq"]).unwrap_or_default();
-    all.lines().map(str::trim).filter(|p| branch(p).is_some()).map(String::from).collect()
+    let all = if ctx.dry_run { Default::default() } else { crate::pacman::versions() };
+    all.into_keys().filter(|p| branch(p).is_some()).collect()
 }
 
 /// Take driver packages off, leaving what needs one to the next driver.

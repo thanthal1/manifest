@@ -27,7 +27,7 @@
 //! password baked into a `files` entry, say), so the directory permissions are
 //! the real protection, not the scrub.
 
-use crate::exec::{as_root, Ctx};
+use crate::exec::{self, as_root, Ctx};
 use crate::install::{self, Mode};
 use crate::manifest::Manifest;
 use crate::renew::Own;
@@ -37,6 +37,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Mutex;
 
 const DIR: &str = "/var/lib/manifest-os/history";
 const FILE: &str = "manifest.json";
@@ -231,7 +232,7 @@ fn apply_title(name: &str, ctx: &Ctx) -> String {
 }
 
 fn stamp(ctx: &Ctx) -> String {
-    ctx.output(false, "date", &["+%Y-%m-%d %H:%M:%S"]).unwrap_or_default()
+    if ctx.dry_run { String::new() } else { exec::clock(exec::now(), false, c"%Y-%m-%d %H:%M:%S") }
 }
 
 /// The id of the newest entry.
@@ -268,9 +269,16 @@ pub fn current_json() -> Option<String> {
 /// The same, but one that can't be read (no password for `sudo`, say) is an error.
 /// `None` is only a system that has no history yet.
 pub fn recorded() -> Result<Option<String>> {
-    recorded_in(Path::new(DIR), FILE, || as_root("git"))
-        .context("couldn't read the manifest history")
+    let mut newest = NEWEST.lock().expect("nothing panics with it");
+    if newest.is_none() {
+        *newest = recorded_in(Path::new(DIR), FILE, || as_root("git")).context("couldn't read the manifest history")?;
+    }
+    Ok(newest.clone())
 }
+
+/// The newest manifest, once it's read: an apply looks at it from half a dozen
+/// places, and each time took a `sudo`. Forgotten when there's another.
+static NEWEST: Mutex<Option<String>> = Mutex::new(None);
 
 /// The newest `file` in the history in `dir`, also for the one of versions.
 pub(crate) fn recorded_in(dir: &Path, file: &str, git: impl Fn() -> Command) -> Result<Option<String>> {
@@ -630,6 +638,7 @@ fn commit(manifest_json: &str, message: &str, always: bool, seen: Option<&Value>
 /// Commit the scrubbed manifest, if it changed from the last recorded one or it's
 /// to be recorded `always`. Returns whether it was.
 fn write_entry(manifest_json: &str, message: &str, always: bool, ctx: &Ctx) -> Result<bool> {
+    let _forget = Forget;
     ensure_repo(ctx)?;
     ctx.write_root(&format!("{DIR}/{FILE}"), &crate::disk::note(&scrub_secrets(manifest_json)?)?)?;
     ctx.sudo("git", &["-C", DIR, "add", FILE])?;
@@ -639,6 +648,15 @@ fn write_entry(manifest_json: &str, message: &str, always: bool, ctx: &Ctx) -> R
     }
     ctx.sudo("git", &["-C", DIR, "commit", "-q", "--allow-empty", "-m", message])?;
     Ok(true)
+}
+
+/// Has the newest manifest read again once this is gone, whatever went wrong.
+struct Forget;
+
+impl Drop for Forget {
+    fn drop(&mut self) {
+        *NEWEST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
 
 /// Whatever is on the system now is what this manifest stands for.
@@ -659,14 +677,7 @@ fn remember(
 /// Create the history dir (root-only) and initialize the git repo + identity
 /// if absent. Idempotent.
 fn ensure_repo(ctx: &Ctx) -> Result<()> {
-    ctx.sudo("mkdir", &["-p", DIR])?;
-    ctx.sudo("chmod", &["700", DIR])?;
-    if !ctx.sudo_check("test", &["-d", &format!("{DIR}/.git")]) {
-        ctx.sudo("git", &["-C", DIR, "init", "-q"])?;
-        ctx.sudo("git", &["-C", DIR, "config", "user.name", "Manifest OS"])?;
-        ctx.sudo("git", &["-C", DIR, "config", "user.email", "manifest-os@localhost"])?;
-    }
-    Ok(())
+    exec::ensure_repo(DIR, "700", ctx)
 }
 
 /// Blank out user passwords in a manifest's JSON before it's committed. Also
@@ -692,6 +703,9 @@ pub fn scrub_secrets(json: &str) -> Result<String> {
 
 /// A file only root can read, as text.
 pub(crate) fn read_root(path: &str) -> Option<String> {
+    if exec::is_root() {
+        return std::fs::read_to_string(path).ok();
+    }
     let out = as_root("cat").args(["--", path]).stderr(std::process::Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8(out.stdout).ok())?
 }

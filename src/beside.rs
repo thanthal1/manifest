@@ -280,8 +280,7 @@ fn first(version: &str, numbers: usize) -> String {
 }
 
 fn installed() -> BTreeSet<String> {
-    let out = Command::new("pacman").arg("-Qq").output().map(|o| o.stdout).unwrap_or_default();
-    String::from_utf8_lossy(&out).lines().map(String::from).collect()
+    crate::pacman::versions().into_keys().collect()
 }
 
 /// The packages in [`DIR`].

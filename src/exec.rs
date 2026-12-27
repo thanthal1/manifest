@@ -497,9 +497,58 @@ impl Ctx {
     }
 }
 
+/// What time it was at `at`, in seconds since 1970, as `date` writes it in English:
+/// where this computer is, or in UTC.
+pub(crate) fn clock(at: i64, utc: bool, format: &std::ffi::CStr) -> String {
+    let at = at as libc::time_t;
+    let mut text = [0u8; 64];
+    // SAFETY: all of them live longer than the calls, which are told how much fits.
+    let length = unsafe {
+        let mut parts: libc::tm = std::mem::zeroed();
+        let known = if utc { libc::gmtime_r(&at, &mut parts) } else { libc::localtime_r(&at, &mut parts) };
+        if known.is_null() {
+            return String::new();
+        }
+        libc::strftime(text.as_mut_ptr().cast(), text.len(), format.as_ptr(), &parts)
+    };
+    String::from_utf8_lossy(&text[..length]).into_owned()
+}
+
+/// Now, in seconds since 1970.
+pub(crate) fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Make `dir`, that `mode` lets others into or not, a git repository of the
+/// engine's. Nearly always it's one already, which takes no program to see.
+pub(crate) fn ensure_repo(dir: &str, mode: &str, ctx: &Ctx) -> Result<()> {
+    let there = std::fs::metadata(dir).is_ok_and(|m| format!("{:o}", m.mode() & 0o7777) == mode);
+    if !ctx.dry_run && there && std::path::Path::new(dir).join(".git").is_dir() {
+        return Ok(());
+    }
+    // In one go, as every sudo takes a while.
+    ctx.shell(
+        &format!(
+            "mkdir -p {dir} && chmod {mode} {dir} && {{ [ -d {dir}/.git ] || {{ git -C {dir} init -q && \
+             git -C {dir} config user.name 'Manifest OS' && git -C {dir} config user.email manifest-os@localhost; }}; }}"
+        ),
+        true,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_time_is_as_date_says_it() {
+        for (utc, format, c) in [(false, "+%-d %b %H:%M", c"%-d %b %H:%M"), (true, "+%Y-%m-%d-%H%M%S", c"%Y-%m-%d-%H%M%S")] {
+            let mut date = Command::new("date");
+            let said = date.env("LC_ALL", "C").args(utc.then_some("-u")).args(["-d", "@1798397345", format]).output().unwrap();
+            assert_eq!(clock(1798397345, utc, c), String::from_utf8_lossy(&said.stdout).trim());
+        }
+        assert_eq!(clock(0, true, c"%Y-%m-%d %H:%M:%S"), "1970-01-01 00:00:00");
+    }
 
     #[test]
     fn units_are_enabled_without_a_reload_each() {

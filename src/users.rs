@@ -9,6 +9,7 @@ use crate::exec::Ctx;
 use crate::manifest::UserSpec;
 use anyhow::{bail, Result};
 use serde_json::Value;
+use std::ffi::{CStr, CString};
 
 /// What's wrong with these users, without touching anything.
 pub fn check(users: &[UserSpec]) -> Result<()> {
@@ -145,8 +146,8 @@ fn add_missing_groups(u: &UserSpec, ctx: &Ctx) -> Result<()> {
     if u.groups.is_empty() {
         return Ok(());
     }
-    let current = ctx.output(false, "id", &["-nG", "--", &u.name]).unwrap_or_default();
-    let missing = missing_groups(&groups(u), &current);
+    let current = if ctx.dry_run { None } else { groups_of(&u.name) };
+    let missing = missing_groups(&groups(u), &current.unwrap_or_default());
     if missing.is_empty() {
         return Ok(());
     }
@@ -156,10 +157,41 @@ fn add_missing_groups(u: &UserSpec, ctx: &Ctx) -> Result<()> {
     ctx.sudo("usermod", &["-aG", &list, "--", &u.name])
 }
 
-/// The declared groups not in `current` (`id -nG` output), in declared order.
-fn missing_groups(declared: &[String], current: &str) -> Vec<String> {
-    let have: Vec<&str> = current.split_whitespace().collect();
-    declared.iter().filter(|g| !have.contains(&g.as_str())).cloned().collect()
+/// The groups an account is in, its own first, as `id -nG` lists them. `None` if
+/// there's no such account.
+pub(crate) fn groups_of(user: &str) -> Option<Vec<String>> {
+    let name = CString::new(user).ok()?;
+    // None of these keep what they answer for longer than until they're asked again.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().ok()?;
+    // SAFETY: each pointer is to something that lives longer than the call, `count`
+    // is how many fit in `ids`, and what's answered is copied before the next call.
+    unsafe {
+        let account = libc::getpwnam(name.as_ptr()).as_ref()?;
+        let mut ids: Vec<libc::gid_t> = vec![0; 64];
+        loop {
+            let mut count = ids.len() as libc::c_int;
+            let fit = libc::getgrouplist(name.as_ptr(), account.pw_gid, ids.as_mut_ptr(), &mut count) >= 0;
+            if fit {
+                ids.truncate(count as usize);
+                break;
+            }
+            if ids.len() > 65536 {
+                return None;
+            }
+            ids.resize((count as usize).max(ids.len() * 2), 0);
+        }
+        let named = |id: &libc::gid_t| match libc::getgrgid(*id).as_ref() {
+            Some(g) => CStr::from_ptr(g.gr_name).to_string_lossy().into_owned(),
+            None => id.to_string(),
+        };
+        Some(ids.iter().map(named).collect())
+    }
+}
+
+/// The declared groups not in `current`, in declared order.
+fn missing_groups(declared: &[String], current: &[String]) -> Vec<String> {
+    declared.iter().filter(|g| !current.contains(g)).cloned().collect()
 }
 
 /// The file that gives `name` sudo. sudo skips files with a dot in their name, so
@@ -235,6 +267,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn groups_are_those_id_says() {
+        let id = |args: &[&str]| std::process::Command::new("id").args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+        let (Ok(me), Ok(root)) = (id(&["-nu"]), id(&["-nG", "root"])) else { return };
+        assert_eq!(groups_of("root").unwrap().join(" "), root);
+        if let Some(mine) = groups_of(&me) {
+            assert_eq!(mine.join(" "), id(&["-nG", &me]).unwrap());
+        }
+        assert_eq!(groups_of("nobody-has-this-name"), None);
+    }
+
+    #[test]
     fn renaming_the_main_user_takes_their_files_along() {
         let mut m = serde_json::json!({
             "users": [{"name": "alice"}, {"name": "root"}],
@@ -257,8 +300,8 @@ mod tests {
     #[test]
     fn only_groups_the_user_lacks_are_added() {
         let declared: Vec<String> = ["wheel", "docker", "libvirt", "kvm"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(missing_groups(&declared, "thanthal wheel input video docker\n"), vec!["libvirt", "kvm"]);
-        assert!(missing_groups(&declared, "thanthal wheel docker libvirt kvm").is_empty());
+        assert_eq!(missing_groups(&declared, &["thanthal", "wheel", "input", "video", "docker"].map(String::from)), vec!["libvirt", "kvm"]);
+        assert!(missing_groups(&declared, &["thanthal", "wheel", "docker", "libvirt", "kvm"].map(String::from)).is_empty());
     }
 
     fn users(json: &str) -> Vec<UserSpec> {
