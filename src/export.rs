@@ -299,6 +299,11 @@ fn capture() -> Value {
     // packages: explicit installs minus base + desktop-implied + kernel, and minus
     // what the engine installs to do what the other blocks say.
     let mut skip = base_packages(base);
+    // Asked for only if it's there, since each `pacman` takes a while.
+    let builds = base == Base::Arch && installed.iter().any(|p| p == "base-devel");
+    if builds && brings_build_tools(&lines_of(&pacman(&["-Qqem"]))) {
+        skip.push("base-devel".into());
+    }
     skip.extend(crate::boot::brought(&installed).into_iter().map(String::from));
     if zram {
         skip.push("zram-generator".into());
@@ -625,10 +630,11 @@ fn installed_explicit() -> Vec<String> {
 /// The package this program is in.
 pub(crate) const ENGINE: &str = "manifest";
 
-/// Packages the installer/base system provides implicitly: what pacstrap and paru
-/// are asked for. The user didn't "choose" these, so they're excluded from the
-/// exported list. What `base` and `base-devel` bring is there as their
-/// dependencies, so it isn't listed as asked for to begin with.
+/// Packages the installer/base system provides implicitly: what pacstrap is asked
+/// for, and paru. The user didn't "choose" these, so they're excluded from the
+/// exported list. What `base` brings is there as its dependencies, so it isn't
+/// listed as asked for to begin with. `base-devel` comes only with packages from
+/// the AUR ([`brings_build_tools`]).
 fn base_packages(base: Base) -> Vec<String> {
     match base {
         Base::Arch => {}
@@ -636,7 +642,15 @@ fn base_packages(base: Base) -> Vec<String> {
         Base::Fedora => return crate::dnf::brought(),
         Base::OpenSuse => return crate::zypp::brought(),
     }
-    ["base", "base-devel", "linux-firmware", "mkinitcpio", "sudo", "git", "curl", "paru", ENGINE].map(String::from).to_vec()
+    ["base", "linux-firmware", "mkinitcpio", "sudo", "git", "curl", "paru", ENGINE].map(String::from).to_vec()
+}
+
+/// Whether an install of what's here gets `base-devel` without being asked: it
+/// does when something is built from the AUR ([`crate::pacman::bootstrap_paru`]).
+/// `foreign` is what was asked for that no repository has. paru alone isn't
+/// exported, so it brings nothing.
+fn brings_build_tools(foreign: &[String]) -> bool {
+    foreign.iter().any(|p| !p.ends_with("-debug") && p != "paru" && p != ENGINE)
 }
 
 /// What an installer put there because of how this disk is laid out. Another
@@ -965,9 +979,18 @@ mod tests {
     #[test]
     fn what_the_base_system_brings_isnt_exported() {
         let base = base_packages(Base::Arch);
-        for p in ["base", "base-devel", "sudo", "git", "paru", "linux-firmware"] {
+        for p in ["base", "sudo", "git", "paru", "linux-firmware"] {
             assert!(base.iter().any(|b| b == p), "missing {p}");
         }
+    }
+
+    #[test]
+    fn build_tools_are_exported_unless_the_aur_brings_them() {
+        assert!(!base_packages(Base::Arch).iter().any(|p| p == "base-devel"));
+        let brings = |foreign: &[&str]| brings_build_tools(&foreign.iter().map(|p| p.to_string()).collect::<Vec<_>>());
+        assert!(!brings(&[]));
+        assert!(!brings(&["paru", "paru-debug", ENGINE]));
+        assert!(brings(&["paru", "noctalia-shell"]));
     }
 
     #[test]
