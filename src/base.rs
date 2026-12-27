@@ -540,6 +540,11 @@ const FEDORA: &[(&str, &str)] = &[
     ("i3-wm", "i3"),
     ("qt5-wayland", "qt5-qtwayland"),
     ("qt6-wayland", "qt6-qtwayland"),
+    // A program of Fedora's can't load Arch's Qt modules.
+    ("qt6-declarative", "qt6-qtdeclarative"),
+    ("qt6-multimedia", "qt6-qtmultimedia"),
+    ("qt6-shadertools", "qt6-qtshadertools"),
+    ("qt6-5compat", "qt6-qt5compat"),
     ("xmonad-contrib", "ghc-xmonad-contrib-devel"),
     ("python-pyxdg", "python3-pyxdg"),
     // What setups list, where it's called something else or isn't there.
@@ -636,6 +641,10 @@ const OPENSUSE: &[(&str, &str)] = &[
     ("i3-wm", "i3"),
     ("qt5-wayland", "libqt5-qtwayland"),
     ("qt6-wayland", "qt6-wayland"),
+    // What QML imports is apart from the libraries.
+    ("qt6-declarative", "qt6-declarative-imports"),
+    ("qt6-multimedia", "qt6-multimedia-imports"),
+    ("qt6-5compat", "qt6-qt5compat-imports"),
     ("xmonad-contrib", "ghc-xmonad-contrib"),
     ("python-pyxdg", "python3-pyxdg"),
     // What setups list, where it's called something else or isn't there.

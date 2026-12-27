@@ -1,6 +1,5 @@
 {
   "schema_version": "1.0.0",
-  "base": "arch",
   "meta": {
     "name": "Project AQUA",
     "description": "A maximalist Frutiger Aero desktop on niri: a glass Quickshell (bar, orb launcher, dock, control center, bubble notifications), real-photo wallpapers that follow the sun and the weather, a glass lock screen, 22 desktop gadgets, desktop pets, synthesized glassy sounds and aqua app themes.",
@@ -50,7 +49,6 @@
   },
   "packages": [
     "niri",
-    "noctalia-qs",
     "xdg-desktop-portal-gnome",
     "qt6-declarative",
     "qt6-multimedia",
@@ -97,6 +95,27 @@
     "ttf-nunito",
     "ttf-jetbrains-mono-nerd",
     "noto-fonts-emoji"
+  ],
+  "conditional": [
+    {
+      "when": {
+        "base": "arch"
+      },
+      "packages": [
+        "noctalia-qs"
+      ]
+    },
+    {
+      "when": {
+        "base": [
+          "fedora",
+          "opensuse"
+        ]
+      },
+      "packages": [
+        "quickshell"
+      ]
+    }
   ],
   "services": {
     "system": [
