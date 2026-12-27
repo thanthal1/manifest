@@ -695,7 +695,8 @@ fn run() -> Result<()> {
         Command::Diff { file, answers } => {
             let Some(file) = file else { return history::show_changes() };
             let (manifest, _) = load_manifest(&file, answers.as_deref(), Here::With(None))?;
-            diff::run(&manifest, history::current().as_ref());
+            let applied = history::recorded()?.map(|json| history::resolved(&json)).transpose()?;
+            diff::run(&manifest, applied.as_ref());
             Ok(())
         }
         Command::History { versions } => {

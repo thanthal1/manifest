@@ -550,18 +550,17 @@ pub fn set_pin(on: bool, ctx: &Ctx) -> Result<()> {
 /// List recorded version snapshots, newest first (for `manifest history
 /// --versions` and the GUI).
 pub fn show() -> Result<()> {
-    match capture_git(&["log", "--format=%h  %ci  %s"]) {
-        Ok(out) if !out.trim().is_empty() => {
-            println!("Package version snapshots (newest first):\n");
-            println!("{}", out.trim_end());
-            println!("\nRestore one with `manifest restore-versions [<ref>]` (default: the previous).");
-            Ok(())
-        }
-        _ => {
-            println!("No package version snapshots yet — they start on your next package change.");
-            Ok(())
-        }
+    let newest = crate::history::recorded_in(std::path::Path::new(DIR), LOCK_FILE, || as_root("git"))
+        .context("couldn't read the history of package versions")?;
+    if newest.is_none() {
+        println!("No package version snapshots yet — they start on your next package change.");
+        return Ok(());
     }
+    let log = capture_git(&["log", "--format=%h  %ci  %s"])?;
+    println!("Package version snapshots (newest first):\n");
+    println!("{}", log.trim_end());
+    println!("\nRestore one with `manifest restore-versions [<ref>]` (default: the previous).");
+    Ok(())
 }
 
 /// The recorded version sets, newest first, for a front-end's list.

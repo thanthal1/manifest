@@ -35,6 +35,8 @@ use crate::{diff, drift, export, leftovers, load, packages, placement, snapshot}
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
+use std::path::Path;
+use std::process::Command;
 
 const DIR: &str = "/var/lib/manifest-os/history";
 const FILE: &str = "manifest.json";
@@ -260,23 +262,49 @@ pub fn current() -> Option<Manifest> {
 
 /// The same as the JSON that was recorded.
 pub fn current_json() -> Option<String> {
-    capture_git(&["show", &format!("HEAD:{FILE}")]).ok()
+    recorded().ok().flatten()
+}
+
+/// The same, but one that can't be read (no password for `sudo`, say) is an error.
+/// `None` is only a system that has no history yet.
+pub fn recorded() -> Result<Option<String>> {
+    recorded_in(Path::new(DIR), FILE, || as_root("git"))
+        .context("couldn't read the manifest history")
+}
+
+/// The newest `file` in the history in `dir`, also for the one of versions.
+pub(crate) fn recorded_in(dir: &Path, file: &str, git: impl Fn() -> Command) -> Result<Option<String>> {
+    // Anyone can see whether it's there, but not what's in it.
+    if matches!(dir.try_exists(), Ok(false)) {
+        return Ok(None);
+    }
+    let run = |args: &[&str]| git().arg("-C").arg(dir).args(args).output().context("failed to run git");
+    let out = run(&["show", &format!("HEAD:{file}")])?;
+    if out.status.success() {
+        return Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()));
+    }
+    // 128 is git's own, which it also ends with if nothing was committed yet.
+    // `sudo` ends with 1, and asking it again would only prompt again.
+    if out.status.code() == Some(128) {
+        let entries = run(&["for-each-ref", "--count=1"])?;
+        if entries.status.success() && entries.stdout.is_empty() {
+            return Ok(None);
+        }
+    }
+    bail!("{}", String::from_utf8_lossy(&out.stderr).trim())
 }
 
 /// Print the applied-manifest history, newest first.
 pub fn show() -> Result<()> {
-    match capture_git(&["log", "--format=%h  %ci  %s"]) {
-        Ok(out) if !out.trim().is_empty() => {
-            println!("Applied manifests (newest first):\n");
-            println!("{}", out.trim_end());
-            println!("\nRoll back with `manifest rollback [<ref>]` (default: the previous one).");
-            Ok(())
-        }
-        _ => {
-            println!("No manifest history yet — it starts on your first install or sync.");
-            Ok(())
-        }
+    if recorded()?.is_none() {
+        println!("No manifest history yet — it starts on your first install or sync.");
+        return Ok(());
     }
+    let log = capture_git(&["log", "--format=%h  %ci  %s"])?;
+    println!("Applied manifests (newest first):\n");
+    println!("{}", log.trim_end());
+    println!("\nRoll back with `manifest rollback [<ref>]` (default: the previous one).");
+    Ok(())
 }
 
 /// Re-apply a previous manifest, undoing later edits. `reference` is a git ref:
@@ -419,7 +447,7 @@ pub fn with_changes() -> Result<(String, Vec<diff::Change>)> {
 
 fn look() -> Result<Now> {
     let captured = export::capture_value();
-    let (mut root, changes) = match current_json() {
+    let (mut root, changes) = match recorded()? {
         Some(json) => {
             let written: Value = serde_json::from_str(&json).context("reading the recorded manifest")?;
             // The system has the answers in it.
@@ -448,7 +476,7 @@ fn manifest_at(id: &str) -> Result<String> {
 
 /// A recorded manifest with its answers filled in, and its `when`s decided on
 /// *this* machine.
-pub(crate) fn resolved(json: &str) -> Result<Manifest> {
+pub fn resolved(json: &str) -> Result<Manifest> {
     Ok(load::again(json, &Default::default())?.manifest)
 }
 
@@ -690,6 +718,29 @@ fn capture_git(args: &[&str]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_history_that_cant_be_read_isnt_an_empty_one() {
+        let dir = std::env::temp_dir().join(format!("manifest-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let git = || Command::new("git");
+        let run = |args: &[&str]| assert!(git().arg("-C").arg(&dir).args(args).output().unwrap().status.success(), "{args:?}");
+        // No history, whoever asks.
+        assert_eq!(recorded_in(&dir, FILE, || Command::new("false")).unwrap(), None);
+        std::fs::create_dir_all(&dir).unwrap();
+        run(&["init", "-q"]);
+        assert_eq!(recorded_in(&dir, FILE, git).unwrap(), None);
+        std::fs::write(dir.join(FILE), "{}\n").unwrap();
+        run(&["add", FILE]);
+        run(&["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "apply"]);
+        assert_eq!(recorded_in(&dir, FILE, git).unwrap().as_deref(), Some("{}\n"));
+        // `sudo` without a password ends with 1, as `false` does.
+        assert!(recorded_in(&dir, FILE, || Command::new("false")).is_err());
+        // A broken one says so too.
+        std::fs::remove_file(dir.join(".git/HEAD")).unwrap();
+        assert!(recorded_in(&dir, FILE, git).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn what_someone_did_by_hand_is_listed_and_not_undone() {
