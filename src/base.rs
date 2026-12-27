@@ -629,6 +629,8 @@ const OPENSUSE: &[(&str, &str)] = &[
     ("mate", "mate-desktop mate-session-manager mate-panel mate-control-center marco caja mate-settings-daemon mate-menus mate-notification-daemon"),
     ("mate-extra", "mate-terminal mate-applets mate-media mate-screensaver mate-power-manager mate-screenshot mate-search-tool"),
     ("lxqt", "lxqt-session lxqt-panel lxqt-config lxqt-themes lxqt-runner lxqt-notificationd lxqt-powermanagement pcmanfm-qt"),
+    // Each part has its own.
+    ("cinnamon-translations", "cinnamon-lang cinnamon-session-lang cinnamon-settings-daemon-lang cinnamon-screensaver-lang nemo-lang"),
     ("lxde", "lxsession lxde-common lxpanel lxterminal openbox pcmanfm"),
     ("cosmic-terminal", "cosmic-term"),
     ("plasma-systemmonitor", "plasma6-systemmonitor"),
