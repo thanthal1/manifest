@@ -62,6 +62,7 @@ pub const ROLLING: &str = "Always the newest";
 pub const SNAPSHOT: &str = "Packages as of";
 pub(crate) const DISK: &str = "Disk";
 pub const FOLLOWS: &str = "Follows";
+pub const WIFI: &str = "Wi-Fi";
 /// Stands in for a value that isn't set.
 const NONE: &str = "(none)";
 
@@ -99,6 +100,9 @@ pub fn compute(new: &Manifest, current: Option<&Manifest>) -> Vec<Change> {
     value_change(&mut out, "Time zone", old.system.timezone.as_deref(), new.system.timezone.as_deref());
     value_change(&mut out, "Keyboard layout", old.system.keyboard.as_deref(), new.system.keyboard.as_deref());
     value_change(&mut out, "Console keymap", old.system.keymap.as_deref(), new.system.keymap.as_deref());
+
+    let networks = |m: &Manifest| m.network.wifi.iter().map(|w| w.ssid.clone()).collect::<Vec<_>>();
+    list_changes(&mut out, WIFI, &networks(old), &networks(new));
 
     // Saying nothing of the disk takes nothing away.
     if let (Some(old), Some(new)) = (&old.disk, &new.disk) {
@@ -235,6 +239,7 @@ pub fn needs(new: &Manifest, old: &Manifest) -> Need {
         display: _,
         bedrock: _,
         follow: _,
+        network: _,
         // No apply changes a disk.
         disk: _,
         // These say what's in the others, and don't do anything themselves.
@@ -720,6 +725,7 @@ mod tests {
             ("", r#""services":{"system":["x"]}"#, System, Config),
             ("", r#""login":{"theme":"x"}"#, System, System),
             ("", r#""files":[{"path":"/etc/x"}]"#, Config, Config),
+            ("", r#""network":{"wifi":[{"ssid":"Home"}]}"#, Config, Config),
         ];
         for (old, new, there, back) in rows {
             let (o, n) = (m(old), m(new));

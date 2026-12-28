@@ -50,9 +50,8 @@ The core install flow:
 | Enable services | systemd system + user units |
 | `post_install` hooks | author shell, run last |
 
-> Setting up the network and the disk is **not** the manifest's job. It can say
-> what kind of disk a system is on ([The disk](#the-disk)), but no apply changes
-> one: partitioning and formatting belong to [Manifest OS's installer](https://github.com/thanthal1/manifest-os#the-installer-and-the-iso).
+> Setting up the disk is **not** the manifest's job. It can say what kind of disk
+> a system is on ([The disk](#the-disk)), but no apply changes one: partitioning and formatting belong to [Manifest OS's installer](https://github.com/thanthal1/manifest-os#the-installer-and-the-iso).
 
 ## Contents
 
@@ -139,6 +138,7 @@ Every top-level field:
 | `dotfiles` | git repos placed into `$HOME` file by file | [Dotfiles](#dotfiles) |
 | `users`, `files`, `snippets`, `flatpak`, `defaults` | accounts, whole files, fragments of files, Flatpak apps, default apps | [Declarative config](#declarative-config-instead-of-hooks) |
 | `theme`, `wallpaper`, `keybindings` | one look and one set of shortcuts on any desktop | [Theme, wallpaper and keybindings](#theme-wallpaper-and-keybindings) |
+| `network` | Wi-Fi networks to join | [Wi-Fi](#wi-fi) |
 | `disk` | what kind of disk it's on: a wish to an installer, and then a record | [The disk](#the-disk) |
 | `variables`, `survey`, `detect`, `conditional`, `conditional_packages` | adapt to the machine and the person | [Adaptive manifests](#adaptive-manifests-variables-conditions-machine-detection) |
 | `display`, `settings` | HiDPI scale, and a settings panel after install | [Display scaling](#display-scaling--settings-app) |
@@ -365,6 +365,34 @@ otherwise be `post_install` commands have first-class blocks the CLI executes:
   maps any other type to a desktop file
   (`"application/epub+zip": "org.gnome.Papers.desktop"`).
 
+### Wi-Fi
+
+```json
+"network": {
+  "wifi": [
+    { "ssid": "Home", "password": "correct horse battery" },
+    { "ssid": "Library", "open": true },
+    { "ssid": "Attic", "password": "you can't see me", "hidden": true }
+  ]
+}
+```
+
+The system joins these by itself when they're in range. `password` is what you'd
+type (8 to 63 characters), or the network's key as 64 hex digits. WPA2 and WPA3
+networks both work. Enterprise networks, with a username, can't be described yet.
+
+- They're written as root-only files for NetworkManager, or for iwd if that's what
+  the setup uses. A setup with neither gets NetworkManager.
+- **The password isn't kept** in the recorded manifest. An entry without one leaves
+  what the system already knows. That's why a network that has no password has to say
+  `"open": true`.
+- **The name is kept.** Leave your own networks out of a manifest you share.
+- Taking a network out of the manifest doesn't make the system forget it.
+  `manifest diff` lists it.
+
+[Manifest OS](https://github.com/thanthal1/manifest-os)'s installer writes the
+network you're on into this field.
+
 ### The main user
 
 The first entry in `users` is the main user, the person the setup is for. Don't
@@ -525,7 +553,7 @@ manifest answers system.timezone=Asia/Tokyo    # what every install asks can be 
 from before. Some rules:
 
 - **Secrets aren't kept**: neither a `secret` question's answer, nor one that's a
-  user's password. What needs one is left as it is on the system, and the engine
+  user's or a Wi-Fi network's password. What needs one is left as it is on the system, and the engine
   says so, until you give it again.
 - **A newer version of the same setup** (by `meta.name`) gets the answers you gave
   before, and only asks what's new. `--answers` goes before them.
@@ -1187,7 +1215,7 @@ from undone:
 
 - **Manifests.** Every `install` and `sync` commits the applied manifest to a
   root-only git repo (`/var/lib/manifest-os/history`; every install includes
-  git for it), with user passwords
+  git for it), with user and Wi-Fi passwords
   scrubbed. `manifest diff FILE` previews a change, `manifest history` lists past
   ones, and `manifest rollback [N | ref]` goes back to an earlier manifest: the
   last one that was applied in full, unless you say which.

@@ -366,6 +366,7 @@ const DEBIAN: &[(&str, &str)] = &[
     ("amd-ucode", "amd64-microcode"),
     ("zram-generator", "systemd-zram-generator"),
     ("networkmanager", "network-manager"),
+    ("wpa_supplicant", "wpasupplicant"),
     // sbctl, and what it does by other means where it isn't packaged.
     ("sbctl", "sbsigntool openssl libarchive-tools"),
     ("base-devel", "build-essential"),

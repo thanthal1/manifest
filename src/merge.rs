@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
 /// What a thing in a list is known by, so that a change to it isn't another one.
-const NAMES: [&str; 8] = ["id", "path", "name", "keys", "url", "source", "when", "if"];
+const NAMES: [&str; 9] = ["id", "path", "name", "ssid", "keys", "url", "source", "when", "if"];
 
 /// `ours` with what makes `theirs` of `base`, and where that couldn't be done
 /// since ours was changed as well.

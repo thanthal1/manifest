@@ -734,7 +734,7 @@ fn keep_own(text: &str, own: &Value) -> Result<String> {
             users::rename_main_user(root, name);
         }
     }
-    for part in ["boot", "disk"] {
+    for part in ["boot", "disk", "network"] {
         if let Some(ours) = own.get(part).filter(|v| !v.is_null()) {
             root.entry(part).or_insert_with(|| ours.clone());
         }
@@ -776,7 +776,7 @@ fn merged(before: &str, after: &str, ours: &str, ask: bool) -> Result<(Value, Ve
     let (mut merged, mut kept) = merge::three_way(&before, &after, &own);
     // Only this system says that. Nor is it news that passwords aren't recorded.
     merged["follow"] = own["follow"].clone();
-    kept.retain(|k| !(k.starts_with("users") && k.ends_with(".password")));
+    kept.retain(|k| !((k.starts_with("users") || k.starts_with("network")) && k.ends_with(".password")));
     Ok((merged, kept))
 }
 

@@ -73,3 +73,4 @@ pub mod wincompat;
 pub mod windows;
 pub mod users;
 pub mod wallpaper;
+pub mod wifi;

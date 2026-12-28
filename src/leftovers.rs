@@ -168,6 +168,7 @@ fn there(d: &Dropped) -> bool {
         diff::SERVICES => ok("systemctl", &["--root=/", "is-enabled", what]),
         diff::ADMINISTRATORS => administers(what),
         diff::SNAPSHOT => crate::snapshot::current().is_some(),
+        diff::WIFI => crate::wifi::known(what),
         diff::GROUPS => what.split_once(": ").is_some_and(|(user, group)| groups(user).iter().any(|g| g == users::group(group))),
         _ => true,
     }

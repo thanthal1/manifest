@@ -32,6 +32,12 @@ pub fn warnings_here(manifest: &Manifest) -> Vec<String> {
 }
 
 fn turns_networking_on(m: &Manifest) -> bool {
+    // Which brings what it takes.
+    crate::wifi::wanted(m) || names_networking(m)
+}
+
+/// Whether a manifest itself has something that brings up a network.
+pub(crate) fn names_networking(m: &Manifest) -> bool {
     let hooks = |lines: &[String]| lines.iter().any(|l| NETWORKING.iter().any(|n| l.contains(n)));
     m.desktop.is_some()
         || enables(&m.services)
@@ -48,6 +54,13 @@ fn enables(services: &Services) -> bool {
         let name = unit.split(['@', '.']).next().unwrap_or(unit);
         NETWORKING.contains(&name)
     })
+}
+
+/// Whether something else than NetworkManager has this running system online.
+pub(crate) fn networked_otherwise() -> bool {
+    let active = |units: &[&str]| Command::new("systemctl").args(["is-active", "--quiet"]).args(units).output().is_ok_and(|o| o.status.success());
+    let (nm, others) = NETWORKING.split_first().expect("there are some");
+    active(others) && !active(&[nm])
 }
 
 fn already_networked() -> bool {

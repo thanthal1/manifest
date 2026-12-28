@@ -133,6 +133,11 @@ pub struct Manifest {
     #[serde(default)]
     pub snippets: Vec<Snippet>,
 
+    /// How the computer gets online: the Wi-Fi networks it joins by itself. See
+    /// [`crate::wifi`].
+    #[serde(default)]
+    pub network: crate::wifi::Network,
+
     /// Flatpak remotes and apps to install system-wide.
     pub flatpak: Option<Flatpak>,
 

@@ -680,15 +680,15 @@ fn ensure_repo(ctx: &Ctx) -> Result<()> {
     exec::ensure_repo(DIR, "700", ctx)
 }
 
-/// Blank out user passwords in a manifest's JSON before it's committed. Also
+/// Blank out the passwords, of users and Wi-Fi networks, in a manifest's JSON before it's committed. Also
 /// the semantically-correct thing for rollback: re-applying a manifest to an
 /// existing system shouldn't reset already-created accounts' passwords.
 pub fn scrub_secrets(json: &str) -> Result<String> {
     let mut v: serde_json::Value = serde_json::from_str(json).context("parsing manifest to scrub")?;
     let questions = crate::survey::changeable(&v).unwrap_or_default();
     let asked: Vec<String> = questions.iter().filter(|q| q.qtype == "secret").map(|q| format!("{{{{{}}}}}", q.id)).collect();
-    if let Some(users) = v.get_mut("users").and_then(|u| u.as_array_mut()) {
-        for u in users.iter_mut() {
+    for at in ["/users", "/network/wifi"] {
+        for u in v.pointer_mut(at).and_then(|u| u.as_array_mut()).into_iter().flatten() {
             if let Some(obj) = u.as_object_mut() {
                 // Where a secret answer goes there's none to blank out.
                 let asked = obj.get("password").and_then(|p| p.as_str()).is_some_and(|p| asked.iter().any(|a| a == p));
@@ -809,11 +809,13 @@ mod tests {
                 {"name": "alice", "password": "hunter2", "sudo": true},
                 {"name": "bob"}
             ],
+            "network": {"wifi": [{"ssid": "Home", "password": "hunter22"}, {"ssid": "Guests", "open": true}]},
             "packages": ["git"]
         }"#;
         let out = scrub_secrets(json).unwrap();
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert!(v["users"][0]["password"].is_null());
+        assert_eq!(v["network"]["wifi"], serde_json::json!([{"ssid": "Home", "password": null}, {"ssid": "Guests", "open": true}]));
         assert_eq!(v["users"][0]["name"], "alice");
         assert_eq!(v["users"][0]["sudo"], true);
         // A user that never had a password stays as-is (no key injected).

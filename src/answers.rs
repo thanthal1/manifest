@@ -63,7 +63,7 @@ fn leave_out_of(block: &mut Map<String, Value>, tokens: &[String], left: &mut Ve
         if !has(part, tokens) {
             continue;
         }
-        left.push(if key == "users" { "a password".into() } else { format!("something in `{key}`") });
+        left.push(if key == "users" { "a password".into() } else if key == "network" { "a Wi-Fi password".into() } else { format!("something in `{key}`") });
         match part {
             Value::Array(list) if WHOLE.contains(&key.as_str()) => list.retain(|item| !has(item, tokens)),
             Value::String(_) => *part = Value::Null,

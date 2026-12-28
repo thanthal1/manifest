@@ -172,6 +172,8 @@ pub(crate) fn resolve(raw: &str, given: &serde_json::Map<String, serde_json::Val
         #[serde(default)]
         users: serde_json::Value,
         #[serde(default)]
+        network: serde_json::Value,
+        #[serde(default)]
         survey: Vec<Question>,
         #[serde(default)]
         variables: std::collections::BTreeMap<String, serde_json::Value>,
@@ -186,7 +188,7 @@ pub(crate) fn resolve(raw: &str, given: &serde_json::Map<String, serde_json::Val
     provided.extend(given.iter().map(|(k, v)| (k.clone(), v.clone())));
     let mut survey = blocks.survey;
     check_survey(&survey)?;
-    passwords_are_secrets(&mut survey, &blocks.users);
+    passwords_are_secrets(&mut survey, &blocks.users, &blocks.network);
     survey.extend(standard_questions(raw));
 
     let mut values = HashMap::new();
@@ -342,13 +344,15 @@ pub fn questions(raw: &str) -> Result<Vec<Question>> {
         #[serde(default)]
         users: serde_json::Value,
         #[serde(default)]
+        network: serde_json::Value,
+        #[serde(default)]
         survey: Vec<Question>,
         #[serde(default)]
         answers: serde_json::Map<String, serde_json::Value>,
     }
-    let SurveyOnly { users, mut survey, answers } = serde_json::from_str(raw).context("reading the survey block")?;
+    let SurveyOnly { users, network, mut survey, answers } = serde_json::from_str(raw).context("reading the survey block")?;
     check_survey(&survey)?;
-    passwords_are_secrets(&mut survey, &users);
+    passwords_are_secrets(&mut survey, &users, &network);
     for q in &mut survey {
         if let Some(a) = answers.get(&q.id).filter(|a| check_answer(q, a).is_none()) {
             q.default = Some(a.clone());
@@ -358,9 +362,11 @@ pub fn questions(raw: &str) -> Result<Vec<Question>> {
     Ok(survey)
 }
 
-/// A question that's asked as text and gives a user's password is a secret too.
-fn passwords_are_secrets(questions: &mut [Question], users: &serde_json::Value) {
-    let given: Vec<&str> = users.as_array().into_iter().flatten().filter_map(|u| u["password"].as_str()).collect();
+/// A question that's asked as text and gives a user's or a network's password is a
+/// secret too.
+fn passwords_are_secrets(questions: &mut [Question], users: &serde_json::Value, network: &serde_json::Value) {
+    let lists = [users, &network["wifi"]].into_iter().filter_map(|l| l.as_array()).flatten();
+    let given: Vec<&str> = lists.filter_map(|u| u["password"].as_str()).collect();
     for q in questions.iter_mut().filter(|q| q.qtype == "text") {
         if given.iter().any(|p| p.contains(&format!("{{{{{}}}}}", q.id))) {
             q.qtype = "secret".into();
@@ -379,7 +385,7 @@ pub(crate) fn changeable(root: &serde_json::Value) -> Result<Vec<Question>> {
         }
     };
     let mut all = read("survey")?;
-    passwords_are_secrets(&mut all, &root["users"]);
+    passwords_are_secrets(&mut all, &root["users"], &root["network"]);
     let settings = read("settings")?;
     all.extend(settings.into_iter().filter(|s| s.qtype != "secret" && !all.iter().any(|q| q.id == s.id)).collect::<Vec<_>>());
     Ok(all)

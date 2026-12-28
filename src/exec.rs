@@ -345,6 +345,28 @@ impl Ctx {
         }
     }
 
+    /// Write a file as root that nobody else may read, whole or not at all.
+    pub fn write_private(&self, path: &str, content: &str) -> Result<()> {
+        self.check_cancelled()?;
+        println!("  > write {path} (root only)");
+        if self.dry_run {
+            return Ok(());
+        }
+        let dir = std::path::Path::new(path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        // The settings of a program that's running may be read at any time.
+        let script = r#"umask 077; mkdir -p "$2" && t="$(mktemp "$2/.manifest.XXXXXX")" && cat > "$t" && mv -f "$t" "$1" || { rm -f "$t"; exit 1; }"#;
+        let mut child = as_root("sh")
+            .args(["-c", script, "sh", path, &dir])
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| anyhow::anyhow!("failed writing {path}: {e}"))?;
+        child.stdin.take().expect("piped stdin").write_all(content.as_bytes())?;
+        match child.wait() {
+            Ok(s) if s.success() => Ok(()),
+            _ => bail!("failed writing {path}"),
+        }
+    }
+
     /// Run a command and capture its trimmed stdout. `root` runs it via sudo.
     /// In dry-run nothing executes and an empty string is returned, so callers
     /// must substitute a placeholder for preview output.

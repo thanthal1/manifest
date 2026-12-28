@@ -92,6 +92,7 @@ pub fn check(manifest: &Manifest) -> Result<()> {
     graphics::check(manifest.system.nvidia.as_deref())?;
     pacman::check_repos(&manifest.repos)?;
     users::check(&manifest.users)?;
+    crate::wifi::check(&manifest.network)?;
     strata::check(&placement::strata(manifest)?)?;
     bedrock::check(&manifest.bedrock)?;
     crate::follow::check(manifest.follow.as_ref())?;
@@ -294,6 +295,11 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
     if !bedrock.is_empty() {
         step("Setting up Bedrock Linux");
         bedrock::apply(&bedrock, ctx)?;
+    }
+
+    if crate::wifi::wanted(manifest) {
+        step("Setting up Wi-Fi");
+        crate::wifi::apply(manifest, ctx)?;
     }
 
     if set_up {
@@ -520,6 +526,7 @@ mod tests {
             (r#""desktop":"swya""#, "unknown desktop"),
             (r#""system":{"keyboard":"us; rm"}"#, "keyboard layout"),
             (r#""users":[{"name":"root","locked":true}]"#, "nobody could administer"),
+            (r#""network":{"wifi":[{"ssid":"a","password":"short"}]}"#, "8 to 63"),
             (r#""strata":[{"name":"x","distro":"plan9"}]"#, "unknown distro"),
             (r##""bedrock":{"init":{"timeout":"1 # 2"}}"##, "bedrock.conf can't hold"),
             (r#""branding":{"name":"X","id":"Not An Id"}"#, "os-release ID"),
