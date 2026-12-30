@@ -12,7 +12,6 @@ use crate::exec::Ctx;
 use crate::manifest::CustomRepo;
 use anyhow::{bail, Context, Result};
 use std::io::Write;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -119,7 +118,7 @@ fn fingerprints(key: &str) -> Result<Vec<String>> {
     // A home of its own: gpg wants one even to read, and someone who never used
     // gpg has none.
     let home = std::env::temp_dir().join(format!("manifest-gpg-{}", std::process::id()));
-    std::fs::DirBuilder::new().mode(0o700).create(&home).with_context(|| format!("creating {}", home.display()))?;
+    crate::exec::private_dir(&home).with_context(|| format!("creating {}", home.display()))?;
     let found = fingerprints_in(key, &home);
     let _ = std::fs::remove_dir_all(&home);
     found

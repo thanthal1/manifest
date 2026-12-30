@@ -23,7 +23,6 @@ use crate::base::Base;
 use crate::exec::{self, as_root, Ctx};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -624,7 +623,7 @@ fn ensure_repo(ctx: &Ctx) -> Result<()> {
 /// git, for reading. Anyone may read this history, so that takes no password; but
 /// git wants to be told that it's fine that it's root's.
 fn git() -> Command {
-    let open = |path: &str| std::fs::metadata(format!("{DIR}/.git/{path}")).is_ok_and(|m| m.mode() & 0o005 == 0o005);
+    let open = |path: &str| std::fs::metadata(format!("{DIR}/.git/{path}")).is_ok_and(|m| exec::mode(&m) & 0o005 == 0o005);
     if exec::is_root() || !open("objects") || std::fs::File::open(format!("{DIR}/.git/HEAD")).is_err() {
         return as_root("git");
     }

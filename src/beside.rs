@@ -363,6 +363,7 @@ impl Lists {
     fn new(dir: PathBuf, conf: &str, ctx: &Ctx) -> Result<Lists> {
         std::fs::create_dir_all(dir.join("db"))?;
         std::fs::create_dir_all(dir.join("cache"))?;
+        #[cfg(unix)]
         std::os::unix::fs::symlink("/var/lib/pacman/local", dir.join("db/local"))?;
         std::fs::write(dir.join("pacman.conf"), conf)?;
         let lists = Lists { dir };

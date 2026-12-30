@@ -9,6 +9,7 @@ use crate::exec::Ctx;
 use crate::manifest::UserSpec;
 use anyhow::{bail, Result};
 use serde_json::Value;
+#[cfg(unix)]
 use std::ffi::{CStr, CString};
 
 /// What's wrong with these users, without touching anything.
@@ -159,6 +160,7 @@ fn add_missing_groups(u: &UserSpec, ctx: &Ctx) -> Result<()> {
 
 /// The groups an account is in, its own first, as `id -nG` lists them. `None` if
 /// there's no such account.
+#[cfg(unix)]
 pub(crate) fn groups_of(user: &str) -> Option<Vec<String>> {
     let name = CString::new(user).ok()?;
     // None of these keep what they answer for longer than until they're asked again.
@@ -187,6 +189,11 @@ pub(crate) fn groups_of(user: &str) -> Option<Vec<String>> {
         };
         Some(ids.iter().map(named).collect())
     }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn groups_of(_user: &str) -> Option<Vec<String>> {
+    None
 }
 
 /// The declared groups not in `current`, in declared order.

@@ -606,6 +606,19 @@ pub fn check_survey(questions: &[Question]) -> Result<()> {
     Ok(())
 }
 
+/// The types a question can have. `scale`, for `display.scale`, is asked as text is.
+const TYPES: [&str; 9] = ["text", "secret", "boolean", "select", "multiselect", "number", "path", "color", "scale"];
+
+/// A question of a type that doesn't exist is asked as text, so nobody notices.
+/// Only for `verify`: a system can have one in the manifest it was set up with, and
+/// that has to stay of use.
+pub fn check_types(questions: &[Question]) -> Result<()> {
+    for q in questions.iter().filter(|q| !TYPES.contains(&q.qtype.as_str())) {
+        bail!("`{}`: there's no question type `{}`. The types are {}", q.id, q.qtype, TYPES.join(", "));
+    }
+    Ok(())
+}
+
 /// A run of consecutive questions under one heading. `title` is `None` for
 /// questions with no `section`.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -1063,6 +1076,13 @@ mod tests {
             assert!(err.contains(why), "{json}: {err}");
         }
         assert!(check_survey(&survey(GAMING)).is_ok());
+    }
+
+    #[test]
+    fn a_type_that_does_not_exist_is_told() {
+        let err = check_types(&survey(r#"[{"id":"laptop","type":"bool","label":"A laptop?"}]"#)).unwrap_err().to_string();
+        assert!(err.contains("`laptop`") && err.contains("`bool`") && err.contains("boolean"), "{err}");
+        assert!(check_types(&survey(GAMING)).is_ok());
     }
 
     #[test]
