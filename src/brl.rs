@@ -21,7 +21,6 @@ use crate::strata::{self, shell_quote};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::io::Write;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
@@ -55,13 +54,16 @@ pub fn can_fetch(distro: &str) -> bool {
 /// The stratum the engine runs in: the "host", as far as packages go.
 fn own() -> String {
     // Where `brl which` finds it too, with four programs.
-    let mut name = [0u8; 256];
-    // SAFETY: the names are C strings, and it's told how much fits.
-    let length = unsafe {
-        libc::getxattr(c"/".as_ptr(), c"user.bedrock.stratum".as_ptr(), name.as_mut_ptr().cast(), name.len())
-    };
-    if let Some(name) = usize::try_from(length).ok().and_then(|n| name.get(..n)).filter(|n| !n.is_empty()) {
-        return String::from_utf8_lossy(name).trim_matches(['\0', '\n', ' ']).to_string();
+    #[cfg(target_os = "linux")]
+    {
+        let mut name = [0u8; 256];
+        // SAFETY: the names are C strings, and it's told how much fits.
+        let length = unsafe {
+            libc::getxattr(c"/".as_ptr(), c"user.bedrock.stratum".as_ptr(), name.as_mut_ptr().cast(), name.len())
+        };
+        if let Some(name) = usize::try_from(length).ok().and_then(|n| name.get(..n)).filter(|n| !n.is_empty()) {
+            return String::from_utf8_lossy(name).trim_matches(['\0', '\n', ' ']).to_string();
+        }
     }
     let out = Command::new(BRL).arg("which").output();
     out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
@@ -142,12 +144,11 @@ pub fn begin(strata: &[Stratum], locale: Option<&str>, ctx: &Ctx) -> Result<Opti
     println!("  · building meanwhile: {names}");
     let log = std::env::temp_dir().join(format!("manifest-strata-{}.log", std::process::id()));
     let out = std::fs::File::create(&log).with_context(|| format!("creating {}", log.display()))?;
-    let mut child = Command::new(exe)
-        .arg("__strata")
-        .stdin(Stdio::piped())
-        .stdout(out.try_clone()?)
-        .stderr(out)
-        .process_group(0)
+    let mut builder = Command::new(exe);
+    builder.arg("__strata").stdin(Stdio::piped()).stdout(out.try_clone()?).stderr(out);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut builder, 0);
+    let mut child = builder
         .spawn()
         .context("starting on the strata")?;
     let what = serde_json::to_vec(&(ready, locale))?;

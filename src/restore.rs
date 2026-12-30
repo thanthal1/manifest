@@ -498,6 +498,7 @@ impl Place {
 }
 
 /// The size of the filesystem at `path`, and how much is free, as `df` has them.
+#[cfg(unix)]
 fn room_at(path: &std::ffi::CStr) -> Option<(u64, u64)> {
     // SAFETY: `stat` is only read if it was filled.
     let stat = unsafe {
@@ -505,6 +506,11 @@ fn room_at(path: &std::ffi::CStr) -> Option<(u64, u64)> {
         (libc::statvfs(path.as_ptr(), &mut stat) == 0).then_some(stat)?
     };
     Some((stat.f_blocks * stat.f_frsize, stat.f_bavail * stat.f_frsize))
+}
+
+#[cfg(not(unix))]
+fn room_at(_path: &std::ffi::CStr) -> Option<(u64, u64)> {
+    None
 }
 
 /// For [`Place::btrfs`]: what wasn't finished, or is no longer wanted.

@@ -20,7 +20,6 @@ use crate::{answers, diff, history, install, load, merge, packages, survey, upda
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -283,7 +282,7 @@ impl Scratch {
     fn new() -> Result<Scratch> {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
         let dir = std::env::temp_dir().join(format!("manifest-follow-{}-{nanos}", std::process::id()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir).with_context(|| format!("making {}", dir.display()))?;
+        crate::exec::private_dir(&dir).with_context(|| format!("making {}", dir.display()))?;
         Ok(Scratch(dir))
     }
 }

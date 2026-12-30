@@ -253,7 +253,7 @@ pub struct Manifest {
 pub struct Question {
     pub id: String,
     /// "text" | "secret" | "boolean" | "select" | "multiselect" | "number" |
-    /// "path" | "color"
+    /// "path" | "color" | "scale"
     #[serde(rename = "type")]
     pub qtype: String,
     pub label: String,

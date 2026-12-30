@@ -491,7 +491,7 @@ being a fixed snapshot:
 
 ```json
 "variables": { "editor": "nvim" },
-"survey":  [ { "id": "laptop", "type": "bool", "label": "Is this a laptop?" } ],
+"survey":  [ { "id": "laptop", "type": "boolean", "label": "Is this a laptop?" } ],
 "detect":  { "gpu": "auto", "is_vm": "auto" },
 "conditional": [
   { "when": { "gpu": "amd" },    "packages": ["radeontop"] },

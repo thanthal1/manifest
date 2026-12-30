@@ -12,7 +12,6 @@ use crate::base::Base;
 use anyhow::{bail, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::os::unix::fs::MetadataExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -38,7 +37,39 @@ fn sudo_command() -> Command {
 
 pub(crate) fn is_root() -> bool {
     static ROOT: OnceLock<bool> = OnceLock::new();
-    *ROOT.get_or_init(|| std::fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0))
+    *ROOT.get_or_init(|| std::fs::metadata("/proc/self").is_ok_and(|m| owner(&m) == Some(0)))
+}
+
+/// Who a file belongs to, where files have that. Windows, where only a dry run is
+/// of use, has none of this and the next.
+#[cfg(unix)]
+fn owner(file: &std::fs::Metadata) -> Option<u32> {
+    Some(std::os::unix::fs::MetadataExt::uid(file))
+}
+
+#[cfg(not(unix))]
+fn owner(_file: &std::fs::Metadata) -> Option<u32> {
+    None
+}
+
+/// What a file's mode lets whom do, without what kind of file it is.
+#[cfg(unix)]
+pub(crate) fn mode(file: &std::fs::Metadata) -> u32 {
+    std::os::unix::fs::MetadataExt::mode(file) & 0o7777
+}
+
+#[cfg(not(unix))]
+pub(crate) fn mode(_file: &std::fs::Metadata) -> u32 {
+    0
+}
+
+/// Make a folder that only this user can look into.
+pub(crate) fn private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut dir = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+    dir.create(path)
 }
 
 /// `program` as root. Someone who is root already doesn't go through `sudo`, which
@@ -521,6 +552,7 @@ impl Ctx {
 
 /// What time it was at `at`, in seconds since 1970, as `date` writes it in English:
 /// where this computer is, or in UTC.
+#[cfg(unix)]
 pub(crate) fn clock(at: i64, utc: bool, format: &std::ffi::CStr) -> String {
     let at = at as libc::time_t;
     let mut text = [0u8; 64];
@@ -536,6 +568,12 @@ pub(crate) fn clock(at: i64, utc: bool, format: &std::ffi::CStr) -> String {
     String::from_utf8_lossy(&text[..length]).into_owned()
 }
 
+/// It's only for what an apply or a restore point is called, and Windows has neither.
+#[cfg(not(unix))]
+pub(crate) fn clock(_at: i64, _utc: bool, _format: &std::ffi::CStr) -> String {
+    String::new()
+}
+
 /// Now, in seconds since 1970.
 pub(crate) fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
@@ -544,7 +582,7 @@ pub(crate) fn now() -> i64 {
 /// Make `dir`, that `mode` lets others into or not, a git repository of the
 /// engine's. Nearly always it's one already, which takes no program to see.
 pub(crate) fn ensure_repo(dir: &str, mode: &str, ctx: &Ctx) -> Result<()> {
-    let there = std::fs::metadata(dir).is_ok_and(|m| format!("{:o}", m.mode() & 0o7777) == mode);
+    let there = std::fs::metadata(dir).is_ok_and(|m| format!("{:o}", self::mode(&m)) == mode);
     if !ctx.dry_run && there && std::path::Path::new(dir).join(".git").is_dir() {
         return Ok(());
     }
