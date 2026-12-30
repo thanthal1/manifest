@@ -826,6 +826,9 @@ fn run() -> Result<()> {
             let manifest = Manifest::from_str(&expanded)?;
             let kernel = kernel::resolve(manifest.system.kernel.as_deref())?;
             manifest::repos::check(&manifest.repos.custom)?;
+            manifest::survey::check_survey(&manifest.survey)?;
+            manifest::survey::check_types(&manifest.survey)?;
+            manifest::survey::check_types(&manifest.settings)?;
             let default_note = if manifest.system.kernel.is_none() {
                 " (default)"
             } else {
