@@ -233,6 +233,25 @@ fn sudo_helper() -> &'static str {
      }\n"
 }
 
+/// `ask <question>` — yes or no. In a window where there's no terminal to type in:
+/// a file opened from a file manager has none, and `read` gets no answer there.
+pub(crate) fn ask_fn() -> &'static str {
+    r#"ask() {
+  if [ -t 0 ]; then
+    printf '\n%s [y/N] ' "$1" >&2
+    read -r answer || return 1
+    case $answer in [yY]|[yY][eE][sS]) return 0 ;; *) return 1 ;; esac
+  fi
+  command -v zenity >/dev/null 2>&1 &&
+    zenity --question --width=460 --title='ManifestOS' --ok-label='Set up' --cancel-label='Not now' --text="$1" 2>/dev/null
+}
+"#
+}
+
+/// What a tool ends with when the answer was no, or when it has said in a window of its
+/// own how it went, so that whoever started it for a file adds nothing.
+pub(crate) const SAID: i32 = 75;
+
 /// `android_booted` — has Android finished booting? Its package list answers
 /// seconds earlier, and an app launched in between is dropped for the home
 /// screen while `waydroid app launch` still exits 0. Runs as you, no root.
@@ -823,6 +842,8 @@ $(tail -n 3 "$MOS_TMP/log" 2>/dev/null)"
   else
     run_logged "Opening $MOS_NAME..." "$MOS_TOOL" "$MOS_FILE"
   fi
+  # The answer was no, or it has said itself how it went (SAID).
+  [ "$(cat "$MOS_TMP/rc" 2>/dev/null)" != 75 ] || exit 0
   if ok; then
     command -v notify-send >/dev/null 2>&1 && notify-send -a ManifestOS 'ManifestOS' "$MOS_NAME finished"
     exit 0
@@ -866,6 +887,7 @@ if [ "$mos_rc" = 0 ]; then
     notify-send -a ManifestOS "ManifestOS" "$(basename "$MOS_FILE") finished"
   exit 0
 fi
+[ "$mos_rc" != 75 ] || { echo; printf "Press Enter to close "; read _; exit 0; }
 echo; echo "--- it did not finish (exit $mos_rc) - press Enter to close ---"; read _
 exit "$mos_rc"
 '

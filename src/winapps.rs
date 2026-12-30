@@ -1143,6 +1143,34 @@ fn wipe_storage_fn() -> &'static str {
 "
 }
 
+/// Sets the VM up for a file opened from a file manager: what it's doing in a window,
+/// and what went wrong in another. The log stays, for more than fits there.
+fn set_up_in_window_fn() -> &'static str {
+    r####"set_up_in_window() {
+  log="${XDG_STATE_HOME:-$HOME/.local/state}/windows-vm-setup.log"
+  MANIFEST_IN_WINDOW=1 manifest windows-vm > "$log" 2>&1 < /dev/null &
+  pid=$!
+  # By its PID, not through a pipe from it: see run_logged in manifest-install-gui.
+  {
+    while kill -0 "$pid" 2>/dev/null; do
+      sed -n 's/^  · //p' "$log" | tail -n 1 | sed 's/&/\&amp;/g; s/</\&lt;/g; s/^/#/'
+      sleep 1
+    done
+    echo 100
+  } | zenity --progress --pulsate --auto-close --no-cancel --width=460 --title='Windows VM' --text='Setting up the Windows VM...' 2>/dev/null
+  wait "$pid" && return
+  # The engine repeats the command that failed, which can be a page long.
+  why=$(grep -iE '^(fatal|error|E:|sudo:|  !)' "$log" | cut -c1-250 | tail -n 4)
+  zenity --error --width=520 --no-markup --title='Windows VM' --text="The Windows VM could not be set up.
+
+${why:-$(tail -n 3 "$log" | cut -c1-250)}
+
+All of it is in $log" 2>/dev/null
+  exit 75
+}
+"####
+}
+
 /// `windows-vm-run <file.exe>` — the lazy VM entry point, mirroring Android's
 /// `waydroid-launch`: set the VM up if it has never been set up, **start it only
 /// when something needs it**, then hand the installer over. Pure — unit-tested.
@@ -1167,18 +1195,30 @@ esac
 VMDIR="$HOME/.local/share/manifest-os/windows-vm"
 # dash quits at a `: > file` in a folder that isn't there, whatever follows it.
 mkdir -p "${{XDG_STATE_HOME:-$HOME/.local/state}}" 2>/dev/null
-{docker}{wipe}{nirifn}{kioskfn}
+{docker}{wipe}{nirifn}{kioskfn}{ask}{setupwindow}
 # 1. First use? Set the VM up (downloads and installs Windows — one time).
 if [ ! -f "$VMDIR/compose.yaml" ]; then
-  echo "The Windows VM isn't set up yet."
-  echo "  It installs a real Windows once (a few GB, 20-40 min); after that,"
-  echo "  Windows apps open like normal windows."
-  printf 'Set it up now? [y/N] '
-  read r
-  case "$r" in
-    [yY]|[yY][eE][sS]) manifest windows-vm || exit 1 ;;
-    *) echo "Cancelled."; exit 1 ;;
-  esac
+  had=$(ls -A "$VMDIR/storage" 2>/dev/null)
+  if ! ask "The Windows VM isn't set up yet.
+
+It installs a real Windows once: a download of a few GB that takes 20-40 minutes. After that, Windows apps open like normal windows.
+
+Set it up now?"; then
+    [ -t 0 ] || ! command -v zenity >/dev/null 2>&1 || exit {said}
+    echo "Cancelled. To set it up later: manifest windows-vm" >&2; exit 1
+  fi
+  if [ -t 0 ]; then manifest windows-vm || exit 1; else set_up_in_window; fi
+  # A new Windows is only now being installed, so there's nothing to open this in yet.
+  if [ -z "$had" ]; then
+    text="Windows is being installed now. That takes 20-40 minutes and needs no input.
+
+When its desktop appears, open $(basename "$f") again."
+    if [ -t 0 ]; then printf '\n%s\nWatch it at http://localhost:8006\n' "$text"
+    elif zenity --question --width=460 --no-markup --title='Windows VM' --ok-label='Watch it' --cancel-label='Close' --text="$text" 2>/dev/null; then
+      xdg-open http://localhost:8006 >/dev/null 2>&1
+    fi
+    exit {said}
+  fi
 fi
 
 # 1b. Migrate a setup made before we knew what WinApps requires. Two things are
@@ -1677,6 +1717,9 @@ run_wa windows || {{
         nirifn = niri_ids_fn(),
         rdpready = rdp_ready_fn(),
         kioskfn = kiosk_launch_fn(),
+        ask = crate::android::ask_fn(),
+        setupwindow = set_up_in_window_fn(),
+        said = crate::android::SAID,
         policy_version = GUEST_POLICY_VERSION,
         policy_ps1 = guest_policy_ps1().trim_end(),
     )
@@ -1991,7 +2034,7 @@ fn free_bytes_for_storage() -> Option<u64> {
 fn prompt_disk_size(default: &str) -> Option<String> {
     use std::io::{IsTerminal, Write};
     if !std::io::stdin().is_terminal() {
-        return None;
+        return std::env::var_os("MANIFEST_IN_WINDOW").and_then(|_| disk_size_in_window(default));
     }
     const GB: u64 = 1024 * 1024 * 1024;
     let free = free_bytes_for_storage();
@@ -2030,6 +2073,32 @@ fn prompt_disk_size(default: &str) -> Option<String> {
         }
     }
     Some(want.to_string())
+}
+
+/// The same question for someone who opened a file and has no terminal. Closing the
+/// window takes the default.
+fn disk_size_in_window(default: &str) -> Option<String> {
+    let free = free_bytes_for_storage().map(|b| format!("\n{} GB are free now.", b >> 30)).unwrap_or_default();
+    // This kind of window doesn't wrap its text.
+    let mut text = format!(
+        "How much disk may Windows use at most?\n\nIt only takes up what Windows writes, about 25 GB at first.\n\
+         Changing it later is awkward, so pick generously.{free}"
+    );
+    loop {
+        let out = std::process::Command::new("zenity")
+            .args(["--entry", "--width=460", "--title=Windows VM", "--ok-label=Continue"])
+            .arg(format!("--cancel-label=Use {default}"))
+            .arg(format!("--entry-text={default}"))
+            .arg(format!("--text={text}"))
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let want = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if parse_size_gb(&want).is_some() {
+            return Some(want);
+        }
+        text = format!("That isn't a size. Write it as {default}, for example.");
+    }
 }
 
 /// Parse a `128G` / `128` / `1T` size into whole GB. Pure — unit-tested.
@@ -3208,6 +3277,68 @@ mod tests {
         calls.lines().map(String::from).collect()
     }
 
+    /// Opens a file the way a file manager does, without a terminal. `answers` is a
+    /// stand-in for zenity's `case "$*" in`. Returns each window and command.
+    fn opened(name: &str, tool: &str, script: &str, file: &str, answers: &str, setup: &str) -> Vec<String> {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("manifest-opened-{name}-{}", std::process::id()));
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let say = "one() { printf '%s' \"$*\" | tr '\\n' ' '; echo; }\n";
+        for (program, body) in [
+            ("zenity", format!("{say}one zenity \"$@\" >> \"$HOME/calls\"\ncase \"$*\" in\n{answers}\nesac\n")),
+            ("manifest", format!("{say}one manifest \"$@\" >> \"$HOME/calls\"\n{setup}\n")),
+            ("xdg-open", "echo \"xdg-open $*\" >> \"$HOME/calls\"\n".into()),
+            ("sudo", "exec \"$@\"\n".into()),
+            ("notify-send", "exit 0\n".into()),
+            ("sleep", "exit 0\n".into()),
+            (tool, script.trim_start_matches("#!/bin/sh\n").to_string()),
+        ] {
+            std::fs::write(bin.join(program), format!("#!/bin/sh\n{body}")).unwrap();
+            std::fs::set_permissions(bin.join(program), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = std::process::Command::new("sh")
+            .args(["-c", crate::android::gui_install_script(), "manifest-install-gui", file])
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()))
+            .env("HOME", &home)
+            .env("XDG_STATE_HOME", home.join("state"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let calls = std::fs::read_to_string(home.join("calls")).unwrap_or_default();
+        std::fs::remove_dir_all(&home).unwrap();
+        calls.lines().map(String::from).chain([format!("exit {}", out.status.code().unwrap())]).collect()
+    }
+
+    #[test]
+    fn a_file_opened_without_a_terminal_can_still_set_the_vm_up() {
+        let opened = |name: &str, answers: &str, setup: &str| {
+            opened(name, "windows-install", &vm_run_script(), "/x/Setup (1).exe", answers, setup)
+        };
+        let has = |calls: &[String], what: &str| calls.iter().any(|c| c.contains(what));
+
+        let no = opened("no", "  *--question*) exit 1 ;;", "");
+        assert!(no[0].contains("isn't set up yet") && no[1..] == ["exit 0"], "asked once, and that's it: {no:#?}");
+
+        let yes = opened("yes", "  *--progress*) cat >/dev/null ;;", "echo '  · fetching'");
+        assert!(has(&yes, "manifest windows-vm") && has(&yes, "open Setup (1).exe again"), "{yes:#?}");
+        assert!(has(&yes, "xdg-open http://localhost:8006") && !has(&yes, "--error"), "{yes:#?}");
+
+        let bad = opened("bad", "  *--progress*) cat >/dev/null ;;", "echo '  $ git clone'; echo 'fatal: Permission denied'; exit 1");
+        assert_eq!(bad.iter().filter(|c| c.contains("--error")).count(), 1, "one window says it: {bad:#?}");
+        assert!(has(&bad, "fatal: Permission denied") && !has(&bad, "$ git clone") && !has(&bad, "being installed now"), "{bad:#?}");
+    }
+
+    #[test]
+    fn a_package_opened_without_a_terminal_asks_in_a_window() {
+        // Only where there's no such system to install it in: a stand-in finds none.
+        let script = crate::strata::strata_install_script().replace("find_stratum() {", "find_stratum() { return 1;");
+        let no = opened("deb-no", "strata-install", &script, "/x/a.deb", "  *--progress*) cat >/dev/null ;;\n  *--question*) exit 1 ;;", "");
+        assert!(no.iter().any(|c| c.contains("No Debian/Ubuntu system")) && !no.iter().any(|c| c.contains("--error")), "{no:#?}");
+        let yes = opened("deb-yes", "strata-install", &script, "/x/a.deb", "  *--progress*) cat >/dev/null ;;", "exit 1");
+        assert!(yes.iter().any(|c| c == "manifest strata add debian --expose apt dpkg"), "{yes:#?}");
+    }
+
     #[test]
     fn the_scripts_go_to_the_backend_the_vm_was_set_up_with() {
         let script = format!("{}dk start WinApps; dk compose up -d", docker_fn());
@@ -3312,6 +3443,7 @@ mod tests {
         let s = vm_run_script();
         // First use sets the VM up; after that it only STARTS it on demand.
         assert!(s.contains("isn't set up yet"), "{s}");
+        assert_eq!(crate::android::SAID, 75, "set_up_in_window and manifest-install-gui have it as a number");
         assert!(s.contains("manifest windows-vm"), "first-run setup: {s}");
         assert!(s.contains("dk start WinApps"), "lazy start: {s}");
         // Readiness asks the RDP server to identify itself. A plain TCP connect

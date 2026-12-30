@@ -838,13 +838,14 @@ pub fn write_cnf_handler(ctx: &Ctx) -> Result<()> {
 /// stratum whose distro matches (Debian/Ubuntu for `.deb`, Fedora/RHEL-family for
 /// `.rpm`), offering to bootstrap one if none exists. The file is copied into
 /// `/tmp` (bound into every stratum) so it's reachable from inside the chroot.
-pub fn strata_install_script() -> &'static str {
+pub fn strata_install_script() -> String {
     r####"#!/bin/sh
 # ManifestOS — install a foreign package file into its stratum (generated; do not edit).
 # Usage: strata-install <file.deb | file.rpm> …
 set -e
 [ $# -ge 1 ] || { echo 'usage: strata-install <file.deb | file.rpm> …' >&2; exit 2; }
 
+{ask}
 bedrock() { [ -d /bedrock/run/enabled_strata ]; }
 
 find_stratum() {  # $1 = distro IDs, e.g. 'debian|ubuntu'
@@ -878,8 +879,8 @@ staged() { d=$(mktemp -d /tmp/strata-install.XXXXXX); cp "$1" "$d/"; echo "$d/$(
 
 install_deb() {
   s=$(find_stratum 'debian|ubuntu') || {
-    printf '\nNo Debian/Ubuntu system is set up (needed for .deb). Add one now? [y/N] ' >&2
-    read -r r; case $r in [yY]|[yY][eE][sS]) sudo manifest strata add debian --expose apt dpkg && s=debian ;; *) echo 'Cancelled.' >&2; return 1 ;; esac
+    ask 'No Debian/Ubuntu system is set up (needed for .deb). Add one now?' || { echo 'Cancelled.' >&2; return 75; }
+    sudo manifest strata add debian --expose apt dpkg && s=debian
   }
   p=$(staged "$1")
   inside "$s" sh -c "apt-get update; apt-get install -y '$p' || { dpkg -i '$p'; apt-get install -f -y; }"
@@ -888,8 +889,8 @@ install_deb() {
 
 install_rpm() {
   s=$(find_stratum 'fedora|rhel|centos|rocky|almalinux') || {
-    printf '\nNo Fedora system is set up (needed for .rpm). Add one now? [y/N] ' >&2
-    read -r r; case $r in [yY]|[yY][eE][sS]) sudo manifest strata add fedora --expose dnf rpm && s=fedora ;; *) echo 'Cancelled.' >&2; return 1 ;; esac
+    ask 'No Fedora system is set up (needed for .rpm). Add one now?' || { echo 'Cancelled.' >&2; return 75; }
+    sudo manifest strata add fedora --expose dnf rpm && s=fedora
   }
   p=$(staged "$1")
   inside "$s" dnf install -y "$p"
@@ -907,6 +908,7 @@ for f in "$@"; do
   esac
 done
 "####
+    .replace("{ask}\n", crate::android::ask_fn())
 }
 
 /// The file-manager "open with" handler for `.deb`/`.rpm` (standard MIME types,
