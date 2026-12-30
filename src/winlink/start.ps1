@@ -7,6 +7,10 @@ $dir = $PSScriptRoot
 $c = 'HKCU:\Console\%%Startup'; New-Item $c -Force | Out-Null
 foreach ($n in 'DelegationConsole', 'DelegationTerminal') { Set-ItemProperty $c $n '{B23D10C0-E52E-411E-9D5B-C09FDF709C7D}' }
 
+# The choice of layouts at the maximize button is about a screen Windows doesn't have.
+$e = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+foreach ($n in 'EnableSnapAssistFlyout', 'EnableSnapBar') { Set-ItemProperty $e $n 0 -Type DWord }
+
 # Windows remembers what a shared folder had in it for 10 seconds. A request has to be seen at once.
 if ((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters').FileNotFoundCacheLifetime -ne 0) {
     Set-SmbClientConfiguration -DirectoryCacheLifetime 0 -FileInfoCacheLifetime 0 -FileNotFoundCacheLifetime 0 -Force
@@ -20,6 +24,14 @@ if (-not (Test-Path $exe)) {
     & C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /out:$exe /r:System.Windows.Forms.dll "$own\agent.cs" 2>&1 | Set-Content "$dir\build.log"
 }
 $agent = Start-Process $exe -ArgumentList "`"$dir`"" -PassThru
+
+# The folder both sides have, as a drive by the same name and at the side of each Open and Save dialog.
+$share = '\\host.lan\Data\Windows Transfer'
+$label = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2\$($share.Replace('\', '#'))"
+New-Item $label -Force | Out-Null; Set-ItemProperty $label '_LabelFromReg' 'Windows Transfer'
+if (-not (Test-Path 'S:\')) { net use S: $share /persistent:no 2>&1 | Out-Null }
+$shell = New-Object -ComObject Shell.Application
+if ('S:\' -notin $shell.Namespace('shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}').Items().Path) { $shell.Namespace('S:\').Self.InvokeVerb('pintohome') }
 
 # The rest once for each version of it.
 $k = 'HKLM:\SOFTWARE\ManifestOS'; New-Item $k | Out-Null

@@ -21,6 +21,12 @@ pub fn open(_path: &str) -> Result<Ending> {
     bail!("only on Linux")
 }
 
+pub fn notify(_text: &str) {}
+
+pub fn turn(_name: &str) -> Result<()> {
+    Ok(())
+}
+
 pub fn run(_script: &str) -> Result<()> {
     bail!("only on Linux")
 }

@@ -64,15 +64,22 @@ fn setting(conf: &str, name: &str) -> Option<String> {
 
 /// What FreeRDP is started with, a line for each. It reads them from its input: a command
 /// line, with the password in it, is there for every program to see. Pure — unit-tested.
-fn client_args(conf: &str) -> Option<String> {
+/// `scale` is in percent.
+fn client_args(conf: &str, scale: u32) -> Option<String> {
     let user = setting(conf, "RDP_USER")?;
     let pass = setting(conf, "RDP_PASS")?;
     let address = setting(conf, "RDP_IP").unwrap_or_else(|| "127.0.0.1".into());
+    // For Store apps there are only these three.
+    let (scale, device) = match scale.clamp(100, 500) {
+        s @ 100..=119 => (s, 100),
+        s @ 120..=159 => (s, 140),
+        s => (s, 180),
+    };
     Some(format!(
         "/v:{address}:3389\n/u:{user}\n/p:{pass}\n/cert:ignore\n\
          /app:program:C:\\Windows\\System32\\conhost.exe,cmd:--headless powershell -NoProfile \
          -ExecutionPolicy Bypass -File {GUEST_DIR}\\start.ps1\n\
-         +auto-reconnect\n/dynamic-resolution\n+clipboard\n/sound\n/log-level:ERROR\n"
+         /scale-desktop:{scale}\n/scale-device:{device}\n+auto-reconnect\n/dynamic-resolution\n+clipboard\n/sound\n/log-level:ERROR\n"
     ))
 }
 
@@ -167,6 +174,7 @@ pub fn serve() -> Result<()> {
     write!(held, "{}", std::process::id())?;
 
     write_scripts(&dir)?;
+    let _ = fs::create_dir_all(home().join("Windows Transfer"));
     let _ = fs::remove_file(dir.join("alive"));
     for old in fs::read_dir(dir.join("out"))?.flatten() {
         let _ = fs::remove_file(old.path());
@@ -180,10 +188,13 @@ pub fn serve() -> Result<()> {
     }
 
     let conf = fs::read_to_string(home().join(".config/winapps/winapps.conf")).context("the Windows VM isn't set up")?;
-    let args = client_args(&conf).context("winapps.conf has no user or password for Windows")?;
+    let args = client_args(&conf, crate::winfocus::scale().unwrap_or(100)).context("winapps.conf has no user or password for Windows")?;
     let program = client().context("FreeRDP isn't installed")?;
     let requests = dir.join("in");
     std::thread::spawn(move || crate::winfocus::follow(&requests));
+    let changed = dir.join("menu");
+    let _ = fs::remove_file(&changed);
+    std::thread::spawn(move || follow_menu(&changed));
 
     // A client that crashed takes every window with it, but only here: connecting again
     // brings them back. Not when Windows ended it, or somebody signed in on its own screen.
@@ -197,6 +208,18 @@ pub fn serve() -> Result<()> {
     }
     let _ = fs::remove_file(dir.join("alive"));
     Ok(())
+}
+
+/// Keeps the menu here up to date with the one in Windows, which the helper writes `changed`
+/// for. An installer takes a moment to put all of it there.
+fn follow_menu(changed: &Path) {
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        if age(changed).is_some_and(|a| a > Duration::from_secs(3)) {
+            let _ = fs::remove_file(changed);
+            let _ = crate::winapps::refresh_app_launchers();
+        }
+    }
 }
 
 fn connect(program: &str, args: &str) -> Result<std::process::Child> {
@@ -358,18 +381,34 @@ fn check() -> Result<()> {
     Ok(())
 }
 
+/// Says something in passing, in place of what the launcher said if that's still there.
+pub fn notify(text: &str) {
+    if have("notify-send") {
+        let _ = Command::new("notify-send")
+            .args(["-a", "Windows", "-t", "6000", "-h", "string:x-canonical-private-synchronous:manifest-windows"])
+            .args(["--", "Windows", text])
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Holds a lock by this name until it's dropped, after waiting for whoever has it.
+pub fn turn(name: &str) -> Result<File> {
+    let path = dir().join(name);
+    fs::create_dir_all(dir())?;
+    let file = File::options().create(true).truncate(false).write(true).open(&path)
+        .with_context(|| format!("could not write {}", path.display()))?;
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+    Ok(file)
+}
+
 /// Opens an app and waits until it's closed: `manifest __winlink open 'C:\...\App.exe'`.
 pub fn open(path: &str) -> Result<Ending> {
     check()?;
     let name = path.rsplit('\\').next().unwrap_or(path);
     let slow = || {
-        if unsafe { libc::isatty(0) } == 0 && have("notify-send") {
-            // In place of the launcher's own, if that's still there.
-            let _ = Command::new("notify-send")
-                .args(["-a", "Windows", "-t", "6000", "-h", "string:x-canonical-private-synchronous:manifest-windows"])
-                .args(["Windows", &format!("Opening {name}...")])
-                .stderr(Stdio::null())
-                .status();
+        if unsafe { libc::isatty(0) } == 0 {
+            notify(&format!("Opening {name}..."));
         }
     };
     ask(&dir(), path, &PATIENCE, &start_serving, &slow)
@@ -502,14 +541,15 @@ mod tests {
     #[test]
     fn the_client_gets_one_unseen_program_and_no_desktop() {
         let vm = crate::manifest::WindowsVm::default();
-        let args = client_args(&crate::winapps::winapps_conf(&vm, "s3cret")).unwrap();
+        let args = client_args(&crate::winapps::winapps_conf(&vm, "s3cret"), 175).unwrap();
+        assert!(args.contains("\n/scale-desktop:175\n/scale-device:180\n"), "{args}");
         assert!(args.lines().any(|l| l == "/p:s3cret") && args.lines().any(|l| l == "/v:127.0.0.1:3389"), "{args}");
         let app = args.lines().find(|l| l.starts_with("/app:")).unwrap();
         assert!(app.contains("conhost.exe,cmd:--headless "), "no terminal: {app}");
         assert!(app.ends_with(r"\link\start.ps1") && !app.contains("Z:"), "{app}");
         assert_eq!(app.matches(',').count(), 1, "FreeRDP takes a comma for the next setting: {app}");
         assert!(!args.contains("/shell"), "{args}");
-        assert_eq!(client_args("RDP_USER=\"a\"\nRDP_PASS=\"\"\n"), None);
+        assert_eq!(client_args("RDP_USER=\"a\"\nRDP_PASS=\"\"\n", 100), None);
     }
 
     #[test]

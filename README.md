@@ -838,6 +838,9 @@ dongles and heavy CAD.
 - `manifest windows-vm` sets it up on demand, never at install time: it's a
   multi-gigabyte Windows install. What you install in it appears in your menu by
   itself; `--link` looks again.
+- `~/Windows Transfer` is a shared folder: in Windows it's the drive `S:`, and it's
+  at the side of every Open and Save dialog.
+- Windows draws at the scale of your screen.
 - Like Android, it starts when you open an app and stops after `idle_minutes`
   (30 by default; `0` keeps it running).
 - `vm` settings: `backend` (`docker`, `podman`, `libvirt`), `version` (`11`,

@@ -290,13 +290,37 @@ pub fn link_apps(ctx: &Ctx) -> Result<()> {
 }
 
 /// Has Windows list its Start menu, and makes a launcher for each app in it. Returns how
-/// many there are.
+/// many there are, and says which are new.
 pub fn refresh_app_launchers() -> Result<usize> {
+    // An installer that ends and the menu in Windows that changed both ask for it.
+    let _turn = winlink::turn("apps-lock")?;
+    let menu = std::path::PathBuf::from(expand("$HOME/.local/share/applications"));
+    let had = app_names(&menu);
     let list = winlink::dir().join("apps.tsv");
     let _ = std::fs::remove_file(&list);
     winlink::run("apps.ps1")?;
     let tsv = std::fs::read_to_string(&list).context("Windows didn't list its apps")?;
-    write_app_launchers(&tsv, &winlink::dir().join("icons"), std::path::Path::new(&expand("$HOME/.local/share/applications")))
+    let count = write_app_launchers(&tsv, &winlink::dir().join("icons"), &menu)?;
+    let new: Vec<String> = app_names(&menu).into_iter().filter(|n| !had.contains(n)).collect();
+    if !new.is_empty() {
+        let text = match new.len() {
+            1..=4 => format!("Added to your apps: {}", new.join(", ")),
+            n => format!("Added {n} Windows apps to your apps"),
+        };
+        println!("  · {text}");
+        winlink::notify(&text);
+    }
+    Ok(count)
+}
+
+/// The names of the installed Windows apps in the menu.
+fn app_names(menu: &std::path::Path) -> std::collections::BTreeSet<String> {
+    let entries = std::fs::read_dir(menu).into_iter().flatten().flatten();
+    entries
+        .filter(|e| e.file_name().to_string_lossy().starts_with("manifest-winvm-app-"))
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .filter_map(|t| t.lines().find_map(|l| l.strip_prefix("Name=").map(String::from)))
+        .collect()
 }
 
 /// Takes out what WinApps' own installer put in the menu. Does nothing where it never ran.
@@ -948,14 +972,11 @@ fi
 
 # 6. What it installed belongs in the menu.
 echo "Checking for newly installed Windows apps..."
-manifest __winvm-apps >/dev/null 2>&1
+manifest __winvm-apps 2>/dev/null       # and it says so
 APPSAFTER=$(mktemp) && list_apps > "$APPSAFTER"
 new=$(comm -13 "$APPSBEFORE" "$APPSAFTER" 2>/dev/null)
 rm -f "$APPSBEFORE" "$APPSAFTER"
-if [ -n "$new" ]; then
-  tell "Added to your apps: $(printf '%s\n' "$new" | paste -sd, - | sed 's/,/, /g')"
-  exit 0
-fi
+[ -z "$new" ] || exit 0
 # Nothing new was installed, which is normal: plenty of Windows tools are a single
 # portable .exe that IS the app (Rufus, for one). So make a launcher for the file itself.
 # An installer or a package is no such app, and neither is one that's in the menu already.
@@ -2689,7 +2710,7 @@ mod tests {
         assert!(entries.is_empty() && !calls.iter().any(|c| c.contains("Added")), "{calls:#?} {entries:?}");
         let installs = "mkdir -p \"$apps\"; echo 'Name=New App' > \"$apps/manifest-winvm-app-new.desktop\"";
         let (calls, _, entries) = launched("installed", "~/Downloads/Setup 1.exe", installs, &|_| ());
-        assert!(calls.last().unwrap().ends_with("Added to your apps: New App"), "{calls:#?}");
+        assert_eq!(calls.last().unwrap(), "manifest __winvm-apps", "which is what says so");
         assert_eq!(entries, ["manifest-winvm-app-new.desktop"]);
     }
 
@@ -3022,6 +3043,7 @@ mod tests {
         std::fs::write(apps.join("manifest-winvm-portable.desktop"), "").unwrap();
         assert_eq!(write("Water Fox\tC:\\w.exe\t\n"), 1);
         assert!(read("other").is_err() && apps.join("manifest-winvm-portable.desktop").exists());
+        assert_eq!(app_names(&apps).into_iter().collect::<Vec<_>>(), ["Water Fox"]);
         assert_eq!(write(""), 0);
         assert!(read("water-fox").is_ok());
         std::fs::remove_dir_all(&dir).unwrap();

@@ -58,9 +58,10 @@ static class Agent {
     static string Class(IntPtr w) { var s = new StringBuilder(256); GetClassName(w, s, 256); return s.ToString(); }
     static int Pid(IntPtr w) { int p; GetWindowThreadProcessId(w, out p); return p; }
 
+    [DllImport("user32")] static extern bool SetProcessDPIAware();
     [STAThread] static int Main(string[] a) {
         if (a.Length == 2 && a[0] == "--says") return Says(int.Parse(a[1]));
-        dir = a[0];
+        dir = a[0]; SetProcessDPIAware();      // or every size is as if at 100%
         bool first; one = new System.Threading.Mutex(true, "ManifestOS", out first); if (!first) return 0;   // connecting again starts another
         Others();
         keep = Seen; SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, keep, 0, 0, 0);   // EVENT_OBJECT_SHOW
@@ -70,8 +71,18 @@ static class Agent {
         slow.SetApartmentState(System.Threading.ApartmentState.STA); slow.IsBackground = true;
         SystemParametersInfo(0x2001, 0, IntPtr.Zero, 2);      // SPI_SETFOREGROUNDLOCKTIMEOUT: the person at the desktop decides
         ui = new Control(); ui.CreateControl(); var h = ui.Handle;
-        Log("up in session " + session); slow.Start();
+        Log("up in session " + session); slow.Start(); Menu();
         Application.Run(); return 0;
+    }
+
+    // What's in the Start menu belongs in the menu there, as soon as an installer puts it here.
+    static readonly List<FileSystemWatcher> menus = new List<FileSystemWatcher>();
+    static void Menu() {
+        foreach (var f in new[] { Environment.SpecialFolder.CommonPrograms, Environment.SpecialFolder.Programs }) try {
+            var m = new FileSystemWatcher(Environment.GetFolderPath(f), "*.lnk") { IncludeSubdirectories = true, NotifyFilter = NotifyFilters.FileName };
+            FileSystemEventHandler on = delegate { try { File.WriteAllText(Path.Combine(dir, "menu"), DateTime.Now + "\n"); } catch (Exception e) { Log("menu: " + e.Message); } };
+            m.Created += on; m.Deleted += on; m.Renamed += delegate { on(null, null); }; m.EnableRaisingEvents = true; menus.Add(m);
+        } catch (Exception e) { Log("menu: " + e.Message); }
     }
 
     // Any other session of this account: a client edition has room for one.
@@ -108,6 +119,20 @@ static class Agent {
         for (IntPtr k = GetWindow(w, 5); k != IntPtr.Zero; k = GetWindow(k, 2)) if (GetWindowRect(k, out r)) p.In[k] = new Point { X = r.L - p.At.X, Y = r.T - p.At.Y };
         return p;
     }
+    // The desktop says where it put a window, and Windows moves it there. Of one that can't be resized Windows doesn't
+    // tell the client the invisible frame, so it ends up that much further or smaller, the client says so again, and it
+    // slides off to the right. With the frame of one that can be resized it's told. Only once it slides: until it's on the screen,
+    // the desktop is to know it as one with a fixed size, or it's tiled. The inside stays as large as it was.
+    static bool Slides(IntPtr w, int dx, int dy, Place was, Place now) {
+        int style = GetWindowLong(w, -16); Rect all, seen, a, b;
+        int less = was.W - now.W, lower = was.H - now.H; bool cut = less > 3 && less <= 80 && lower >= -3 && lower <= 80, same = Math.Abs(less) <= 3 && Math.Abs(lower) <= 3;
+        if (!cut && !same || (style & 0x40000) != 0 || (style & 0xC00000) != 0xC00000 || IsZoomed(w) || GetAsyncKeyState(1) < 0) return false;
+        if (!GetWindowRect(w, out all) || DwmGetWindowAttribute(w, 9, out seen, 16) != 0 || seen.R <= seen.L) return false;
+        int l = seen.L - all.L, t = seen.T - all.T; if (l <= 0 || same && (Math.Abs(dx - l) > 3 || Math.Abs(dy - t) > 3)) return false;
+        GetClientRect(w, out a); SetWindowLong(w, -16, style | 0x40000); SetWindowPos(w, IntPtr.Zero, 0, 0, 0, 0, 0x37); GetClientRect(w, out b);
+        SetWindowPos(w, IntPtr.Zero, all.L - l, all.T - t, was.W + a.R - b.R, was.H + a.B - b.B, 0x34);
+        Log("window " + w + " kept from sliding"); return true;
+    }
     static void Moved(IntPtr hook, uint ev, IntPtr w, int obj, int child, uint thread, uint time) { if (obj == 0) lock (gate) Moved(w); }
     static bool Times(int x, int dx, int y, int dy) { for (int i = 1; i < 5; i++) if (x == i * dx && y == i * dy) return true; return false; }
     static void Moved(IntPtr w) {
@@ -118,15 +143,17 @@ static class Agent {
         }
         if (n > 0) { RedrawWindow(w, IntPtr.Zero, IntPtr.Zero, 0x485); }
         if (dx != 0 || dy != 0) Log("window " + w + " moved " + dx + "," + dy + ", put back " + n + " of " + was.In.Count);
+        if (Slides(w, dx, dy, was, now)) { now = Look(w); now.Placed = true; places[w] = now; again[w] = DateTime.UtcNow; return; }
         now.Placed = was.Placed || dx != 0 || dy != 0;
         if (dx != 0 || dy != 0 || now.W != was.W || now.H != was.H) again[w] = DateTime.UtcNow;
         // And it leaves the invisible frame out, on the left, on the right and below. A window gets it back when it's first placed, and one that can't be resized always, unless the desktop insists.
         now.Again = was.Again; now.Last = was.Last; if ((DateTime.UtcNow - now.Last).TotalSeconds > 2) now.Again = 0; int less = was.W - now.W;
-        if (less > 0 && less <= 40 && was.H - now.H <= 40 && ((GetWindowLong(w, -16) & 0x40000) == 0 || !was.Placed) && now.Again < 3) {
+        if (less > 0 && less <= 80 && was.H - now.H <= 80 && ((GetWindowLong(w, -16) & 0x40000) == 0 || !was.Placed) && now.Again < 3) {
             now.Again++; now.Last = DateTime.UtcNow; { Rect at; GetWindowRect(w, out at); SetWindowPos(w, IntPtr.Zero, at.L - less / 2, at.T, was.W, was.H, 0x34); now.At.X -= less / 2; } again[w] = DateTime.UtcNow; Log("window " + w + " back to " + was.W + "x" + was.H + " from " + now.W + "x" + now.H); now.W = was.W; now.H = was.H;
         }
         places[w] = now;
     }
+    [DllImport("user32")] static extern bool GetClientRect(IntPtr w, out Rect r);
     [DllImport("user32")] static extern int GetWindowLong(IntPtr w, int what);
 
     static void Seen(IntPtr hook, uint ev, IntPtr w, int obj, int child, uint thread, uint time) {
