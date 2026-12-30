@@ -613,7 +613,7 @@ const TYPES: [&str; 9] = ["text", "secret", "boolean", "select", "multiselect", 
 /// Only for `verify`: a system can have one in the manifest it was set up with, and
 /// that has to stay of use.
 pub fn check_types(questions: &[Question]) -> Result<()> {
-    for q in questions.iter().filter(|q| !TYPES.contains(&q.qtype.as_str())) {
+    if let Some(q) = questions.iter().find(|q| !TYPES.contains(&q.qtype.as_str())) {
         bail!("`{}`: there's no question type `{}`. The types are {}", q.id, q.qtype, TYPES.join(", "));
     }
     Ok(())
