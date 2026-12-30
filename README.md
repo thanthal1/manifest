@@ -179,7 +179,7 @@ Arch's names, and whoever installs it picks the base: an installer, or
 - What's under `conditional` for a base by its name stays as it is, for what the
   engine can't know.
 
-It's refused where the desktop isn't there at all, and for `android`, `windows` and
+It's refused where the desktop isn't there at all, for `android` on openSUSE, and for
 hooks that run `pacman`. A setup that only works on one base says so with `base`, `"arch"`
 included, and then it isn't moved. `manifest describe` has how a setup does on each
 base, under `bases`. A setup that a system [follows](#a-manifest-on-github) goes through the
@@ -195,7 +195,9 @@ same each time it changes.
 | `system.kernel` | all | its own | its own | its own | its own |
 | `system.nvidia` | NVIDIA's or nouveau | nouveau | nouveau | nouveau | nouveau |
 | `boot.secure_boot` | yes | with systemd-boot | with systemd-boot | with systemd-boot | with systemd-boot |
-| `repos.multilib`, `repos.cachyos`, `android`, `windows` | yes | not yet | not yet | not yet | not yet |
+| `windows` | yes | yes | yes | yes | yes |
+| `android` | yes | yes, from 13 on | yes | yes | no: its kernel lacks binder |
+| `repos.multilib`, `repos.cachyos` | yes | not yet | not yet | not yet | not yet |
 
 **With a `base`, `packages` has the names that base gives them**: `network-manager` on
 Debian is `networkmanager` on Arch and `NetworkManager` on Fedora and openSUSE. What
@@ -778,6 +780,12 @@ running once started (`waydroid session stop` stops it).
 APKMirror split bundles, or F-Droid ids — and those file types open-to-install.
 F-Droid is set up in-container as an app store.
 
+On another base than Arch, Waydroid comes from the distro: Fedora has it, and
+Debian 13 has it among its backports, which the engine switches on for this. Ubuntu
+26.04 doesn't, so there it's from [Waydroid's own repository](https://repo.waydro.id),
+trusted for that alone. openSUSE's kernel is built without binder, which Android
+needs, so a manifest with `android` is refused there before anything is changed.
+
 `system` picks the image: `VANILLA` (no Google), `GAPPS` (Play services, which
 many apps need) or `FOSS` (microG). `mode` is `multi_windows` (each app is its
 own window, the default) or `fullscreen` (one Android desktop). To reproduce
@@ -807,6 +815,9 @@ an app needs, before you spend twenty minutes on an install that can't work.
   `exe` that the menu launcher opens.
 - Double-clicking an `.exe` or `.msi` offers to install it (`windows-install`).
 - The first time, `manifest windows-setup` installs Wine and what apps need.
+- It's the base's own Wine. Debian's runs 64-bit programs only, and most installers
+  are 32-bit, so there the engine also switches on the `i386` architecture and
+  installs `wine32`.
 
 **The compatibility check** recognizes what Wine structurally can't run:
 kernel anti-cheat, kernel drivers, Store (MSIX/APPX) packages, hardware licence

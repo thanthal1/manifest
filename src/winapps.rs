@@ -62,7 +62,7 @@ const IDLE_CONF: &str = "/etc/manifest-os/windows-vm.conf";
 /// `install`.
 pub fn setup(vm: &WindowsVm, ctx: &Ctx) -> Result<()> {
     let backend = vm.backend();
-    if !matches!(backend, "docker" | "podman" | "libvirt") {
+    if !BACKENDS.contains(&backend) {
         bail!("windows.vm.backend must be docker, podman or libvirt (got '{backend}')");
     }
     println!("  · Windows VM tier — backend: {backend}");
@@ -563,8 +563,12 @@ fn slugify(name: &str) -> String {
     if s.is_empty() { "app".into() } else { s }
 }
 
-/// Host packages the tier needs. FreeRDP is the actual window transport.
-fn ensure_deps(vm: &WindowsVm, ctx: &Ctx) -> Result<()> {
+/// What can run the VM.
+pub(crate) const BACKENDS: [&str; 3] = ["docker", "podman", "libvirt"];
+
+/// Host packages the tier needs, by the engine's names. FreeRDP is the actual
+/// window transport.
+pub(crate) fn packages(backend: &str) -> Vec<&'static str> {
     // `dialog` drives WinApps' setup wizard; gawk/curl/netcat are used by its
     // scripts. Missing any of them fails only at `--link`, long after setup.
     let mut pkgs = vec![
@@ -574,28 +578,48 @@ fn ensure_deps(vm: &WindowsVm, ctx: &Ctx) -> Result<()> {
         "freerdp", "iproute2", "libnotify", "git", "dialog", "gawk", "curl", "openbsd-netcat",
         "zenity",
     ];
-    match vm.backend() {
+    match backend {
         "podman" => pkgs.extend(["podman", "podman-compose"]),
         "libvirt" => pkgs.extend(["libvirt", "qemu-full", "virt-manager"]),
-        _ => pkgs.extend(["docker", "docker-compose"]),
+        // `sg`, from shadow, reaches Docker before you have logged in again.
+        _ => pkgs.extend(["docker", "docker-compose", "shadow"]),
     }
+    pkgs
+}
+
+fn ensure_deps(vm: &WindowsVm, ctx: &Ctx) -> Result<()> {
     // Every root step below is skipped when it has already been done. `--needed`
     // makes pacman a no-op, but it still asks for a password -- and this command
     // is re-entered from `windows-vm-run`, i.e. from a .desktop launcher with no
     // TTY, where an interactive sudo aborts the whole setup with
     // "sudo: a terminal is required". A second run on a configured machine must
     // need no root at all.
-    crate::packages::ensure(&pkgs, ctx)?;
+    crate::packages::ensure(&packages(vm.backend()), ctx)?;
     if vm.backend() == "docker" {
         // Docker must actually be running, and the user needs to reach it.
         ensure_service(ctx, "docker.service")?;
         ensure_group(ctx, "docker")?;
     }
     if vm.backend() == "libvirt" {
-        ensure_service(ctx, "libvirtd.service")?;
+        for unit in libvirts_units(ctx.base) {
+            ensure_service(ctx, unit)?;
+        }
         ensure_group(ctx, "libvirt")?;
     }
     Ok(())
+}
+
+/// What to switch on for libvirt. Fedora and openSUSE have a service for each part
+/// of it, started when something asks for that part. The one for all of them can't
+/// run beside those, which are back on at the next start.
+fn libvirts_units(base: crate::base::Base) -> &'static [&'static str] {
+    match base {
+        crate::base::Base::Fedora | crate::base::Base::OpenSuse => &[
+            "virtqemud.socket", "virtnetworkd.socket", "virtstoraged.socket", "virtnodedevd.socket",
+            "virtnwfilterd.socket", "virtsecretd.socket",
+        ],
+        _ => &["libvirtd.service"],
+    }
 }
 
 /// Start and enable a service, but only if it isn't already both. Root is asked
@@ -2792,6 +2816,19 @@ mod tests {
 
     fn vm() -> WindowsVm {
         WindowsVm::default()
+    }
+
+    #[test]
+    fn libvirt_is_switched_on_the_way_the_base_has_it() {
+        use crate::base::Base;
+        for base in [Base::Arch, Base::Debian, Base::Ubuntu] {
+            assert_eq!(libvirts_units(base), ["libvirtd.service"], "{base:?}");
+        }
+        for base in [Base::Fedora, Base::OpenSuse] {
+            assert!(libvirts_units(base).contains(&"virtqemud.socket"), "{base:?}");
+            // The two stop each other.
+            assert!(!libvirts_units(base).contains(&"libvirtd.service"), "{base:?}");
+        }
     }
 
     #[test]

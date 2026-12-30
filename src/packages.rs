@@ -23,6 +23,18 @@ pub fn ensure(packages: &[&str], ctx: &Ctx) -> Result<()> {
     }
 }
 
+/// The command that installs these, for a script that runs later, as root.
+pub fn command(packages: &[&str], base: Base) -> String {
+    let how = match base {
+        Base::Arch => "pacman -S --needed --noconfirm",
+        Base::Debian | Base::Ubuntu => "apt-get -y install",
+        Base::Fedora => "dnf -y install",
+        Base::OpenSuse => "zypper --non-interactive install",
+    };
+    let names = packages.iter().filter_map(|p| base.named(p)).flatten();
+    names.fold(how.to_string(), |line, name| line + " " + name)
+}
+
 /// Whether what the engine calls `package` is installed.
 pub fn has(package: &str, ctx: &Ctx) -> bool {
     match ctx.base {
@@ -159,6 +171,14 @@ mod tests {
     fn git_is_always_installed_for_rollback() {
         assert_eq!(wanted_by(r#"{"schema_version":"1.0.0","packages":["htop"]}"#, &["niri"]), ["linux", "niri", "htop", "git"]);
         assert_eq!(wanted_by(r#"{"schema_version":"1.0.0","packages":["git","niri"]}"#, &["niri"]), ["linux", "niri", "git"]);
+    }
+
+    #[test]
+    fn a_script_installs_with_the_bases_own_command() {
+        assert_eq!(command(&["git", "unzip"], Base::Arch), "pacman -S --needed --noconfirm git unzip");
+        assert_eq!(command(&["python", "lzip"], Base::Debian), "apt-get -y install python3 lzip");
+        assert_eq!(command(&["unzip"], Base::Fedora), "dnf -y install unzip");
+        assert_eq!(command(&["git"], Base::OpenSuse), "zypper --non-interactive install git-core");
     }
 
     #[test]

@@ -517,9 +517,11 @@ fn run() -> Result<()> {
             pacman::bootstrap_paru(&ctx)
         }
         Command::Android => {
-            only_on_arch("android")?;
             refuse_if_run_via_sudo("android")?;
             let ctx = Ctx::new(false);
+            if let Some(why) = android::problem(&manifest::base::Spec { distro: ctx.base, ..Default::default() }) {
+                anyhow::bail!("{why}");
+            }
             android::apply(&manifest::manifest::Android::default(), &ctx)
         }
         Command::Update { dry_run } => {
@@ -623,9 +625,9 @@ fn run() -> Result<()> {
         }
         Command::Script { name } => {
             let body = match name.as_str() {
-                "android-install" => android::installer_script(),
+                "android-install" => android::installer_script(manifest::base::Base::here()),
                 "waydroid-launch" => android::launcher_script(),
-                "waydroid-arm-setup" => android::arm_setup_script(),
+                "waydroid-arm-setup" => android::arm_setup_script(manifest::base::Base::here()),
                 "manifest-install-gui" => android::gui_install_script().to_string(),
                 "strata-install" => strata::strata_install_script().to_string(),
                 "windows-install" => winapps_wine::install_script().to_string(),

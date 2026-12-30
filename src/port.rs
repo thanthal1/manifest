@@ -16,7 +16,7 @@ use crate::base::{self, Base, Spec};
 use crate::manifest::Manifest;
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use std::collections::HashSet;
 
 /// How a manifest does on one base, for a front-end that lets someone choose.
@@ -110,10 +110,8 @@ pub fn to(root: &mut Map<String, Value>, wanted: &Spec, has: Option<&HashSet<Str
     if base == Base::Arch {
         return Ok(Vec::new());
     }
-    for (field, what) in [("android", "Android apps"), ("windows", "Windows apps")] {
-        if root.get(field).is_some_and(|v| !v.is_null() && v != &json!([])) {
-            bail!("its {what} only work on Arch so far");
-        }
+    if let Some(why) = root.get("android").filter(|a| !a.is_null()).and_then(|_| crate::android::problem(wanted)) {
+        bail!("it has Android apps: {why}");
     }
     if hooks(root).any(|h| ARCH_COMMANDS.iter().any(|c| h.split(|c: char| !(c.is_alphanumeric() || "-_".contains(c))).any(|w| w == *c))) {
         bail!("it runs commands that only Arch has");
@@ -328,6 +326,7 @@ fn in_words(names: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn moved(raw: Value, base: &str, has: Option<&[&str]>) -> Result<(Value, Vec<String>)> {
         let mut doc = raw;
@@ -392,17 +391,35 @@ mod tests {
         assert_eq!(moved(raw.clone(), "arch", None).unwrap().0, raw);
         let sid = json!({ "schema_version": "1.0.0", "base": { "distro": "debian", "suite": "sid" }, "packages": ["firefox"] });
         assert_eq!(moved(sid.clone(), "debian", None).unwrap().0, sid);
-        for (needs, says) in [
-            (json!({ "android": {} }), "Android"),
-            (json!({ "post_install": ["sudo pacman -S x"] }), "commands"),
-        ] {
-            let mut raw = json!({ "schema_version": "1.0.0" });
-            raw.as_object_mut().unwrap().extend(needs.as_object().unwrap().clone());
-            assert!(moved(raw, "fedora", None).unwrap_err().to_string().contains(says));
-        }
+        let runs = json!({ "schema_version": "1.0.0", "post_install": ["sudo pacman -S x"] });
+        assert!(moved(runs, "fedora", None).unwrap_err().to_string().contains("commands"));
         // A word in a path isn't a command.
         let fine = json!({ "schema_version": "1.0.0", "post_install": ["echo pacmans"] });
         assert!(moved(fine, "fedora", None).is_ok());
+    }
+
+    #[test]
+    fn android_and_windows_apps_come_along_where_they_run() {
+        let raw = json!({
+            "schema_version": "1.0.0",
+            "packages": ["wine", "docker"],
+            "android": { "apps": ["org.fdroid.fdroid"] },
+            "windows": { "apps": [{ "name": "7-Zip" }], "vm": {} }
+        });
+        for base in ["debian", "ubuntu", "fedora"] {
+            let (m, changes) = moved(raw.clone(), base, None).unwrap();
+            assert_eq!((&m["android"], &m["windows"]), (&raw["android"], &raw["windows"]), "{base}");
+            assert!(changes.is_empty(), "{base}: {changes:?}");
+            base::check(&Manifest::from_str(&m.to_string()).unwrap()).unwrap();
+        }
+        let e = moved(raw.clone(), "opensuse", None).unwrap_err().to_string();
+        assert!(e.contains("binder") && e.contains("Fedora"), "{e}");
+        let on_opensuse = fits(&raw.to_string()).into_iter().find(|f| f.base == Base::OpenSuse).unwrap();
+        assert!(on_opensuse.problem.unwrap().contains("binder"));
+        // One that says it has none is as good as one that doesn't say.
+        let mut without = raw;
+        without["android"] = Value::Null;
+        assert!(moved(without, "opensuse", None).is_ok());
     }
 
     #[test]

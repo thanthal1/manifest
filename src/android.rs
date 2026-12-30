@@ -16,7 +16,7 @@
 //! session that doesn't exist at `manifest install` time (root, no display):
 //! install-time work here, session-dependent work in a guarded first-login hook.
 
-use crate::base::Base;
+use crate::base::{Base, Spec};
 use crate::exec::Ctx;
 use crate::manifest::Android;
 use anyhow::Result;
@@ -30,6 +30,8 @@ const AUTOSTART: &str = "/etc/xdg/autostart/manifest-waydroid-firstrun.desktop";
 const SUDOERS: &str = "/etc/sudoers.d/manifest-waydroid";
 const IDLE_SERVICE: &str = "/etc/systemd/user/waydroid-idle.service";
 const IDLE_TIMER: &str = "/etc/systemd/user/waydroid-idle.timer";
+const BINDER_OPTIONS: &str = "/etc/modprobe.d/manifest-waydroid.conf";
+const BINDER_LOAD: &str = "/etc/modules-load.d/manifest-waydroid.conf";
 const APPLICATIONS_DIR: &str = "/usr/share/applications";
 const MIME_XML: &str = "/usr/share/mime/packages/manifest-android-bundles.xml";
 const MIME_HANDLER: &str = "/usr/share/applications/manifest-apkm-install.desktop";
@@ -64,11 +66,34 @@ pub fn apply(a: &Android, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-/// Install Waydroid (AUR → bootstrap paru first, then install as the user).
+/// Why Android apps can't run on a system built on this, and what to do instead.
+/// `None` if they can.
+pub fn problem(on: &Spec) -> Option<String> {
+    match (on.distro, on.suite.as_deref()) {
+        (Base::OpenSuse, _) => Some(
+            "openSUSE's kernel is built without binder, which everything in Android talks through, so Android apps \
+             can't run on it. Leave `android` out, or build the system on Arch, Debian, Ubuntu or Fedora"
+                .into(),
+        ),
+        (Base::Debian, Some(suite @ ("bookworm" | "bullseye" | "buster"))) => {
+            Some(format!("Debian has Waydroid, which runs Android apps, only from 13 (`trixie`) on, not in `{suite}`"))
+        }
+        _ => None,
+    }
+}
+
+/// Install Waydroid (on Arch: AUR → bootstrap paru first, then install as the user).
 fn ensure_waydroid(ctx: &Ctx) -> Result<()> {
     if ctx.check("sh", &["-c", "command -v waydroid"]) {
         println!("  · waydroid already installed");
         return Ok(());
+    }
+    if ctx.base != Base::Arch {
+        println!("  · installing waydroid");
+        if ctx.base.apt() {
+            crate::apt::add_waydroid(ctx)?;
+        }
+        return crate::packages::ensure(&["waydroid"], ctx);
     }
     println!("  · installing waydroid (AUR)");
     crate::pacman::bootstrap_paru(ctx)?;
@@ -88,8 +113,17 @@ fn ensure_waydroid(ctx: &Ctx) -> Result<()> {
 /// loudly (don't hard-fail) if the kernel lacks it.
 fn ensure_binder(ctx: &Ctx) -> Result<()> {
     println!("  · ensuring binderfs (kernel gate for Waydroid)");
+    if ctx.base.apt() {
+        // Theirs is a module that makes one device of the three, or none. Waydroid
+        // would load it with names of its own if they're missing, but what it wrote
+        // down is what the kernel had when it was set up: the installer's, for a new
+        // system.
+        ctx.write_root(BINDER_OPTIONS, "# Written by manifest (android).\noptions binder_linux devices=binder,hwbinder,vndbinder\n")?;
+        ctx.write_root(BINDER_LOAD, "# Written by manifest (android).\nbinder_linux\n")?;
+        ctx.shell("modprobe -r binder_linux 2>/dev/null || true", true)?;
+    }
     ctx.shell(
-        "modprobe binder_linux 2>/dev/null || modprobe binderfs 2>/dev/null || \
+        "modprobe binder_linux 2>/dev/null || modprobe binderfs 2>/dev/null || grep -qw binder /proc/filesystems || \
          echo 'android: no binder module — kernel needs CONFIG_ANDROID_BINDERFS; \
 Waydroid will not run without it' >&2",
         true,
@@ -275,7 +309,7 @@ pub fn thin_stub(name: &str) -> String {
     format!(
         "#!/bin/sh\n\
          # ManifestOS thin stub — the real logic lives in the `manifest` binary and\n\
-         # updates with `pacman -Syu` (no regeneration needed). Do not edit.\n\
+         # updates with it (no regeneration needed). Do not edit.\n\
          exec sh -c \"$(manifest __script {name})\" manifest \"$@\"\n"
     )
 }
@@ -327,24 +361,28 @@ fn write_arm_setup(ctx: &Ctx) -> Result<()> {
 /// an x86 host (idempotent). Uses the standard `waydroid_script` tool. Called
 /// automatically by `android-install` when it detects an ARM-only app on x86.
 /// Pure — structure unit-tested.
-pub fn arm_setup_script() -> String {
+pub fn arm_setup_script(base: Base) -> String {
+    let mut tools = vec!["git", "python", "lzip"];
+    if base.apt() {
+        tools.push("python3-venv");
+    }
     format!(
         "#!/bin/sh\n\
          # ManifestOS — install ARM translation into Waydroid via waydroid_script,\n\
-         # in an isolated venv (Arch python is externally-managed). Generated logic.\n\
+         # in an isolated venv (the distro's python is externally-managed). Generated logic.\n\
          command -v waydroid >/dev/null || {{ echo 'waydroid-arm-setup: waydroid not installed' >&2; exit 1; }}\n\
          {helper}\
          if msudo waydroid shell getprop ro.dalvik.vm.native.bridge 2>/dev/null | grep -qiE 'libndk|libhoudini'; then\n  \
            echo 'waydroid-arm-setup: ARM translation already installed'; exit 0\n\
          fi\n\
          echo 'waydroid-arm-setup: installing ARM translation (one-time; downloads translation blobs)'\n\
-         msudo pacman -S --needed --noconfirm git python lzip >/dev/null 2>&1 || true\n\
+         msudo {install} >/dev/null 2>&1 || true\n\
          d=$(mktemp -d)\n\
          if ! git clone --depth 1 https://github.com/casualsnek/waydroid_script \"$d/ws\" >/dev/null 2>&1; then\n  \
            echo '  ! could not clone waydroid_script' >&2; msudo rm -rf \"$d\"; exit 1\n\
          fi\n\
          echo '  · setting up its Python deps in a venv'\n\
-         python -m venv \"$d/venv\" >/dev/null 2>&1\n\
+         python3 -m venv \"$d/venv\" >/dev/null 2>&1\n\
          if [ -f \"$d/ws/requirements.txt\" ]; then \"$d/venv/bin/pip\" install -q -r \"$d/ws/requirements.txt\" >/dev/null 2>&1; fi\n\
          \"$d/venv/bin/pip\" install -q InquirerPy requests tqdm >/dev/null 2>&1 || true\n\
          waydroid session stop >/dev/null 2>&1 || true\n\
@@ -357,6 +395,7 @@ pub fn arm_setup_script() -> String {
            echo '  ! ARM translation install failed (tried libndk and libhoudini)' >&2; msudo rm -rf \"$d\"; exit 1\n\
          fi\n",
         helper = sudo_helper(),
+        install = crate::packages::command(&tools, base),
     )
 }
 
@@ -368,7 +407,7 @@ pub fn arm_setup_script() -> String {
 /// modules), and installed as one split-install session via `pm` in the
 /// container; on failure it falls back to installing the base APK alone. The
 /// cmd installer on the Android side. Pure — structure unit-tested.
-pub fn installer_script() -> String {
+pub fn installer_script(base: Base) -> String {
     let body = r####"#!/bin/sh
 # ManifestOS — install an Android app/bundle into Waydroid (generated; do not edit).
 # Usage: android-install <file.apk | file.apkm | file.apks | file.xapk | fdroid.package.id> …
@@ -409,7 +448,7 @@ install_bundle() {
   fi
   if [ "$extracted" = 0 ]; then
     echo "  · installing unzip and retrying" >&2
-    msudo pacman -S --needed --noconfirm unzip >/dev/null 2>&1 && unzip -qo "$bundle" -d "$dir" && extracted=1
+    msudo @INSTALL@ unzip >/dev/null 2>&1 && unzip -qo "$bundle" -d "$dir" && extracted=1
   fi
   [ "$extracted" = 1 ] || { echo "  ! cannot read $bundle (no working extractor)" >&2; rm -rf "$dir"; return 1; }
   # mktemp -d is 0700; make it traversable/readable so the base-APK fallback's
@@ -516,6 +555,7 @@ done
 @STAMP@
 "####;
     body.replace("@ENSURE@\n", &ensure_up())
+        .replace("@INSTALL@ unzip", &crate::packages::command(&["unzip"], base))
         .replace("@RELAZY@\n", relaunch_rewrite())
         .replace("@STAMP@\n", stamp_activity())
 }
@@ -527,19 +567,20 @@ done
 pub fn refresh_file_handlers(ctx: &Ctx) -> Result<()> { write_mime(ctx) }
 
 fn write_mime(ctx: &Ctx) -> Result<()> {
-    if ctx.base != Base::Arch {
-        // Waydroid, Wine and the Windows VM are only set up on Arch.
-        return write_mime_defaults(ctx);
+    let android = runs_on(ctx.base);
+    if android {
+        println!("  · registering .apk/.apkm/.apks/.xapk → open with Waydroid");
+        ctx.write_root(MIME_XML, mime_xml())?;
+        // As pacman's own hook does it: with a sync for each of a thousand files it
+        // takes minutes on a slow disk.
+        ctx.shell("PKGSYSTEM_ENABLE_FSYNC=0 update-mime-database /usr/share/mime 2>/dev/null || true", true)?;
     }
-    println!("  · registering .apk/.apkm/.apks/.xapk → open with Waydroid");
-    ctx.write_root(MIME_XML, mime_xml())?;
-    // As pacman's own hook does it: with a sync for each of a thousand files it
-    // takes minutes on a slow disk.
-    ctx.shell("PKGSYSTEM_ENABLE_FSYNC=0 update-mime-database /usr/share/mime 2>/dev/null || true", true)?;
     ctx.write_root(GUI_INSTALL, &thin_stub("manifest-install-gui"))?;
     ctx.sudo("chmod", &["0755", GUI_INSTALL])?;
     write_askpass(ctx)?;
-    ctx.write_root(MIME_HANDLER, mime_handler_desktop())?;
+    if android {
+        ctx.write_root(MIME_HANDLER, mime_handler_desktop())?;
+    }
     // Windows installers: the handler + the runtime command it needs. Wine
     // itself is NOT installed here — windows-install offers that on first use.
     ctx.write_root("/usr/local/bin/windows-install", &thin_stub("windows-install"))?;
@@ -571,9 +612,13 @@ fn write_mime_defaults(ctx: &Ctx) -> Result<()> {
     ctx.write_root(MIMEAPPS, &merge_mimeapps(&existing, &associations_on(ctx.base)))
 }
 
+fn runs_on(base: Base) -> bool {
+    problem(&Spec { distro: base, ..Spec::default() }).is_none()
+}
+
 /// Those of them that `base` has the handler for.
 fn associations_on(base: Base) -> Vec<(&'static str, &'static str)> {
-    let there = |handler: &str| base == Base::Arch || handler == "manifest-strata-install.desktop";
+    let there = |handler: &str| runs_on(base) || handler != "manifest-apkm-install.desktop";
     default_associations().iter().copied().filter(|(_, handler)| there(handler)).collect()
 }
 
@@ -1121,7 +1166,7 @@ mod tests {
 
     #[test]
     fn installer_asks_for_a_password_where_one_can_be_typed() {
-        for s in [installer_script(), arm_setup_script()] {
+        for s in [installer_script(Base::Arch), arm_setup_script(Base::Debian)] {
             // The command itself is always `sudo -n`: authentication happens up
             // front in `mos_auth` (terminal prompt, or a dialog via SUDO_ASKPASS),
             // so no privileged call can hang — or die with "a password is
@@ -1142,7 +1187,7 @@ mod tests {
 
     #[test]
     fn installer_probes_the_boot_without_root() {
-        let s = installer_script();
+        let s = installer_script(Base::Arch);
         // Up to 120 probes: one password prompt each would be unusable, so the
         // readiness check has to be something the user can run themselves.
         assert!(s.contains("waydroid app list"), "unprivileged probe: {s}");
@@ -1275,7 +1320,7 @@ exit 0"#,
 
     #[test]
     fn installer_handles_apk_fdroid_and_split_bundles() {
-        let s = installer_script();
+        let s = installer_script(Base::Arch);
         assert!(s.starts_with("#!/bin/sh"), "{s}");
         assert!(s.contains("*.apk)"), "plain apk: {s}");
         assert!(s.contains("*.apkm|*.apks|*.xapk)"), "bundle dispatch: {s}");
@@ -1308,7 +1353,7 @@ exit 0"#,
 
     #[test]
     fn installer_delegates_deb_rpm_to_strata_install() {
-        let s = installer_script();
+        let s = installer_script(Base::Arch);
         assert!(s.contains("*.deb|*.rpm)"), "deb/rpm handled: {s}");
         assert!(s.contains("strata-install \"$app\""), "delegates to strata-install: {s}");
     }
@@ -1355,7 +1400,7 @@ exit 0"#,
 
     #[test]
     fn arm_setup_installs_libndk_idempotently() {
-        let s = arm_setup_script();
+        let s = arm_setup_script(Base::Arch);
         assert!(s.contains("waydroid_script"), "uses waydroid_script: {s}");
         assert!(s.contains("install libndk"), "installs libndk: {s}");
         // Idempotent — skips if the native bridge is already set.
@@ -1364,7 +1409,7 @@ exit 0"#,
 
     #[test]
     fn installer_auto_sets_up_arm_translation_on_x86() {
-        let s = installer_script();
+        let s = installer_script(Base::Arch);
         assert!(s.contains("uname -m"), "checks host arch: {s}");
         assert!(s.contains("*arm*)"), "detects arm-only abi split: {s}");
         assert!(s.contains("waydroid-arm-setup"), "invokes arm setup: {s}");
@@ -1474,5 +1519,24 @@ exit 0"#,
     fn shq_escapes_single_quotes() {
         assert_eq!(shq("abc"), "'abc'");
         assert_eq!(shq("a'b"), "'a'\\''b'");
+    }
+
+    #[test]
+    fn scripts_use_the_bases_own_package_manager() {
+        for (base, how) in [(Base::Arch, "pacman -S"), (Base::Debian, "apt-get -y install"), (Base::Ubuntu, "apt-get -y install"), (Base::Fedora, "dnf -y install")] {
+            let (install, arm) = (installer_script(base), arm_setup_script(base));
+            assert!(install.contains(&format!("msudo {how}")) && !install.contains("@INSTALL@"), "{base:?}");
+            assert!(arm.contains(&format!("msudo {how}")) && arm.contains("python3 -m venv"), "{base:?}");
+            assert_eq!(arm.contains("python3-venv"), base.apt(), "Debian has it apart: {base:?}");
+            assert!(base == Base::Arch || !(install.contains("pacman -S ") || arm.contains("pacman -S ")), "{base:?}");
+        }
+    }
+
+    #[test]
+    fn files_open_with_what_the_base_can_run() {
+        let handlers = |base| associations_on(base).into_iter().map(|(_, h)| h).collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(handlers(Base::Debian), handlers(Base::Arch));
+        let opensuse = handlers(Base::OpenSuse);
+        assert!(opensuse.contains("manifest-windows-install.desktop") && !opensuse.contains("manifest-apkm-install.desktop"));
     }
 }

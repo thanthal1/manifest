@@ -59,6 +59,9 @@ pub fn archive(base: Base) -> &'static Archive {
 
 const SOURCES: &str = "/etc/apt/sources.list";
 const CUSTOM: &str = "/etc/apt/sources.list.d/manifest-repos.sources";
+const WAYDROID: &str = "/etc/apt/sources.list.d/manifest-waydroid.sources";
+/// 7CE0 331F 71E0 A238 BB10  02D7 0E40 6D18 1DCE E19C, from https://repo.waydro.id/waydroid.gpg.
+const WAYDROIDS_KEY: &str = include_str!("../data/waydroid/key.asc");
 /// Lets apt go back to the versions of an earlier day.
 const PREFER_DAY: &str = "/etc/apt/preferences.d/manifest-snapshot";
 /// Holds every package at its version (`manifest pin-versions`).
@@ -132,6 +135,48 @@ pub fn sources(spec: &Spec, suite: &str, day: Option<&str>) -> String {
     out
 }
 
+/// Where Waydroid is for the releases that don't have it themselves: Debian 13 has
+/// it among its backports, and Ubuntu from 27.04 on.
+fn waydroid(spec: &Spec, suite: &str, day: Option<&str>) -> Option<String> {
+    let head = "# Written by manifest (android). Changes here are lost.\nTypes: deb\n";
+    match (spec.distro, suite) {
+        (Base::Debian, "trixie") => {
+            let old = if day.is_some() { "Check-Valid-Until: no\n" } else { "" };
+            Some(format!("{head}URIs: {}\nSuites: {suite}-backports\nComponents: main\n{old}", mirror(spec, day)))
+        }
+        (Base::Ubuntu, "jammy" | "noble" | "questing" | "resolute") => {
+            Some(format!("{head}URIs: https://repo.waydro.id/\nSuites: {suite}\nComponents: main\nSigned-By:\n{}", key_lines(WAYDROIDS_KEY)))
+        }
+        _ => None,
+    }
+}
+
+/// Have apt know where Waydroid is, for `manifest android` on a system whose
+/// manifest doesn't have the block. [`enable_repos`] does it for one that has.
+pub fn add_waydroid(ctx: &Ctx) -> Result<()> {
+    let spec = Spec { distro: ctx.base, ..Spec::default() };
+    match waydroid(&spec, &suite(&spec), day().as_deref()) {
+        Some(from) if ctx.dry_run || !Path::new(WAYDROID).exists() => ctx.write_root(WAYDROID, &from),
+        _ => Ok(()),
+    }
+}
+
+/// Wine for 32-bit programs, which most installers are. Where the 64-bit one can't
+/// run them itself, as on Debian 13, that's a package of the i386 architecture.
+pub fn ensure_wine32(ctx: &Ctx) -> Result<()> {
+    if ctx.check("sh", &["-c", RUNS_32_BIT]) {
+        return Ok(());
+    }
+    println!("  · and the 32-bit half of it, which most installers need");
+    // Not down as asked for: that's how a manifest would get a name it can't have.
+    ctx.shell_packages(&retried(&format!(
+        "{RUNS_32_BIT} || {{ dpkg --add-architecture i386 && {APT} update && {APT} install wine32:i386 && apt-mark auto wine32:i386; }}"
+    )))
+}
+
+/// Not just the folder, which Debian has with one library in it.
+const RUNS_32_BIT: &str = "{ ls /usr/lib/x86_64-linux-gnu/wine/i386-windows/ntdll.dll || dpkg-query -s wine32:i386; } >/dev/null 2>&1";
+
 /// The release in a sources.list: that of its first line.
 fn suite_in(sources: &str) -> Option<&str> {
     let line = sources.lines().find_map(|l| l.trim().strip_prefix("deb "))?.trim_start();
@@ -182,6 +227,12 @@ pub fn enable_repos(manifest: &Manifest, ctx: &Ctx) -> Result<Moved> {
     } else {
         ctx.sudo("rm", &["-f", PREFER_DAY])?;
     }
+    // Kept for someone who set Android up without a manifest saying so.
+    let android = manifest.android.is_some() || (ctx.base == Base::here() && has("waydroid"));
+    match waydroid(&manifest.base, &suite, date).filter(|_| android) {
+        Some(from) => ctx.write_root(WAYDROID, &from)?,
+        None => ctx.sudo("rm", &["-f", WAYDROID])?,
+    }
     let custom = custom_sources(&manifest.repos.custom, manifest.base.distro);
     if custom.is_empty() {
         ctx.sudo("rm", &["-f", CUSTOM])?;
@@ -209,12 +260,14 @@ fn custom_sources(repos: &[CustomRepo], base: Base) -> String {
             out.push_str(&format!("Components: {components}\n"));
         }
         out.push_str("Signed-By:\n");
-        // An empty line would end the paragraph.
-        for line in r.key.trim().lines() {
-            out.push_str(&format!(" {}\n", if line.trim().is_empty() { "." } else { line.trim_end() }));
-        }
+        out.push_str(&key_lines(&r.key));
     }
     out
+}
+
+/// A key inside a source's paragraph, which an empty line would end.
+fn key_lines(key: &str) -> String {
+    key.trim().lines().map(|l| format!(" {}\n", if l.trim().is_empty() { "." } else { l.trim_end() })).collect()
 }
 
 /// The `suite` of a repository that's one folder with everything in it.
@@ -632,6 +685,22 @@ mod tests {
         assert_eq!((suite_in(&then), day_in(&then).as_deref()), (Some("trixie"), Some("2026-12-20")));
         // Nothing but the release itself.
         assert_eq!(sources(&spec(None, None), "sid", None).lines().count(), 2);
+    }
+
+    #[test]
+    fn waydroid_comes_from_the_distro_where_it_has_it() {
+        let of = |distro, suite: &str, day| waydroid(&Spec { distro, ..Spec::default() }, suite, day);
+        let debian = of(Base::Debian, "trixie", None).unwrap();
+        assert!(debian.contains("URIs: https://deb.debian.org/debian\nSuites: trixie-backports\nComponents: main\n"), "{debian}");
+        assert!(!debian.contains("Signed-By"), "Debian's own keys: {debian}");
+        let then = of(Base::Debian, "trixie", Some("2026-12-01")).unwrap();
+        assert!(then.contains("/debian/20261201T000000Z\n") && then.contains("Check-Valid-Until: no"), "{then}");
+        assert_eq!((of(Base::Debian, "sid", None), of(Base::Ubuntu, "stonking", None)), (None, None));
+        let ubuntu = of(Base::Ubuntu, "resolute", None).unwrap();
+        assert!(ubuntu.contains("URIs: https://repo.waydro.id/\nSuites: resolute\n"), "{ubuntu}");
+        // Trusted for that one repository, and all one paragraph.
+        assert!(ubuntu.contains("Signed-By:\n -----BEGIN PGP PUBLIC KEY BLOCK-----\n .\n"), "{ubuntu}");
+        assert!(ubuntu.ends_with(" -----END PGP PUBLIC KEY BLOCK-----\n") && !ubuntu.contains("\n\n"), "{ubuntu}");
     }
 
     #[test]

@@ -309,8 +309,6 @@ pub fn check(manifest: &Manifest) -> Result<()> {
         (repos.cachyos || repos.cachy_optimized_packages, "`repos.cachyos`"),
         (!repos.rolling.is_empty(), "`repos.rolling`"),
         (manifest.boot.as_ref().is_some_and(|b| b.secure_boot == Some(true) && b.loader == "grub"), "`boot.secure_boot` with GRUB"),
-        (manifest.android.is_some(), "`android`"),
-        (manifest.windows.as_ref().is_some_and(|w| !w.is_empty()), "`windows`"),
     ];
     let these: Vec<&str> = only_arch.iter().filter(|(asked, _)| *asked).map(|(_, what)| *what).collect();
     if matches!(distro, Base::Fedora | Base::OpenSuse) && repos.snapshot.is_some() {
@@ -319,6 +317,9 @@ pub fn check(manifest: &Manifest) -> Result<()> {
     }
     if !these.is_empty() {
         bail!("this doesn't work with {} as the base yet, only on Arch: {}", distro.name(), these.join(", "));
+    }
+    if let Some(why) = manifest.android.as_ref().and_then(|_| crate::android::problem(&manifest.base)) {
+        bail!("`android`: {why}");
     }
     if let Some(boot) = manifest.boot.as_ref().filter(|b| b.esp.trim_end_matches('/') == "/boot") {
         bail!("`boot.esp` can't be {} with {} as the base: mount the EFI partition at {}", boot.esp, distro.name(), distro.esp());
@@ -421,7 +422,10 @@ const DEBIAN: &[(&str, &str)] = &[
     ("python-pyxdg", "python3-xdg"),
     // What setups list, where it's called something else or isn't there.
     ("firefox", "firefox-esr"),
-    ("docker", "docker.io"),
+    // Its command is a package of its own.
+    ("docker", "docker.io docker-cli"),
+    // For `sg`, which Debian 13 still has in `login`.
+    ("shadow", "util-linux-extra"),
     ("fd", "fd-find"),
     ("openssh", "openssh-client openssh-server"),
     ("cronie", "cron"),
@@ -458,10 +462,20 @@ const DEBIAN: &[(&str, &str)] = &[
     ("adw-gtk-theme", NOT_THERE),
     ("capitaine-cursors", NOT_THERE),
     ("tela-circle-icon-theme-red", NOT_THERE),
+    // Windows apps. Wine gets these two itself, when a program needs them.
+    ("wine-mono", NOT_THERE),
+    ("wine-gecko", NOT_THERE),
+    ("freerdp", "freerdp3-x11"),
+    ("openbsd-netcat", "netcat-openbsd"),
+    ("libvirt", "libvirt-daemon-system libvirt-clients"),
+    ("qemu-full", "qemu-system-x86 qemu-utils ovmf"),
 ];
 
 /// Where Ubuntu 26.04 differs from that.
 const UBUNTU: &[(&str, &str)] = &[
+    ("docker", "docker.io"),
+    ("docker-compose", "docker-compose-v2"),
+    ("freerdp", "freerdp-x11"),
     // Ubuntu's doesn't say that it needs an X server for the login screen.
     ("sddm", "sddm xserver-xorg xauth sddm-theme-maldives qml6-module-qtquick-controls"),
     ("linux", "linux-image-generic"),
@@ -549,7 +563,8 @@ const FEDORA: &[(&str, &str)] = &[
     ("xmonad-contrib", "ghc-xmonad-contrib-devel"),
     ("python-pyxdg", "python3-pyxdg"),
     // What setups list, where it's called something else or isn't there.
-    ("docker", "moby-engine"),
+    ("docker", "moby-engine docker-cli"),
+    ("shadow", "shadow-utils"),
     ("fd", "fd-find"),
     ("openssh", "openssh-clients openssh-server"),
     ("p7zip", "7zip"),
@@ -582,6 +597,11 @@ const FEDORA: &[(&str, &str)] = &[
     ("ttf-nerd-fonts-symbols", NOT_THERE),
     ("capitaine-cursors", NOT_THERE),
     ("tela-circle-icon-theme-red", NOT_THERE),
+    // Windows apps.
+    ("wine-gecko", "mingw64-wine-gecko mingw32-wine-gecko"),
+    ("iproute2", "iproute"),
+    ("openbsd-netcat", "netcat"),
+    ("qemu-full", "qemu-kvm qemu-img edk2-ovmf"),
 ];
 
 /// openSUSE Tumbleweed's.
@@ -682,6 +702,11 @@ const OPENSUSE: &[(&str, &str)] = &[
     ("ttf-nerd-fonts-symbols", NOT_THERE),
     ("capitaine-cursors", NOT_THERE),
     ("tela-circle-icon-theme-red", NOT_THERE),
+    // Windows apps.
+    ("openbsd-netcat", "netcat-openbsd"),
+    ("qemu-full", "qemu-x86 qemu-tools qemu-ovmf-x86_64"),
+    // Its kernel can't run it either.
+    ("waydroid", NOT_THERE),
 ];
 
 #[cfg(test)]
@@ -736,6 +761,19 @@ mod tests {
     }
 
     #[test]
+    fn android_is_refused_only_where_it_cant_run() {
+        let on = |base: &str, rest: &str| check(&manifest(&format!(r#","base":{base},{rest}"#)).unwrap()).map_err(|e| e.to_string());
+        let both = r#""android":{},"windows":{"apps":[{"name":"7-Zip"}],"vm":{}}"#;
+        for base in [r#""arch""#, r#""debian""#, r#""ubuntu""#, r#""fedora""#, r#"{"distro":"debian","suite":"sid"}"#] {
+            assert_eq!(on(base, both), Ok(()), "{base}");
+        }
+        assert_eq!(on(r#""opensuse""#, r#""windows":{"apps":[{"name":"7-Zip"}],"vm":{}}"#), Ok(()));
+        let e = on(r#""opensuse""#, both).unwrap_err();
+        assert!(e.contains("`android`") && e.contains("binder") && e.contains("Leave `android` out"), "{e}");
+        assert!(on(r#"{"distro":"debian","suite":"bookworm"}"#, both).unwrap_err().contains("`trixie`"));
+    }
+
+    #[test]
     fn a_job_has_one_name_and_each_base_its_packages() {
         assert_eq!(Base::Arch.need(&["linux", "mesa"]).unwrap(), ["linux", "mesa"]);
         assert_eq!(Base::Debian.need(&["linux", "git"]).unwrap(), ["linux-image-amd64", "git"]);
@@ -776,6 +814,8 @@ mod tests {
         .map(|p| p.to_string())
         .collect();
         asked.extend(base.names().filter(|(_, d)| *d != NOT_THERE).flat_map(|(_, d)| d.split_whitespace()).map(String::from));
+        let blocks = crate::windows::packages(base).into_iter().chain(crate::winapps::BACKENDS.iter().flat_map(|b| crate::winapps::packages(b)));
+        asked.extend(base.need(&blocks.collect::<Vec<_>>()).unwrap());
         for r in crate::desktop::catalog() {
             // All that an install asks for, printing and the login screen included.
             let raw = format!(r#"{{"schema_version":"1.0.0","base":"{}","desktop":"{}"}}"#, base.key(), r.key);

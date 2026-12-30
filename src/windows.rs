@@ -107,18 +107,36 @@ pub fn setup(ctx: &Ctx) -> Result<()> {
 
 /// Install Wine + the bits nearly every prefix needs.
 fn ensure_wine(ctx: &Ctx) -> Result<()> {
-    if ctx.check("sh", &["-c", "command -v wine"]) {
+    let there = ctx.check("sh", &["-c", "command -v wine"]);
+    if there {
         println!("  · wine already installed");
-        return Ok(());
+    } else {
+        println!("  · installing wine + winetricks");
+        // On Arch, wine needs multilib enabled for 32-bit apps; repos.rs handles
+        // multilib when the manifest asks for it — here we just install what's
+        // available.
+        crate::packages::ensure(&packages(ctx.base), ctx)?;
     }
-    println!("  · installing wine + winetricks");
-    // wine needs multilib enabled for 32-bit apps; repos.rs handles multilib when
-    // the manifest asks for it — here we just install what's available.
-    ctx.sudo(
-        "pacman",
-        &["-S", "--needed", "--noconfirm", "wine", "winetricks", "wine-mono", "wine-gecko"],
-    )
+    // Wine that's another stratum's has what it needs there.
+    if ctx.base.apt() && (!there || crate::packages::has("wine", ctx)) {
+        crate::apt::ensure_wine32(ctx)?;
+    }
+    Ok(())
 }
+
+/// What Wine takes on `base`, by the engine's names. Where the distro has no Mono
+/// or Gecko for it, Wine offers to download its own.
+pub(crate) fn packages(base: crate::base::Base) -> Vec<&'static str> {
+    ["wine", "winetricks", "wine-mono", "wine-gecko"].into_iter().filter(|p| base.named(p).is_some()).collect()
+}
+
+/// `winetricks`, told where `wineserver` is: Debian and Ubuntu keep it off the
+/// PATH, in a folder winetricks doesn't look in, and it gives up without it.
+const WINETRICKS: &str = "WINESERVER=\"$(command -v wineserver || ls /usr/lib/*-linux-gnu/wine/wineserver 2>/dev/null | head -n 1)\" winetricks";
+
+/// Goes before winetricks: from Wine 12 on, Wine leaves its desktop open on a screen,
+/// and winetricks waits for that to end. Without one, as in an install, it's done.
+const OFF_SCREEN: &str = "case \"$(wine --version)\" in wine-1[2-9]*) unset DISPLAY WAYLAND_DISPLAY ;; esac; ";
 
 /// Create the app's prefix, run its installer, apply winetricks, and drop a
 /// menu launcher.
@@ -134,12 +152,15 @@ fn install_app(app: &WindowsApp, w: &Windows, primary_user: Option<&str>, ctx: &
     println!("  · windows app '{}' → prefix {prefix}", app.name);
 
     // Prefix creation is idempotent: wineboot on an existing prefix just updates.
+    // Not one made before Wine could run 32-bit programs, though: that stays without
+    // them, and starts nothing at all once Wine can, until its stamp is gone.
     let ver = app.windows_version.as_deref().unwrap_or("win10");
     ctx.shell_as(
         primary_user,
         &format!(
-            "mkdir -p {p} && WINEPREFIX={p} WINEARCH=win64 wineboot -u >/dev/null 2>&1 && \
-             WINEPREFIX={p} winetricks -q {ver} >/dev/null 2>&1 || true",
+            "{OFF_SCREEN}mkdir -p {p} && {{ [ -e {p}/drive_c/windows/syswow64/kernel32.dll ] || rm -f {p}/.update-timestamp; }} && \
+             WINEPREFIX={p} WINEARCH=win64 wineboot -u >/dev/null 2>&1 && \
+             WINEPREFIX={p} {WINETRICKS} -q {ver} >/dev/null 2>&1 || true",
             p = pq,
             ver = ver
         ),
@@ -157,7 +178,7 @@ fn install_app(app: &WindowsApp, w: &Windows, primary_user: Option<&str>, ctx: &
         ctx.shell_as(
             primary_user,
             &format!(
-                "WINEPREFIX={p} winetricks -q {v} || echo '    · some winetricks verbs failed (continuing)' >&2",
+                "{OFF_SCREEN}WINEPREFIX={p} {WINETRICKS} -q {v} || echo '    · some winetricks verbs failed (continuing)' >&2",
                 p = pq,
                 v = verbs.iter().map(|v| shq(v)).collect::<Vec<_>>().join(" ")
             ),
@@ -493,6 +514,21 @@ exit"), "{s}");
         // Evidence inside the installer → hard block.
         let scanned = wincompat::assess_bytes(&wincompat::assess("Game", None), b"EasyAntiCheat");
         assert!(hard_blocked(&scanned), "installer evidence blocks: {scanned:?}");
+    }
+
+    #[test]
+    fn every_base_has_wine() {
+        use crate::base::{Base, ALL};
+        for base in ALL {
+            assert!(packages(*base).starts_with(&["wine", "winetricks"]), "{base:?}");
+            base.need(&packages(*base)).unwrap();
+            for backend in crate::winapps::BACKENDS {
+                base.need(&crate::winapps::packages(backend)).unwrap();
+            }
+        }
+        // Debian has neither, and Wine asks to download them when it needs to.
+        assert_eq!(packages(Base::Debian).len(), 2);
+        assert_eq!(packages(Base::OpenSuse).len(), 4);
     }
 
     #[test]
