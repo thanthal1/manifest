@@ -66,6 +66,13 @@ pub fn setup(vm: &WindowsVm, ctx: &Ctx) -> Result<()> {
         bail!("windows.vm.backend must be docker, podman or libvirt (got '{backend}')");
     }
     println!("  · Windows VM tier — backend: {backend}");
+    if backend == "podman" && !ctx.dry_run && roots_disk(std::path::Path::new(&expand(&format!("{COMPOSE_DIR}/storage")))) {
+        bail!(
+            "this Windows was installed through Docker, so its disk belongs to root and Podman can't use it. \
+             Keep windows.vm.backend on docker, or hand the disk over first:\n    \
+             sudo docker rm -f WinApps\n    sudo chown -R \"$USER\": \"{COMPOSE_DIR}/storage\""
+        );
+    }
     if backend == "libvirt" {
         println!(
             "  · libvirt backend: you provide the Windows VM; this only configures WinApps \
@@ -242,7 +249,7 @@ pub fn setup(vm: &WindowsVm, ctx: &Ctx) -> Result<()> {
         ctx.shell(
             &format!(
                 "{docker}                 if dk inspect manifest-windows >/dev/null 2>&1; then                   echo '  · renaming the Windows container to what WinApps expects (your Windows install is kept)'
-                   dk stop manifest-windows >/dev/null 2>&1 || true
+                   dk stop -t 120 manifest-windows >/dev/null 2>&1 || true
                    dk rm manifest-windows >/dev/null 2>&1 || true
                  fi",
                 docker = docker_fn()
@@ -251,7 +258,7 @@ pub fn setup(vm: &WindowsVm, ctx: &Ctx) -> Result<()> {
         )?;
         println!("  · starting the Windows container (first run installs Windows)");
         let up = if backend == "podman" {
-            format!("cd \"{COMPOSE_DIR}\" && podman compose up -d")
+            podman_up_step()
         } else {
             // `usermod -aG docker` does NOT affect the session already running, so
             // the socket is unreachable until re-login. Try the current session,
@@ -261,6 +268,9 @@ pub fn setup(vm: &WindowsVm, ctx: &Ctx) -> Result<()> {
                 "cd \"{COMPOSE_DIR}\" && {{                    docker compose up -d 2>/dev/null                    || {{ echo '  · using the newly-added docker group (no re-login needed)';                          sg docker -c 'docker compose up -d'; }} 2>/dev/null                    || {{ echo '  · falling back to running docker as root';                          sudo docker compose up -d; }}; }}"
             )
         };
+        if backend == "docker" {
+            ctx.shell(PODMAN_AWAY, false)?;
+        }
         ctx.shell(&up, false)?;
         // Deliberately does NOT touch the activity file. The watchdog already
         // counts from the container's start, and an activity file newer than
@@ -300,7 +310,7 @@ pub fn link_apps(ctx: &Ctx) -> Result<()> {
     // install non-interactively. `--system` first, `--user` as the fallback for
     // machines where the system-wide path isn't available.
     println!("  · installing WinApps and detecting your Windows apps");
-    ctx.shell(link_install_step(), false)?;
+    ctx.shell(&link_install_step(), false)?;
     // WinApps only writes launchers for apps in its own hardcoded catalog, so
     // anything it has never heard of — Inventor, and most things — gets no menu
     // entry at all. Enumerate the guest's Start Menu ourselves.
@@ -391,6 +401,7 @@ fn apply_debloat_step() -> String {
          exit 1; }}
        # This counts as using the VM, or the idle watchdog may stop it underneath
        # a debloat that takes several minutes.
+       mkdir -p "${{XDG_STATE_HOME:-$HOME/.local/state}}" 2>/dev/null
        : > "${{XDG_STATE_HOME:-$HOME/.local/state}}/windows-vm-activity" 2>/dev/null || true
        RES="$HOME/.manifest-debloat-result"
        rm -f "$RES" 2>/dev/null || true
@@ -600,6 +611,15 @@ fn ensure_deps(vm: &WindowsVm, ctx: &Ctx) -> Result<()> {
         ensure_service(ctx, "docker.service")?;
         ensure_group(ctx, "docker")?;
     }
+    // Whoever sits at the desktop may use /dev/kvm anyway. Podman has no service
+    // that could for someone else.
+    // The shell looks itself: Ubuntu's `test` program knows of no groups or lists.
+    if vm.backend() == "podman" && !ctx.check("sh", &["-c", "[ ! -e /dev/kvm ] || [ -w /dev/kvm ]"]) {
+        ensure_group(ctx, "kvm")?;
+        if !ctx.dry_run {
+            bail!("you may use /dev/kvm, which Windows needs, once you've logged out and back in. Run `manifest windows-vm` again then");
+        }
+    }
     if vm.backend() == "libvirt" {
         for unit in libvirts_units(ctx.base) {
             ensure_service(ctx, unit)?;
@@ -607,6 +627,41 @@ fn ensure_deps(vm: &WindowsVm, ctx: &Ctx) -> Result<()> {
         ensure_group(ctx, "libvirt")?;
     }
     Ok(())
+}
+
+/// A container from when the backend was Podman has the ports that Docker's needs.
+/// On Ubuntu 26.04 `podman stop` can't clean up its network and says it failed, so
+/// what counts is `podman rm`, which refuses one that's still running.
+const PODMAN_AWAY: &str = "if command -v podman >/dev/null && podman container exists WinApps; then \
+    podman stop -t 120 WinApps; podman rm WinApps || exit 1; fi";
+
+/// Start the container with Podman. Docker sees by itself whether what's there is
+/// still what the file says; podman-compose 1.3, on Debian 13, doesn't, so the file it
+/// was made from is kept. The Windows disk isn't in the container. Pure — unit-tested.
+fn podman_up_step() -> String {
+    // Not `podman compose`: that runs docker-compose where it's installed.
+    format!(
+        r#"cd "{COMPOSE_DIR}" || exit 1
+           if podman container exists WinApps; then
+             if [ "$(cat compose.yaml)" = "$(cat .compose-in-use 2>/dev/null)" ]; then exec podman start WinApps; fi
+             podman stop -t 120 WinApps; podman rm WinApps || exit 1
+           fi
+           podman-compose up -d
+           # It says it went well either way.
+           [ "$(podman inspect -f '{{{{.State.Running}}}}' WinApps 2>/dev/null)" = true ] || {{
+             echo '  ! Podman could not start the Windows container' >&2; exit 1; }}
+           cp -p compose.yaml .compose-in-use"#
+    )
+}
+
+/// Whether the Windows disk in `storage` was made by Docker, which runs as root.
+/// Podman's root is you. A folder with nothing in it goes: whichever starts the
+/// container makes it again.
+fn roots_disk(storage: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let _ = std::fs::remove_dir(storage);
+    let roots = |m: std::io::Result<std::fs::Metadata>| m.is_ok_and(|m| m.uid() == 0);
+    roots(storage.metadata()) || std::fs::read_dir(storage).is_ok_and(|files| files.flatten().any(|f| roots(f.metadata())))
 }
 
 /// What to switch on for libvirt. Fedora and openSUSE have a service for each part
@@ -654,7 +709,9 @@ fn ensure_winapps(ctx: &Ctx) -> Result<()> {
     ctx.shell(ensure_winapps_step(), false)
 }
 
-/// Fetch the WinApps checkout and clear symlinks an older ManifestOS made.
+/// Fetch the WinApps checkout and clear symlinks an older ManifestOS made. The path of
+/// `winapps` isn't written out here: WinApps' uninstaller, which `--link` runs, deletes
+/// each file next to it that has that path in it, and the engine can be one.
 /// Pure — unit-tested.
 fn ensure_winapps_step() -> &'static str {
     r#"d="$HOME/.local/share/manifest-os/winapps"
@@ -667,11 +724,12 @@ fn ensure_winapps_step() -> &'static str {
        chmod +x "$d/setup.sh" "$d/bin/winapps" 2>/dev/null || true
        # Remove symlinks an earlier version of ManifestOS created — they are
        # what WinApps' installer trips over: its conflict check is
-       # `[ -f /usr/local/bin/winapps ]`, which follows symlinks, so ours reads
+       # a `-f` on its own name in there, which follows symlinks, so ours reads
        # as an existing system-wide installation and BOTH --system and --user
        # refuse with exit 3. Only ours (symlinks into our checkout) are touched;
        # a real WinApps install is left alone.
-       for l in /usr/local/bin/winapps /usr/local/bin/winapps-setup; do
+       for l in winapps winapps-setup; do
+         l=/usr/local/bin/$l
          if [ -L "$l" ] && readlink "$l" | grep -q 'manifest-os/winapps'; then
            echo "  · removing our old symlink $l (it conflicts with WinApps' installer)"
            # Non-interactive first: this runs from a .desktop launcher too, and
@@ -691,12 +749,22 @@ fn ensure_winapps_step() -> &'static str {
 /// Shell helper used by every generated script: run a docker command through
 /// whichever privilege path works. `usermod -aG docker` doesn't affect a session
 /// that's already running, so `sg docker` bridges the gap without a re-login.
+///
+/// Podman runs as you, so it needs none of that. The scripts are the same for every
+/// backend, so they go by the one WinApps is told of.
 fn docker_fn() -> &'static str {
     // NEVER interactive sudo here: these scripts are what .desktop launchers
     // Exec, and a launcher has no TTY — a password prompt there hangs forever
     // with nothing on screen (the same trap Waydroid's launchers hit). `-n`
     // fails immediately instead, and we say why somewhere the user can see it.
-    "dk() {
+    "on_podman() { grep -qs '^WAFLAVOR=\"podman\"' \"$HOME/.config/winapps/winapps.conf\"; }
+dk() {
+         if on_podman; then
+             [ \"$1\" = compose ] || { podman \"$@\"; return; }
+             # Up to 1.6 at least it leaves stop_grace_period out, so whatever stops Windows says
+             # how long that may take: Podman cuts it off after 10 seconds.
+             shift; podman-compose \"$@\"; return
+         fi
          if docker \"$@\" 2>/dev/null; then return 0; fi
          if sg docker -c \"docker $*\" 2>/dev/null; then return 0; fi
          if sudo -n docker \"$@\" 2>/dev/null; then return 0; fi
@@ -1055,7 +1123,7 @@ fn wipe_storage_fn() -> &'static str {
          rm -rf \"$1\" 2>/dev/null
          # The image is already local, so this pulls nothing.
          if [ -n \"$(ls -A \"$1\" 2>/dev/null)\" ]; then
-             dk run --rm -v \"$1:/wipe\" --entrypoint /bin/sh dockurr/windows \\
+             dk run --rm --security-opt label=disable -v \"$1:/wipe\" --entrypoint /bin/sh docker.io/dockurr/windows \\
                  -c 'rm -rf /wipe/..?* /wipe/.[!.]* /wipe/*' >/dev/null 2>&1 || true
          fi
          # Never interactive: this is reachable from a launcher (see dk).
@@ -1097,6 +1165,8 @@ case "$f" in
   *) INGUEST=0 ;;
 esac
 VMDIR="$HOME/.local/share/manifest-os/windows-vm"
+# dash quits at a `: > file` in a folder that isn't there, whatever follows it.
+mkdir -p "${{XDG_STATE_HOME:-$HOME/.local/state}}" 2>/dev/null
 {docker}{wipe}{nirifn}{kioskfn}
 # 1. First use? Set the VM up (downloads and installs Windows — one time).
 if [ ! -f "$VMDIR/compose.yaml" ]; then
@@ -1123,7 +1193,7 @@ if [ -f "$VMDIR/compose.yaml" ] && ! grep -q 'container_name: WinApps' "$VMDIR/c
   # directories, and a relative path would mean a different disk in each.
   sed -i "s|container_name: manifest-windows|container_name: WinApps|; s|- \./storage:/storage|- $VMDIR/storage:/storage|; s|- \./oem:/oem|- $VMDIR/oem:/oem|" "$VMDIR/compose.yaml" 2>/dev/null || true
   # The old container still holds 3389/8006, and the disk is in the volume.
-  dk stop manifest-windows >/dev/null 2>&1 || true
+  dk stop -t 120 manifest-windows >/dev/null 2>&1 || true
   dk rm manifest-windows >/dev/null 2>&1 || true
 fi
 mkdir -p "$HOME/.config/winapps" 2>/dev/null || true
@@ -1197,6 +1267,7 @@ run_wa() {{
   case "$out" in
     *"permission denied"*|*"Permission denied"*|*docker.sock*|\
     *"Cannot connect to the Docker daemon"*|*"no such object"*)
+      on_podman && return $rc
       sg docker -c "'$WA' $*" >>"$WALOG" 2>&1 ;;
     *) return $rc ;;
   esac
@@ -1552,7 +1623,7 @@ if [ ! -f "$VMDIR/.remoteapp-enabled" ]; then
     case "$ans" in
       [yY]|[yY][eE][sS])
         echo "Removing the old Windows VM..." >&2
-        dk stop WinApps >/dev/null 2>&1 || true
+        dk stop -t 120 WinApps >/dev/null 2>&1 || true
         dk rm WinApps >/dev/null 2>&1 || true
         # If the old disk survives, `manifest windows-vm` just boots the SAME
         # Windows -- the reinstall silently does nothing and the 40 minutes are
@@ -1595,8 +1666,9 @@ run_wa windows || {{
     echo "  · Remote Desktop hasn't started yet, even though Windows looks up." >&2
     echo "    Give it a minute after the desktop appears, then retry." >&2
     echo >&2
+    on_podman || {{
     echo "  · Docker permissions — log out and back in once (your user was added" >&2
-    echo "    to the 'docker' group and a session only picks that up at login)." >&2
+    echo "    to the 'docker' group and a session only picks that up at login)." >&2; }}
     exit 1
   }}
 "####,
@@ -1707,11 +1779,12 @@ act=$([ -e "$ACT" ] && stat -c %Y "$ACT" 2>/dev/null || echo 0)
 # A container started just now after a long gap is brand new, not stale: count
 # from whichever is later, or a fresh start is instantly eligible to be killed.
 started=$(dk inspect -f '{{{{.State.StartedAt}}}}' WinApps 2>/dev/null)
-started=$(date -d "$started" +%s 2>/dev/null || echo 0)
+# Podman writes the time zone twice, as in `10:00:00.5 +0100 CET`, which date refuses.
+started=$(date -d "$(echo "$started" | cut -d' ' -f1-3)" +%s 2>/dev/null || echo 0)
 {decide}
 if should_stop "$now" "$act" "$started" "$IDLE"; then
   echo "windows-vm-idle: stopping the idle Windows VM"
-  dk stop WinApps >/dev/null 2>&1 || true
+  dk stop -t 120 WinApps >/dev/null 2>&1 || true
 fi
 "####,
         IDLE_CONF = IDLE_CONF,
@@ -1787,13 +1860,18 @@ pub fn compose_yaml(vm: &WindowsVm, password: &str) -> String {
         .filter(|l| !l.is_empty())
         .map(|l| format!("      LANGUAGE: \"{l}\"\n"))
         .unwrap_or_default();
+    // Podman runs it as you. The groups are for /dev/kvm, where that takes one, and
+    // Docker has NET_RAW anyway: without it the image can't pass RDP on to Windows.
+    let podmans = if vm.backend() == "podman" { "      - NET_RAW\n    group_add:\n      - keep-groups\n" } else { "" };
+    // One container needs no pod around it, which would stay when the container goes.
+    let no_pod = if vm.backend() == "podman" { "x-podman:\n  in_pod: false\n" } else { "" };
     format!(
         "# Generated by ManifestOS (`manifest windows-vm`). Edit the manifest, not this.\n\
          # Runs Windows in a container (dockur/windows) so WinApps can show its\n\
          # applications as normal windows. Watch the install at http://localhost:8006\n\
-         services:\n  \
+         {no_pod}services:\n  \
            windows:\n    \
-             image: dockurr/windows\n    \
+             image: docker.io/dockurr/windows\n    \
              container_name: WinApps\n    \
              environment:\n      \
                VERSION: \"{version}\"\n      \
@@ -1808,7 +1886,11 @@ pub fn compose_yaml(vm: &WindowsVm, password: &str) -> String {
                - /dev/kvm\n      \
                - /dev/net/tun\n    \
              cap_add:\n      \
-               - NET_ADMIN\n    \
+               - NET_ADMIN\n\
+         {podmans}    \
+             # SELinux, on Fedora and openSUSE, keeps a container out of your home.\n    \
+             security_opt:\n      \
+               - label=disable\n    \
              ports:\n      \
                - 8006:8006   # web viewer (watch the install)\n      \
                - 3389:3389/tcp   # RDP — how apps are painted onto your desktop\n      \
@@ -1828,6 +1910,8 @@ pub fn compose_yaml(vm: &WindowsVm, password: &str) -> String {
         key_line = key_line,
         lang_line = lang_line,
         oem_line = oem_line,
+        podmans = podmans,
+        no_pod = no_pod,
     )
 }
 
@@ -2366,10 +2450,15 @@ fn link_container_check_step() -> String {
 /// first — uninstall is a no-op when there is nothing there. `--system` first,
 /// `--user` as the fallback for machines where the system-wide path isn't
 /// available.
-fn link_install_step() -> &'static str {
-    r#"SETUP="$HOME/.local/share/manifest-os/winapps/setup.sh"
+fn link_install_step() -> String {
+    docker_fn().to_string()
+        + r#"SETUP="$HOME/.local/share/manifest-os/winapps/setup.sh"
        [ -x "$SETUP" ] || { echo '  ! WinApps source missing — re-run: manifest windows-vm' >&2; exit 1; }
-       run() { "$SETUP" "$@" 2>&1 || sg docker -c "'$SETUP' $*" 2>&1; }
+       run() {
+         "$SETUP" "$@" 2>&1 && return
+         rc=$?; on_podman && return $rc
+         sg docker -c "'$SETUP' $*" 2>&1
+       }
        run --system --uninstall >/dev/null 2>&1 || true
        run --user --uninstall  >/dev/null 2>&1 || true
        out=$(run --system); rc=$?
@@ -2378,8 +2467,10 @@ fn link_install_step() -> &'static str {
        if [ $rc -ne 0 ]; then
          echo >&2
          echo '  ! WinApps could not finish installing.' >&2
-         echo '    If the message above mentions docker permissions, log out and back' >&2
-         echo '    in once — that is the only thing this cannot do for you.' >&2
+         on_podman || {
+           echo '    If the message above mentions docker permissions, log out and back' >&2
+           echo '    in once — that is the only thing this cannot do for you.' >&2
+         }
          exit 1
        fi"#
 }
@@ -3081,6 +3172,116 @@ mod tests {
         assert!(winapps_conf(&v, "p").contains("WAFLAVOR=\"libvirt\""));
     }
 
+    /// Runs `script` with stand-ins for Docker and Podman, for a VM set up with
+    /// `backend`, and returns what it called. The container has been up for `up`.
+    fn container_calls(name: &str, backend: &str, script: &str, up: &str) -> Vec<String> {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("manifest-winvm-{name}-{}", std::process::id()));
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(home.join(".config/winapps")).unwrap();
+        let mut v = vm();
+        v.backend = Some(backend.into());
+        std::fs::write(home.join(".config/winapps/winapps.conf"), winapps_conf(&v, "p")).unwrap();
+        for file in ["podman", "podman-compose", "docker", "sg", "sudo", "pgrep", "notify-send"] {
+            let body = match file {
+                "podman" | "docker" => format!(
+                    "echo \"{file} $*\" >> \"$HOME/calls\"\ncase \"$*\" in\n  *Running*) echo true ;;\n  \
+                     *StartedAt*) TZ=CET-1 date -d '{up}' '+%Y-%m-%d %H:%M:%S.123456789 %z CET' ;;\nesac\n"
+                ),
+                "pgrep" => "exit 1\n".into(),
+                _ => format!("echo \"{file} $*\" >> \"$HOME/calls\"\n"),
+            };
+            std::fs::write(bin.join(file), format!("#!/bin/sh\n{body}")).unwrap();
+            std::fs::set_permissions(bin.join(file), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = std::process::Command::new("sh")
+            .args(["-c", script])
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()))
+            .env("HOME", &home)
+            .env("XDG_STATE_HOME", home.join("state"))
+            .output()
+            .unwrap();
+        let calls = std::fs::read_to_string(home.join("calls")).unwrap_or_default();
+        std::fs::remove_dir_all(&home).unwrap();
+        assert!(out.status.success(), "{out:?}");
+        calls.lines().map(String::from).collect()
+    }
+
+    #[test]
+    fn the_scripts_go_to_the_backend_the_vm_was_set_up_with() {
+        let script = format!("{}dk start WinApps; dk compose up -d", docker_fn());
+        assert_eq!(container_calls("podman", "podman", &script, "now"), ["podman start WinApps", "podman-compose up -d"]);
+        assert_eq!(container_calls("docker", "docker", &script, "now"), ["docker start WinApps", "docker compose up -d"]);
+    }
+
+    #[test]
+    fn podman_is_kept_from_a_disk_of_roots() {
+        let dir = std::env::temp_dir().join(format!("manifest-storage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!roots_disk(&dir) && !dir.exists(), "one with nothing in it goes");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("data.img"), "").unwrap();
+        let mine = std::os::unix::fs::MetadataExt::uid(&dir.metadata().unwrap()) != 0;
+        assert_eq!(roots_disk(&dir), !mine);
+        assert!(dir.join("data.img").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(roots_disk(std::path::Path::new("/proc")));
+    }
+
+    #[test]
+    fn winapps_uninstaller_leaves_the_engine_alone() {
+        assert!(!ensure_winapps_step().contains(concat!("/usr/local/bin/", "winapps")));
+    }
+
+    #[test]
+    fn podmans_container_is_made_again_only_for_other_settings() {
+        let up = |used: &str| {
+            format!("mkdir -p \"{COMPOSE_DIR}\"; cd \"{COMPOSE_DIR}\"; echo new > compose.yaml; echo {used} > .compose-in-use\n{}", podman_up_step())
+        };
+        assert_eq!(container_calls("same", "podman", &up("new"), "now"), ["podman container exists WinApps", "podman start WinApps"]);
+        assert_eq!(
+            container_calls("other", "podman", &up("old"), "now"),
+            ["podman container exists WinApps", "podman stop -t 120 WinApps", "podman rm WinApps", "podman-compose up -d", "podman inspect -f {{.State.Running}} WinApps"]
+        );
+        // And for Docker it goes.
+        assert_eq!(
+            container_calls("away", "docker", PODMAN_AWAY, "now"),
+            ["podman container exists WinApps", "podman stop -t 120 WinApps", "podman rm WinApps"]
+        );
+    }
+
+    /// Windows installs for longer than it takes to count as idle, and nothing uses
+    /// it meanwhile. That's told by when the container started.
+    #[test]
+    fn podmans_windows_isnt_stopped_while_it_installs() {
+        let script = |used: &str| {
+            format!("mkdir -p \"$XDG_STATE_HOME\"; touch -d '{used}' \"$XDG_STATE_HOME/windows-vm-activity\"\n{}", vm_idle_script())
+        };
+        let stops = |calls: &[String]| calls.iter().any(|c| c == "podman stop -t 120 WinApps");
+        let installing = container_calls("installs", "podman", &script("3 hours ago"), "50 minutes ago");
+        assert!(!stops(&installing), "{installing:?}");
+        let idle = container_calls("idle", "podman", &script("50 minutes ago"), "2 hours ago");
+        assert!(stops(&idle), "{idle:?}");
+    }
+
+    #[test]
+    fn the_container_has_what_each_backend_needs() {
+        let mut v = vm();
+        let docker = compose_yaml(&v, "p");
+        v.backend = Some("podman".into());
+        let podman = compose_yaml(&v, "p");
+        assert!(podman.contains("    cap_add:\n      - NET_ADMIN\n      - NET_RAW\n    group_add:\n      - keep-groups\n    #"), "{podman}");
+        // Docker takes `keep-groups` for the name of a group, and there's none.
+        assert!(!docker.contains("keep-groups"), "{docker}");
+        assert!(podman.contains("\nx-podman:\n  in_pod: false\nservices:\n") && docker.contains("8006\nservices:\n"), "{podman}\n{docker}");
+        for compose in [docker, podman] {
+            // Podman doesn't look on Docker Hub for a name without its server.
+            assert!(compose.contains("    image: docker.io/dockurr/windows\n"), "{compose}");
+            assert!(compose.contains("    security_opt:\n      - label=disable\n    ports:\n"), "{compose}");
+        }
+    }
+
     #[test]
     fn winapps_conf_carries_credentials_and_freerdp() {
         let c = winapps_conf(&vm(), "hunter2");
@@ -3284,7 +3485,7 @@ mod tests {
         // NOTHING -- and with the error swallowed the reinstall looks like it
         // worked while booting the very same Windows. It must be wiped with
         // docker's privilege, and the result must be checked.
-        assert!(s.contains("dk run --rm -v \"$1:/wipe\""), "wipe with docker's privilege: {s}");
+        assert!(s.contains("dk run --rm --security-opt label=disable -v \"$1:/wipe\""), "wipe with docker's privilege: {s}");
         assert!(
             s.contains("wipe_storage \"$VMDIR/storage\" || {"),
             "a failed wipe must abort, not pretend it reinstalled: {s}"
@@ -3409,7 +3610,7 @@ mod tests {
         let s = vm_idle_script();
         // A live FreeRDP client means an app is on screen — must not stop.
         assert!(s.contains("pgrep -x xfreerdp"), "{s}");
-        assert!(s.contains("dk stop WinApps"), "{s}");
+        assert!(s.contains("dk stop -t 120 WinApps"), "{s}");
         // The timeout is READ at runtime, never baked in. This script ships as a
         // thin stub that `pacman -Syu` regenerates; a baked number would mean
         // the file on disk is written once at setup and never again, so a fix to
@@ -3521,7 +3722,9 @@ mod tests {
             ("browser bat step", setup_browser_bat_step()),
             ("enum apps step", enum_apps_step()),
             ("link container check", link_container_check_step()),
-            ("link install step", link_install_step().to_string()),
+            ("link install step", link_install_step()),
+            ("podman's container away", PODMAN_AWAY.to_string()),
+            ("podman up", podman_up_step()),
             ("ensure winapps", ensure_winapps_step().to_string()),
             // Not reachable through `__script` on its own -- it is spliced into
             // windows-vm-run -- but it carries a heredoc holding a PowerShell

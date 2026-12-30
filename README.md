@@ -840,6 +840,9 @@ dongles and heavy CAD.
 - `vm` settings: `backend` (`docker`, `podman`, `libvirt`), `version` (`11`,
   `10`, LTSC `11e`/`10e`, Server `2022`/`2025`), `ram`, `cpus`, `disk`,
   `language`.
+- With `podman` it runs as you, without root or a service. A Windows that was
+  installed through Docker stays with Docker, unless you hand its disk over:
+  `manifest windows-vm` says how.
 - `debloat` (on by default) strips the Store extras, Cortana, suggestions and
   telemetry during setup; Windows still updates normally.
 - Leave `password` and `product_key` out of shared manifests: a password is
