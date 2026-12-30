@@ -199,39 +199,52 @@ fn sudo_helper() -> &'static str {
      }\n"
 }
 
+/// `android_booted` — has Android finished booting? Its package list answers
+/// seconds earlier, and an app launched in between is dropped for the home
+/// screen while `waydroid app launch` still exits 0. Runs as you, no root.
+/// Yes also means the session is up, so one call covers an Android that was
+/// already running.
+fn boot_probe() -> &'static str {
+    "android_booted() { [ \"$(waydroid prop get sys.boot_completed 2>/dev/null)\" = 1 ]; }\n"
+}
+
 /// Shell snippet that brings Android up on demand: start the container
 /// (passwordless), then the session, waiting for it to come up.
 fn ensure_up() -> String {
     format!(
         "{helper}\
+         {probe}\
          {body}",
         helper = sudo_helper(),
+        probe = boot_probe(),
         // The scoped sudoers rule makes the container start passwordless; only
         // fall back to asking if that rule is missing.
         body = "systemctl is-active --quiet waydroid-container.service 2>/dev/null || \
            sudo -n systemctl start waydroid-container.service 2>/dev/null || \
            msudo systemctl start waydroid-container.service\n\
-         waydroid status 2>/dev/null | grep -qi 'session.*running' || {\n  \
-           waydroid session start >/dev/null 2>&1 &\n  \
-           end=$(($(date +%s) + 70)); while ! waydroid status 2>/dev/null | grep -qi 'session.*running'; do\n    \
-             [ \"$(date +%s)\" -gt \"$end\" ] && break; sleep 0.2\n  \
-           done\n\
-         }\n\
          # `session running` only means the container is up — Android's framework\n\
          # services (package manager) register later, and `pm` fails with\n\
          # \"Can't find service\" until then. Wait for the boot to actually complete.\n\
-         # Probed with `waydroid app list`, which runs as you: a root probe here\n\
-         # would be up to 120 password prompts on a system without the sudoers rule.\n\
+         # Both probes run as you: a root one here would be up to 120 password\n\
+         # prompts on a system without the sudoers rule.\n\
          wait_android_ready() {\n  \
            k=0; ready_by=$(($(date +%s) + 240))\n  \
            while [ $k -lt 120 ] || [ \"$(date +%s)\" -lt \"$ready_by\" ]; do\n    \
-             if waydroid app list 2>/dev/null | grep -q packageName; then return 0; fi\n    \
+             if android_booted && waydroid app list 2>/dev/null | grep -q packageName; then return 0; fi\n    \
              [ $k = 0 ] && echo \"  waiting for Android to finish booting...\"\n    \
              k=$((k+1)); sleep 0.5\n  \
            done\n  \
            echo \"  ! Android did not finish booting in time (pm may fail)\" >&2; return 1\n\
          }\n\
-         wait_android_ready || true\n"
+         android_booted || {\n  \
+           waydroid status 2>/dev/null | grep -qi 'session.*running' || {\n    \
+             waydroid session start >/dev/null 2>&1 &\n    \
+             end=$(($(date +%s) + 70)); while ! waydroid status 2>/dev/null | grep -qi 'session.*running'; do\n      \
+               [ \"$(date +%s)\" -gt \"$end\" ] && break; sleep 0.2\n    \
+             done\n  \
+           }\n  \
+           wait_android_ready || true\n\
+         }\n"
     )
 }
 
@@ -912,24 +925,27 @@ pub fn launcher_script() -> String {
            fi\n\
          fi\n\
          # 2. Session up (runs as the user — no sudo needed).\n\
-         if ! waydroid status 2>/dev/null | grep -qi 'session.*running'; then\n  \
+         {probe}\
+         booted=; android_booted && booted=1\n\
+         if [ -z \"$booted\" ] && ! waydroid status 2>/dev/null | grep -qi 'session.*running'; then\n  \
            waydroid session start >/dev/null 2>&1 &\n  \
            end=$(($(date +%s) + 70)); while ! waydroid status 2>/dev/null | grep -qi 'session.*running'; do\n    \
              [ \"$(date +%s)\" -gt \"$end\" ] && break; sleep 0.2\n  \
            done\n\
          fi\n\
-         # 3. Launch, retrying while Android's framework finishes registering.\n\
-         # (Probing readiness needs root, so instead just retry the launch itself —\n\
-         # it fails harmlessly until the package service is up.)\n\
+         # 3. Launch, once Android has finished booting. Before that it drops the\n\
+         # app and shows its home screen, and the launch still counts as a success.\n\
          n=0; end=$(($(date +%s) + 90))\n\
          while [ $n -lt 45 ] || [ \"$(date +%s)\" -lt \"$end\" ]; do\n  \
-           if waydroid app launch \"$pkg\" >/dev/null 2>&1; then\n    \
+           [ -n \"$booted\" ] || {{ android_booted && booted=1; }}\n  \
+           if [ -n \"$booted\" ] && waydroid app launch \"$pkg\" >/dev/null 2>&1; then\n    \
              {stamp_indented}    exit 0\n  \
            fi\n  \
            n=$((n+1)); sleep 0.5\n\
          done\n\
          say \"could not launch $pkg (Android may still be starting - try again in a moment)\"\n\
          exit 1\n",
+        probe = boot_probe(),
         stamp_indented = stamp_activity(),
     )
 }
@@ -1130,6 +1146,7 @@ mod tests {
         // Up to 120 probes: one password prompt each would be unusable, so the
         // readiness check has to be something the user can run themselves.
         assert!(s.contains("waydroid app list"), "unprivileged probe: {s}");
+        assert!(s.contains("waydroid prop get sys.boot_completed"), "unprivileged probe: {s}");
         assert!(!s.contains("waydroid shell -- getprop"), "root boot probe: {s}");
     }
 
@@ -1161,6 +1178,82 @@ mod tests {
         assert!(s.contains("waydroid-activity"), "activity stamp: {s}");
     }
 
+    /// Runs `script` against stand-ins for `waydroid`, `systemctl`, `sudo` and
+    /// `sleep`, and returns every `waydroid` call in order. Android's packages
+    /// answer as soon as the session is up; its boot is over after `boot_after`
+    /// looks at `sys.boot_completed` (0: it was already running).
+    fn waydroid_calls(name: &str, script: &str, boot_after: u32) -> Vec<String> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("manifest-android-{name}-{}", std::process::id()));
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = |file: &str, body: &str| {
+            let path = bin.join(file);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        for quiet in ["systemctl", "sudo", "sleep", "notify-send"] {
+            fake(quiet, "exit 0");
+        }
+        fake(
+            "waydroid",
+            r#"echo "$*" >> "$T/calls"
+case "$*" in
+  status) [ -e "$T/up" ] && echo 'Session: RUNNING' || echo 'Session: STOPPED' ;;
+  'session start') : > "$T/up" ;;
+  'app list') [ -e "$T/up" ] && echo 'packageName: com.android.calculator2' ;;
+  'prop get sys.boot_completed')
+    [ -e "$T/up" ] || exit 0
+    echo look >> "$T/looks"
+    [ "$(wc -l < "$T/looks")" -gt "$BOOT_AFTER" ] && echo 1 ;;
+esac
+exit 0"#,
+        );
+        if boot_after == 0 {
+            std::fs::write(dir.join("up"), "").unwrap();
+        }
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let out = std::process::Command::new("sh")
+            .args(["-c", script, "waydroid-launch", "com.android.calculator2"])
+            .env("PATH", path)
+            .env("T", &dir)
+            .env("BOOT_AFTER", boot_after.to_string())
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .output()
+            .unwrap();
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap_or_default();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(out.status.success(), "{out:?}");
+        calls.lines().map(String::from).collect()
+    }
+
+    #[test]
+    fn an_app_is_launched_only_once_android_has_booted() {
+        let calls = waydroid_calls("cold", &launcher_script(), 3);
+        let looks = calls.iter().filter(|c| *c == "prop get sys.boot_completed").count();
+        // One before the session is there, three too early, one that says yes.
+        assert_eq!(looks, 5, "{calls:?}");
+        assert_eq!(calls.iter().filter(|c| c.starts_with("app launch")).count(), 1, "{calls:?}");
+        assert_eq!(calls[calls.len() - 2..], ["prop get sys.boot_completed", "app launch com.android.calculator2"]);
+    }
+
+    #[test]
+    fn installing_waits_for_the_boot_and_not_just_the_app_list() {
+        let calls = waydroid_calls("ensure", &ensure_up(), 3);
+        assert_eq!(calls.iter().filter(|c| *c == "prop get sys.boot_completed").count(), 5, "{calls:?}");
+        assert_eq!(calls.last().unwrap(), "app list", "{calls:?}");
+    }
+
+    /// Every `waydroid` call starts Python, so an Android that's already running
+    /// gets one look and no more.
+    #[test]
+    fn a_running_android_is_asked_once() {
+        let calls = waydroid_calls("warm", &launcher_script(), 0);
+        assert_eq!(calls, ["prop get sys.boot_completed", "app launch com.android.calculator2"]);
+        let calls = waydroid_calls("warm-ensure", &ensure_up(), 0);
+        assert_eq!(calls, ["prop get sys.boot_completed"]);
+    }
+
     #[test]
     fn launcher_never_blocks_on_a_password_from_a_menu() {
         let s = launcher_script();
@@ -1175,7 +1268,7 @@ mod tests {
         {
             assert!(line.contains("sudo -n "), "interactive sudo in launcher: {line}");
         }
-        // Readiness is probed by retrying the launch, not by a root-only command.
+        // Readiness is probed as the user, not by a root-only command.
         assert!(!s.contains("sudo -n waydroid shell"), "no root shell probe: {s}");
         assert!(s.contains("notify-send"), "surfaces failures to the desktop: {s}");
     }
