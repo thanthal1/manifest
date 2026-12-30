@@ -141,7 +141,7 @@
     "archives": "org.gnome.Nautilus.desktop"
   },
   "post_install": [
-    "sudo -u {{user}} git clone --depth 1 https://github.com/thanthal1/aqua.git /home/{{user}}/.local/src/aqua || true",
+    "sudo -u {{user}} git clone --depth 1 --branch \"$(git ls-remote --tags --refs --sort=-v:refname https://github.com/thanthal1/aqua.git 'v[0-9]*' | head -1 | sed 's|.*/||')\" https://github.com/thanthal1/aqua.git /home/{{user}}/.local/src/aqua || true",
     "sudo -u {{user}} dbus-run-session -- /home/{{user}}/.local/src/aqua/install.sh",
     "sudo /home/{{user}}/.local/src/aqua/quickshell/scripts/aqua-greeter-install.sh {{user}}"
   ],
