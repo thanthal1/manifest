@@ -71,6 +71,13 @@ pub mod winapps;
 pub mod zypp;
 pub mod wincompat;
 pub mod windows;
+#[cfg(unix)]
+mod winfocus;
+#[cfg(unix)]
+pub mod winlink;
+#[cfg(not(unix))]
+#[path = "winlink/none.rs"]
+pub mod winlink;
 pub mod users;
 pub mod wallpaper;
 pub mod wifi;

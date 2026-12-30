@@ -827,14 +827,17 @@ dongles and heavy CAD.
 - It always says why. `"force": true` installs anyway.
 
 **The Windows VM** is for everything else: CAD, anti-cheat, Store apps.
-- Windows runs in a container (dockur/windows installs it unattended), and
-  [WinApps](https://github.com/winapps-org/winapps) shows each app as its own
-  window on your desktop.
-- Both are GPL, so they're installed as separate components and driven, never
-  copied into this MIT tree.
+- Windows runs in a container (dockur/windows installs it unattended), and FreeRDP
+  shows each window of an app as its own window on your desktop. No Windows
+  desktop, no taskbar, no sign-in screen, and nothing that starts by itself.
+- All apps share one connection. The first takes about 10 seconds, or 25 if
+  Windows was stopped; the ones after it open right away.
+- dockur/windows is GPL, and so are the files from
+  [WinApps](https://github.com/winapps-org/winapps) that make Windows allow this, so
+  they're installed as separate components, never copied into this MIT tree.
 - `manifest windows-vm` sets it up on demand, never at install time: it's a
-  multi-gigabyte Windows install. `--link` adds menu launchers for the apps
-  installed in it.
+  multi-gigabyte Windows install. What you install in it appears in your menu by
+  itself; `--link` looks again.
 - Like Android, it starts when you open an app and stops after `idle_minutes`
   (30 by default; `0` keeps it running).
 - `vm` settings: `backend` (`docker`, `podman`, `libvirt`), `version` (`11`,
@@ -849,9 +852,8 @@ dongles and heavy CAD.
   generated and kept with 0600 permissions, and setup asks for the key. The
   marketplace scanner flags both.
 
-> The wine tier is verified on real hardware. The VM tier launches single apps
-> on real hardware; its borderless kiosk mode is built and unit-tested but not
-> yet run on hardware.
+> Both tiers are verified on real hardware, the VM tier with Docker on niri. It
+> needs an X display, which on niri is xwayland-satellite.
 
 **Update everything at once** — one command refreshes every source:
 

@@ -746,23 +746,21 @@ shim.
 > [`examples/reference/windows-wine.json`](../examples/reference/windows-wine.json).
 > **Phase 6b — the VM tier** ([`src/winapps.rs`](../src/winapps.rs)): a real
 > Windows in a container (dockur/windows, unattended install) with individual
-> apps painted onto the desktop by **WinApps** over FreeRDP. **Licence boundary:
+> apps painted onto the desktop by FreeRDP. **Licence boundary:
 > WinApps and dockur/windows are GPL-3.0 and this tree is MIT, so — exactly as
-> §1.3 rules out vendoring crossfs — we never copy their source here. We install
-> them as separate components (AUR `winapps-git`, else an upstream clone),
-> generate their config from the manifest, and drive their CLIs.** A `windows.vm`
+> §1.3 rules out vendoring crossfs — we never copy their source here. We fetch
+> them as separate components and generate their config from the manifest.** A `windows.vm`
 > block declares backend/version/RAM/CPUs/disk/user; the password is **generated**
 > unless declared (a password in a shared manifest is a credential leak, and
 > scan.py flags it). Set up **on demand** — `manifest windows-vm` (never part of
-> `install`; it downloads and installs a whole Windows), then `manifest
-> windows-vm --link` after the install completes to create the app launchers.
-> Opening an `.exe` runs it as a **RemoteApp** (`winapps manual <path>`) — its own
-> borderless window on the Linux desktop, no Windows shell, no taskbar, and no
-> browser viewer. The file is reached via `\\tsclient\home` (FreeRDP's redirect of
-> `$HOME` into the session) with `Z:` (dockur's `/shared` mount) as the fallback;
-> only if both fail does it open the full Windows desktop. When the installer
-> exits, `--link` re-runs automatically so whatever it installed lands in the
-> launcher without the user doing anything. **Verified on real hardware** through
+> `install`; it downloads and installs a whole Windows). All apps share **one
+> RemoteApp connection** ([`src/winlink.rs`](../src/winlink.rs)): Windows for one
+> user has room for one session, and a connection per app took it from the others,
+> with sign-in screens and desktops as the result. The connection starts a helper
+> inside Windows (`src/winlink/agent.cs`) that opens what's asked for through files
+> on the shared folder. Files are reached as `\\host.lan\Data` (dockur's `/shared`
+> mount). When an installer exits, what it installed lands in the launcher without
+> the user doing anything. **Verified on real hardware** through
 > the Windows download+install and app launch. **Still not built:** `vm-vfio`
 > (GPU passthrough, §14.3) — the CAD path.
 > Original design follows.

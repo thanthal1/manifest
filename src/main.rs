@@ -30,6 +30,14 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum Winlink {
+    /// Hold it, until Windows signs out.
+    Serve,
+    /// Open this path inside Windows, and wait until it's closed.
+    Open { path: String },
+}
+
+#[derive(Subcommand)]
 // One instance, parsed once at startup — the size gap between `Provision` and
 // the small variants doesn't matter, and boxing would clutter the flag structs.
 #[allow(clippy::large_enum_variant)]
@@ -146,12 +154,12 @@ enum Command {
     /// Run automatically after anything is installed — nobody should have to
     /// type a command to see an app they just installed.
     #[command(name = "__winvm-apps", hide = true)]
-    WinvmApps {
-        /// Trust the list the guest already wrote, instead of asking it again.
-        /// The kiosk session ends by writing one, so re-scanning over RDP costs
-        /// a connection and flashes two console windows for the same result.
-        #[arg(long)]
-        from_share: bool,
+    WinvmApps,
+    /// (internal) The connection to the Windows VM that all its apps share.
+    #[command(name = "__winlink", hide = true)]
+    Winlink {
+        #[command(subcommand)]
+        what: Winlink,
     },
     /// (internal) Compatibility hint for a Windows app, as `<verdict>|<reasons>`.
     /// Used by `windows-install` to decide whether to warn before installing;
@@ -560,19 +568,17 @@ fn run() -> Result<()> {
             let ctx = Ctx::new(false);
             winapps_wine::setup(&ctx)
         }
-        Command::WinvmApps { from_share } => {
-            let ctx = Ctx::new(false);
-            let r = if from_share {
-                winapps::relink_from_share()
-            } else {
-                winapps::refresh_app_launchers(&ctx)
-            };
-            match r {
-                Ok(n) => println!("  · {n} Windows apps in your menu"),
-                Err(e) => println!("  ! couldn't read the app list from Windows: {e}"),
-            }
+        Command::WinvmApps => {
+            let n = winapps::refresh_app_launchers()?;
+            println!("  · {n} Windows apps in your menu");
             Ok(())
         }
+        Command::Winlink { what: Winlink::Serve } => manifest::winlink::serve(),
+        Command::Winlink { what: Winlink::Open { path } } => match manifest::winlink::open(&path)? {
+            manifest::winlink::Ending::Closed => Ok(()),
+            manifest::winlink::Ending::Failed(why) => anyhow::bail!("Windows says: {why}"),
+            manifest::winlink::Ending::NoAnswer => std::process::exit(manifest::winlink::NO_ANSWER),
+        },
         Command::WindowsVm { link, debloat, file } => {
             refuse_if_run_via_sudo("windows-vm")?;
             let ctx = Ctx::new(false);

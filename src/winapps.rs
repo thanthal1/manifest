@@ -4,9 +4,9 @@
 //!
 //! ## What this is, and what it deliberately isn't
 //!
-//! The heavy lifting is done by **[WinApps]** (FreeRDP RemoteApp against a
-//! Windows VM) and **dockur/windows** (a container that installs Windows
-//! unattended). Both are **GPL-3.0**; this repo is MIT. So, exactly as
+//! The heavy lifting is done by FreeRDP, by **dockur/windows** (a container that installs
+//! Windows unattended) and by the files of **[WinApps]** that make Windows allow a program
+//! in a window of its own. The last two are **GPL-3.0**; this repo is MIT. So, exactly as
 //! [`crate::strata`]'s design rules out vendoring crossfs (§1.3), we **never copy
 //! their source into this tree**. We:
 //!
@@ -19,23 +19,10 @@
 //!
 //! ## How an app gets onto the screen
 //!
-//! Two mechanisms, tried in that order by `windows-vm-run`:
-//!
-//! 1. **The kiosk session** (default). One RDP connection whose session runs
-//!    [`KIOSK_SHELL_PS1`] as its *shell* instead of `explorer.exe` — so no
-//!    taskbar, no Start menu, no desktop icons, because none of them were
-//!    started. The app is launched maximized into that session and every window
-//!    it opens afterwards is composited by the guest **inside** it. Linux sees
-//!    one client whose count never changes.
-//! 2. **RemoteApp** (fallback, and all an older guest can do). FreeRDP's RAIL
-//!    surfaces each guest window as its own X client. Correct in principle, and
-//!    what this tier shipped on — but the host compositor then owns a set of
-//!    windows it has no way to relate to each other, so a dialog arrives as a
-//!    new tile over whatever you were using, and FreeRDP's own RAIL handling
-//!    paints Firefox-family popups as blank full-screen transients.
-//!
-//! Both need the same thing from install time (see `setup_autologon_step`), and
-//! both are gated on the same stamp.
+//! `windows-vm-run` starts Windows if needed and hands the app to [`crate::winlink`]: one
+//! connection, shared by all apps, that shows each Windows window as a window of its own.
+//! Nothing else connects, and there's no desktop to fall back to: Windows for one user
+//! has room for one session, and everything else that asked for one got in the way.
 //!
 //! ## Why it's lazy
 //!
@@ -48,7 +35,8 @@
 
 use crate::exec::Ctx;
 use crate::manifest::WindowsVm;
-use anyhow::{bail, Result};
+use crate::winlink;
+use anyhow::{bail, Context, Result};
 
 /// Where the generated compose file lives (user-owned; it holds the VM's spec).
 const COMPOSE_DIR: &str = "$HOME/.local/share/manifest-os/windows-vm";
@@ -234,6 +222,7 @@ pub fn setup(vm: &WindowsVm, ctx: &Ctx) -> Result<()> {
             &browser_setup_ps1(WATERFOX_URL),
         )?;
         ctx.shell(&setup_browser_bat_step(), false)?;
+        ctx.shell(&setup_installed_step(), false)?;
         let compose = compose_yaml(vm, &pass);
         ctx.write_user(&expand(&format!("{COMPOSE_DIR}/compose.yaml")), &compose)?;
         // WinApps reads ~/.config/winapps/compose.yaml — the path is hardcoded in
@@ -280,264 +269,141 @@ pub fn setup(vm: &WindowsVm, ctx: &Ctx) -> Result<()> {
         println!("  Windows is installing inside the container. Watch it at:");
         println!("      http://localhost:8006");
         println!("  This takes a while (typically 20-40 minutes) and needs no input.");
-        println!("  When the desktop appears, finish with:");
-        println!("      manifest windows-vm --link");
+        println!("  After that, open any .exe or .msi: what it installs appears in your menu.");
     }
     Ok(())
 }
 
-/// Second phase, after Windows has finished installing: ask WinApps to detect
-/// the installed applications and write a `.desktop` for each.
+/// Puts what's installed in Windows in the menu: `manifest windows-vm --link`. Opening an
+/// installer does this by itself, so it's for what was installed some other way.
 pub fn link_apps(ctx: &Ctx) -> Result<()> {
-    // WinApps' wizard needs `dialog`; installing it here means `--link` works
-    // even if the VM was set up by an older version that didn't pull it in.
-    // Only when something is genuinely missing: `--link` is re-entered from
-    // `windows-vm-run`, which runs from a .desktop launcher with no TTY, and an
-    // interactive sudo there aborts it. Same reasoning as `ensure_deps`.
-    println!("  · checking WinApps' dependencies");
-    crate::packages::ensure(&["dialog", "gawk", "curl", "openbsd-netcat", "freerdp"], ctx)?;
-
-    // Make sure winapps + winapps-setup are actually on PATH (an older setup may
-    // have linked only into ~/.local/bin).
-    ensure_winapps(ctx)?;
-
-    println!("  · checking the Windows container is running");
-    ctx.shell(&link_container_check_step(), false)?;
-
-    // Fully automatic: no wizard, no commands for the user to run. WinApps
-    // refuses to install over a previous installation (exit 3), so clear any
-    // prior one first — uninstall is a no-op when there's nothing there — then
-    // install non-interactively. `--system` first, `--user` as the fallback for
-    // machines where the system-wide path isn't available.
-    println!("  · installing WinApps and detecting your Windows apps");
-    ctx.shell(&link_install_step(), false)?;
-    // WinApps only writes launchers for apps in its own hardcoded catalog, so
-    // anything it has never heard of — Inventor, and most things — gets no menu
-    // entry at all. Enumerate the guest's Start Menu ourselves.
+    ctx.shell(&vm_up_step(), false)?;
+    // An older version had WinApps install launchers of its own, and each of those makes
+    // its own connection, which takes Windows from the apps that are open.
+    ctx.shell(retire_winapps_step(), false)?;
     println!("  · finding the apps installed in Windows");
-    ctx.write_user(&expand("$HOME/Windows Transfer/.manifest-enum-apps.ps1"), ENUM_APPS_PS1)?;
-    ctx.shell(&enum_apps_step(), false)?;
-    match write_app_launchers() {
-        Ok(0) => println!("  · no Windows apps found yet — install one, then re-run --link"),
-        Ok(n) => println!("  · {n} Windows apps added to your menu"),
-        Err(e) => println!("  ! couldn't read the app list from Windows: {e}"),
+    match refresh_app_launchers()? {
+        0 => println!("  · no Windows apps found yet. Open an installer and they appear by themselves"),
+        n => println!("  · {n} Windows apps in your menu"),
     }
-    println!("  · done — installed Windows apps should now appear in your menu");
     Ok(())
 }
 
-/// Re-scan the guest's Start Menu and refresh the menu entries.
-///
-/// Called automatically after anything is installed — a person should never
-/// have to run a command to make an app they just installed appear. Exposed as
-/// `manifest __winvm-apps` only so the generated launcher can invoke it.
-pub fn refresh_app_launchers(ctx: &Ctx) -> Result<usize> {
-    ctx.write_user(&expand("$HOME/Windows Transfer/.manifest-enum-apps.ps1"), ENUM_APPS_PS1)?;
-    ctx.shell(&enum_apps_step(), false)?;
-    write_app_launchers()
+/// Has Windows list its Start menu, and makes a launcher for each app in it. Returns how
+/// many there are.
+pub fn refresh_app_launchers() -> Result<usize> {
+    let list = winlink::dir().join("apps.tsv");
+    let _ = std::fs::remove_file(&list);
+    winlink::run("apps.ps1")?;
+    let tsv = std::fs::read_to_string(&list).context("Windows didn't list its apps")?;
+    write_app_launchers(&tsv, &winlink::dir().join("icons"), std::path::Path::new(&expand("$HOME/.local/share/applications")))
 }
 
-/// Apply the debloat to a Windows that is **already installed** — once, stamped.
-///
-/// Setup-time debloat is a FirstLogonCommand, and §3's rule applies: there is no
-/// re-running setup on an installed guest, so a guest built before this list grew
-/// keeps the old, narrower one forever. This is the way out that isn't a 40-minute
-/// reinstall.
-///
-/// Explicit rather than automatic. Removing app packages takes minutes, and
-/// silently prepending that to someone's app launch is worse than asking.
-pub fn apply_debloat(ctx: &Ctx) -> Result<()> {
-    if !std::path::Path::new(&expand(&format!("{COMPOSE_DIR}/compose.yaml"))).exists() {
-        bail!("the Windows VM isn't set up yet — run: manifest windows-vm");
-    }
-    println!("  · Applying the debloat to the installed Windows.");
-    println!("    Removing app packages takes a few minutes. Nothing is uninstalled");
-    println!("    that an app you added depends on — see the list in the source.");
-    // A file at the ROOT of the share, run by exact path: the one shape of this
-    // that works. `Z:\Windows Transfer\...` is listed stale by the guest, so a
-    // script written there a moment ago reads as "does not exist".
-    ctx.write_user(&expand("$HOME/.manifest-debloat.ps1"), &debloat_runtime_ps1())?;
-    ctx.shell(&apply_debloat_step(), false)?;
-    Ok(())
+/// Takes out what WinApps' own installer put in the menu. Does nothing where it never ran.
+/// Pure — unit-tested.
+fn retire_winapps_step() -> &'static str {
+    r#"command -v winapps >/dev/null 2>&1 || [ -x "$HOME/.local/bin/winapps" ] || exit 0
+       SETUP="$HOME/.local/share/manifest-os/winapps/setup.sh"
+       [ -x "$SETUP" ] || exit 0
+       echo '  · taking out the launchers WinApps made'
+       "$SETUP" --user --uninstall >/dev/null 2>&1
+       [ ! -e /usr/local/bin/winapps ] || "$SETUP" --system --uninstall >/dev/null 2>&1
+       true"#
 }
 
-/// Run the runtime debloat in the guest and act on what it reports. Pure —
-/// unit-tested and `sh -n`-checked.
-///
-/// The stamp is written **only** on a clean run. An unelevated pass still does
-/// the user-scope half — which is most of what anyone notices — but leaving it
-/// unstamped is deliberate: it keeps the offer open, and a stamp that claimed a
-/// partial run was complete would hide the one thing the user needs to know.
-fn apply_debloat_step() -> String {
+/// Starts Windows if it's stopped, and waits until it can be reached. Pure — unit-tested.
+fn vm_up_step() -> String {
     format!(
-        r#"CONF="$HOME/.config/winapps/winapps.conf"
-       [ -r "$CONF" ] || {{ echo '  ! the Windows VM is not configured yet' >&2; exit 1; }}
-       RDP_USER=""; RDP_PASS=""; FREERDP_COMMAND=""
-       . "$CONF" 2>/dev/null || true
-       [ -n "$RDP_USER" ] || {{ echo '  ! no guest credentials in winapps.conf' >&2; exit 1; }}
-{docker}{rdpready}
-       # The VM is stopped after `idle_minutes` of disuse, so on any normal day
-       # this command finds it down. Without starting it, every run would fail as
-       # "the debloat did not report back" -- which reads like the script broke.
-       st=$(dk inspect -f '{{{{.State.Running}}}}' WinApps 2>/dev/null || echo missing)
-       if [ "$st" != "true" ]; then
+        r#"{docker}{rdpready}
+       [ -f "{COMPOSE_DIR}/compose.yaml" ] || {{ echo "The Windows VM isn't set up yet. Set it up with: manifest windows-vm" >&2; exit 1; }}
+       if [ "$(dk inspect -f '{{{{.State.Running}}}}' WinApps 2>/dev/null)" != true ]; then
          echo '  · starting Windows (it is stopped when idle)'
-         dk start WinApps >/dev/null 2>&1 \
-           || (cd "{COMPOSE_DIR}" && dk compose up -d) >/dev/null 2>&1 \
-           || {{ echo '  ! could not start the Windows container' >&2; exit 1; }}
+         dk start WinApps >/dev/null 2>&1 || (cd "{COMPOSE_DIR}" && dk compose up -d) >/dev/null 2>&1 ||
+           {{ echo '  ! could not start the Windows container' >&2; exit 1; }}
        fi
-       if ! rdp_ready; then
-         echo '  · waiting for Windows to be ready'
-         i=0
-         end=$(($(date +%s) + 180))       # a cold boot is not instant
-         while [ $i -lt 90 ] || [ "$(date +%s)" -lt "$end" ]; do
-           rdp_ready && break
-           i=$((i+1)); sleep 0.5
-         done
-       fi
-       rdp_ready || {{
-         echo '  ! Windows is not serving RDP yet — nothing was changed.' >&2
-         echo '    If it is still installing, watch http://localhost:8006 and retry.' >&2
+       wait_ready 180 || {{
+         echo '  ! Windows is not ready yet, so nothing was changed.' >&2
+         echo '    If it is still installing, watch http://localhost:8006 and try again later.' >&2
          exit 1; }}
-       # This counts as using the VM, or the idle watchdog may stop it underneath
-       # a debloat that takes several minutes.
-       mkdir -p "${{XDG_STATE_HOME:-$HOME/.local/state}}" 2>/dev/null
-       : > "${{XDG_STATE_HOME:-$HOME/.local/state}}/windows-vm-activity" 2>/dev/null || true
-       RES="$HOME/.manifest-debloat-result"
-       rm -f "$RES" 2>/dev/null || true
-       # tsdiscon: a RemoteApp session does not end when its program exits, so
-       # without it this sits until the timeout. 15 min -- appx removal is slow.
-       timeout 900 "${{FREERDP_COMMAND:-xfreerdp3}}" /cert:ignore /u:"$RDP_USER" /p:"$RDP_PASS" \
-         /v:127.0.0.1:3389 \
-         "$(printf '/app:program:C:\\Windows\\System32\\cmd.exe,cmd:/C powershell -NoProfile -ExecutionPolicy Bypass -File Z:\\.manifest-debloat.ps1 & tsdiscon')" \
-         >/dev/null 2>&1 || true
-       if [ ! -f "$RES" ]; then
-         echo '  ! the debloat did not report back — nothing is assumed to have happened' >&2
-         echo '    (the guest may still have been booting; try again in a minute)' >&2
-         exit 1
-       fi
-       # Strip the CR. PowerShell's Set-Content writes CRLF, and `$(cat …)` eats
-       # the trailing newline but NOT the carriage return -- so `$r` is "ok\r",
-       # every arm below misses, and a complete success is reported as an
-       # unrecognised result and left unstamped. Observed on the first real run.
-       r=$(tr -d '\r\n' < "$RES" 2>/dev/null)
-       rm -f "$RES" 2>/dev/null || true
-       case "$r" in
-         ok)
-           touch "{COMPOSE_DIR}/.debloat-applied" 2>/dev/null || true
-           echo '  · debloat applied.' ;;
-         partial:*)
-           # Windows filters the token of an RDP logon unless the account escapes
-           # UAC, so the machine-scope half can be refused. Say which half, and
-           # do NOT stamp -- the offer stays open.
-           echo "  · debloat partly applied. Skipped ${{r#partial: }}." >&2
-           echo '    Those need a full administrator token, which an RDP logon does' >&2
-           echo '    not get here. The rest -- visual effects, notifications and the' >&2
-           echo '    app packages for this account -- is done, and is most of what' >&2
-           echo '    you notice. For the remainder, reinstall the guest.' >&2 ;;
-         *)
-           echo "  ! the debloat reported: $r" >&2 ;;
-       esac"#,
+       # This counts as using it, or the idle watchdog may stop it meanwhile.
+       mkdir -p "${{XDG_STATE_HOME:-$HOME/.local/state}}"
+       : > "${{XDG_STATE_HOME:-$HOME/.local/state}}/windows-vm-activity""#,
         docker = docker_fn(),
         rdpready = rdp_ready_fn(),
     )
 }
 
-/// Turn an app list the guest has **already** written into launchers, with no
-/// RDP round trip at all.
+/// Applies the debloat to a Windows that is **already installed**.
 ///
-/// The kiosk stub ends every session by writing that list ([`KIOSK_SHELL_PS1`]),
-/// so after a kiosk launch the scan has happened and asking Windows again is
-/// pure cost: [`enum_apps_step`] runs its script as a RemoteApp, which surfaces
-/// a **cmd console and then a PowerShell console as visible windows** — after
-/// every single launch. That is most of the "many cmd windows" this tier used to
-/// flash up. Nothing about the resulting launchers differs.
-pub fn relink_from_share() -> Result<usize> {
-    write_app_launchers()
-}
-
-/// Enumerate the guest's Start Menu. Runs *in* Windows and writes a TSV onto
-/// the shared drive, which is the user's own home — so the Linux side reads a
-/// local file rather than paying an RDP round trip per app.
-const ENUM_APPS_PS1: &str = r#"$out = 'Z:\.manifest-apps.tsv'
-$dirs = @(
-  "$env:ProgramData\Microsoft\Windows\Start Menu\Programs",
-  "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
-)
-$sh = New-Object -ComObject WScript.Shell
-$rows = foreach ($d in $dirs) {
-  Get-ChildItem -Path $d -Filter *.lnk -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
-    try {
-      $t = $sh.CreateShortcut($_.FullName).TargetPath
-      if ($t -and $t -match '\.exe$' -and (Test-Path $t)) {
-        if ($_.BaseName -notmatch 'uninstall|readme|help|licen|documentation|release notes|repair|modify') {
-          "{0}`t{1}" -f $_.BaseName, $t
+/// The one that runs during setup can't be run again, so a Windows from before the list
+/// grew keeps the shorter one. Asked for rather than automatic: removing app packages takes
+/// minutes, and nobody wants to wait for that when they open an app.
+///
+/// The stamp is only for a run that left nothing out: it takes the offer away.
+pub fn apply_debloat(ctx: &Ctx) -> Result<()> {
+    ctx.shell(&vm_up_step(), false)?;
+    println!("  · applying the debloat to the installed Windows");
+    println!("    Removing app packages takes a few minutes. Nothing is uninstalled that an");
+    println!("    app you added depends on: see the list in the source.");
+    let (script, result) = (winlink::dir().join("debloat.ps1"), winlink::dir().join("debloat-result"));
+    ctx.write_user(&script.to_string_lossy(), &debloat_runtime_ps1())?;
+    if ctx.dry_run {
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&result);
+    winlink::run("debloat.ps1")?;
+    let said = std::fs::read_to_string(&result).unwrap_or_default();
+    match said.trim() {
+        "ok" => {
+            std::fs::write(expand(&format!("{COMPOSE_DIR}/.debloat-applied")), "")?;
+            println!("  · debloat applied");
         }
-      }
-    } catch { }
-  }
-}
-$rows | Sort-Object -Unique | Set-Content -Path $out -Encoding UTF8
-"#;
-
-/// Run the enumerator in the guest. Pure — unit-tested.
-///
-/// The script is passed **encoded on the command line**, not as a file on the
-/// share. The guest lists `Z:\Windows Transfer` as an empty directory even when
-/// it has files in it — dockur's share does not show the guest what was written
-/// a moment ago from Linux — so `-File Z:\...` fails with "does not exist".
-/// Reading *out* through Z: works fine, which is why the result still comes
-/// back that way; it is only fresh writes the guest cannot see. `-EncodedCommand`
-/// also sidesteps quoting a multi-line script through cmd.
-fn enum_apps_step() -> String {
-    format!(
-        r#"CONF="$HOME/.config/winapps/winapps.conf"
-       [ -r "$CONF" ] || exit 0
-       RDP_USER=""; RDP_PASS=""; FREERDP_COMMAND=""
-       . "$CONF" 2>/dev/null || true
-       [ -n "$RDP_USER" ] || exit 0
-       command -v iconv >/dev/null 2>&1 || exit 0
-       ENC=$(cat <<'MOSPSEOF' | iconv -f UTF-8 -t UTF-16LE | base64 -w0
-{script}
-MOSPSEOF
-)
-       [ -n "$ENC" ] || exit 0
-       rm -f "$HOME/.manifest-apps.tsv"
-       # tsdiscon: a RemoteApp session does not close when its program exits,
-       # so without it this sits until the timeout.
-       timeout 120 "${{FREERDP_COMMAND:-xfreerdp3}}" /cert:ignore /u:"$RDP_USER" /p:"$RDP_PASS" \
-         /v:127.0.0.1:3389 \
-         "/app:program:C:\\Windows\\System32\\cmd.exe,cmd:/C powershell -NoProfile -EncodedCommand $ENC & tsdiscon" \
-         >/dev/null 2>&1 || true
-       true"#,
-        script = ENUM_APPS_PS1.trim_end(),
-    )
+        "" => bail!("the debloat did not report back, so it may not have finished"),
+        other => println!("  ! debloat partly applied. Skipped {}.", other.trim_start_matches("partial: ")),
+    }
+    Ok(())
 }
 
-/// Turn the guest's app list into `.desktop` launchers. Returns how many.
-fn write_app_launchers() -> Result<usize> {
-    let tsv = std::fs::read_to_string(expand("$HOME/.manifest-apps.tsv"))?;
-    let dir = expand("$HOME/.local/share/applications");
-    std::fs::create_dir_all(&dir)?;
-    let mut n = 0;
+/// Turns the list of apps from Windows into launchers, and removes those of apps that are
+/// gone. Returns how many there are.
+fn write_app_launchers(tsv: &str, icons: &std::path::Path, dir: &std::path::Path) -> Result<usize> {
+    std::fs::create_dir_all(dir)?;
+    let mut made = Vec::new();
     for line in tsv.trim_start_matches('\u{feff}').lines() {
-        let Some((name, target)) = line.split_once('\t') else { continue };
-        let (name, target) = (name.trim(), target.trim());
+        let mut fields = line.trim_end().split('\t').map(str::trim);
+        let (Some(name), Some(target)) = (fields.next(), fields.next()) else { continue };
         if name.is_empty() || target.is_empty() || !is_user_app(target) {
             continue;
         }
-        let slug = slugify(name);
+        let icon = fields
+            .next()
+            .filter(|i| !i.is_empty() && !i.contains('/'))
+            .map(|i| icons.join(i))
+            .filter(|i| i.is_file())
+            .map_or("applications-other".into(), |i| i.to_string_lossy().into_owned());
         let entry = format!(
             "[Desktop Entry]\nType=Application\nName={name}\n\
              Comment=Windows app (Manifest OS Windows VM)\n\
              Exec=windows-vm-run \"{exec}\"\nTryExec=/usr/local/bin/windows-vm-run\n\
-             Icon=applications-other\nTerminal=false\nCategories=Utility;X-Windows;\n",
+             Icon={icon}\nTerminal=false\nCategories=Utility;X-Windows;\n",
             exec = exec_quote(target),
         );
-        std::fs::write(format!("{dir}/manifest-winvm-app-{slug}.desktop"), entry)?;
-        n += 1;
+        let file = format!("manifest-winvm-app-{}.desktop", slugify(name));
+        std::fs::write(dir.join(&file), entry)?;
+        if !made.contains(&file) {
+            made.push(file);
+        }
     }
-    Ok(n)
+    // An empty list is more likely one that went wrong than a Windows without any apps.
+    if !made.is_empty() {
+        for old in std::fs::read_dir(dir)?.flatten() {
+            let name = old.file_name().to_string_lossy().into_owned();
+            if name.starts_with("manifest-winvm-app-") && !made.contains(&name) {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+    }
+    Ok(made.len())
 }
 
 /// Escape a Windows path for a `.desktop` `Exec=` line. Pure — unit-tested.
@@ -776,22 +642,7 @@ dk() {
 "
 }
 
-/// Bring each Windows window forward as a floating window, on whichever
-/// compositor is running.
-///
-/// A RemoteApp window arrives as an ordinary client, so a tiling compositor
-/// tiles it — and a Windows app that opens a second window (a browser for a
-/// sign-in, a file dialog, Inventor's part chooser) takes a share of the
-/// layout, or a whole screen, and buries the window you were actually using.
-/// Floating and raising them makes a Windows app behave like the dialog it is
-/// instead of rearranging the desktop.
-///
-/// This is done imperatively, after the window exists, rather than as a config
-/// rule: the rule syntax differs per compositor *and* per version (Hyprland
-/// 0.56 rejects every `windowrule` spelling that 0.4x accepted), whereas these
-/// dispatchers are stable and a missing one just fails harmlessly.
-/// Whether Windows is really serving RDP — shared by `windows-vm-run` and
-/// `--debloat`, because both are useless against a guest that isn't up yet.
+/// Whether Windows is really serving RDP, and waiting until it does.
 ///
 /// A plain TCP connect to 3389 proves nothing: docker publishes that port when
 /// the *container* starts, so it answers throughout the ~40 minutes Windows
@@ -800,315 +651,20 @@ dk() {
 /// nothing at all. The image may define no healthcheck, so this is the one
 /// dependable readiness signal here.
 fn rdp_ready_fn() -> &'static str {
-    "rdp_ready() {
+    "wait_ready() {  # <seconds>
+  i=0
+  end=$(($(date +%s) + $1))
+  while ! rdp_ready; do
+    i=$((i+1)); [ $i -lt $(($1 / 2)) ] || [ \"$(date +%s)\" -lt \"$end\" ] || return 1
+    sleep 0.5
+  done
+}
+rdp_ready() {
   printf '\\003\\000\\000\\023\\016\\340\\000\\000\\000\\000\\000\\001\\000\\010\\000\\003\\000\\000\\000' \\
     | timeout 5 nc 127.0.0.1 3389 2>/dev/null | head -c 2 | od -An -tx1 | tr -d ' \\n' \\
     | grep -q '^0300'
 }
 "
-}
-
-/// Window ids from niri, by App ID. Used by `kiosk_raise`.
-///
-/// niri has no class *selector* — unlike hyprctl, swaymsg and i3-msg, every
-/// action it exposes takes `--id`, so the id has to be looked up first. Hence a
-/// helper rather than a one-liner in each branch.
-fn niri_ids_fn() -> &'static str {
-    "niri_ids() {
-         # $1 -- a lowercase extended-regex matched against each App ID.
-         niri msg windows 2>/dev/null | awk -v pat=\"$1\" '
-           /^Window ID /       { id = $3; sub(/:$/, \"\", id) }
-           /^[ \\t]*App ID:/   { if (tolower($0) ~ pat) print id }'
-     }
-"
-}
-
-// There was a `float_windows` here: a detached loop that, every 2 s for 24 s,
-// told the compositor to float and raise every `RAIL:*` window. It is gone, and
-// should not come back.
-//
-// Floating was the wrong call. It existed because Hyprland once stretched a
-// small dialog to a full tile, but tiling these windows turns out to behave
-// better in practice, and a rule that fights the compositor on every window is
-// worse than letting it do its job.
-//
-// The loop was also its own bug. It re-issued float+focus for *every* matching
-// window on *every* pass, so a session surfacing a dozen windows got well over a
-// hundred focus dispatches over 24 seconds — indistinguishable, from the user's
-// side, from the windows spawning and stealing focus by themselves.
-//
-// None of this is the real problem anyway. RAIL surfaces every top-level window
-// in the guest session, and on this path explorer.exe is running behind the
-// RemoteApp, so a connect surfaces the whole desktop: measured at 31-111
-// `xf_rail_monitored_desktop` events and 7 tray icons *per connection*. No
-// amount of client-side window management fixes that. Not running a shell in the
-// session does — see the kiosk path.
-
-/// The guest session's **shell** — what runs instead of `explorer.exe`.
-///
-/// This is the whole kiosk tier in one file. RDP lets the client name an
-/// alternate shell for the session it creates; name this, and the session has
-/// no taskbar, no desktop, no Start menu and no Explorer, because none of them
-/// were ever started. Every window an app opens — dialogs, menus, its second
-/// top-level, a Windows security prompt — is composited by the guest *inside*
-/// that session, and reaches Linux as pixels in the one FreeRDP window rather
-/// than as a separate X client per window (which is what RAIL does, and what
-/// made this tier fragile: the host compositor tiled, stacked and focus-stole
-/// between windows it had no way to relate to each other).
-///
-/// It is also what makes the tier hold more than one app. The stub is a
-/// launcher loop, not a wrapper around one program: `windows-vm-run` drops a
-/// path in `Z:\.manifest-launch` and the stub starts it, whether the session is
-/// being created right now or has been up for an hour.
-///
-/// **The heartbeat is the load-bearing part.** Windows silently *ignores* the
-/// alternate shell whenever the session already exists, and serves an ordinary
-/// desktop instead — which is indistinguishable from success to a duration
-/// check, and is exactly the trap that got `/shell:` banned from this file for
-/// five releases (HANDOFF §5). So the stub proves it ran, by touching
-/// `Z:\.manifest-shell-alive`; the host deletes that file, connects, and waits
-/// for it to come back. Writes *out* through the share are the direction that
-/// has always worked here — the app enumerator returns its results the same way.
-///
-/// Refreshed on a timer rather than written once, deliberately: a reconnect to
-/// a session this stub is *already* running has to be able to prove itself too,
-/// and there is no second `Beat` to be had from a stub that started an hour ago.
-const KIOSK_SHELL_PS1: &str = r#"# ManifestOS — the Windows session's shell (generated; do not edit).
-$ErrorActionPreference = 'SilentlyContinue'
-$queue = 'Z:\.manifest-launch'
-$alive = 'Z:\.manifest-shell-alive'
-$err   = 'Z:\.manifest-shell-error'
-
-function Beat { Set-Content -Path $alive -Value $PID -Encoding ASCII }
-Beat
-
-$tracked = @()
-$idle = 0
-$tick = 0
-while ($true) {
-    if (Test-Path $queue) {
-        # Rename before reading. The Linux side truncates and rewrites this
-        # file, so a request read straight out of it can be overwritten
-        # mid-read; taking it away first makes the handover atomic enough, and
-        # the queue file vanishing is also how the host knows this session
-        # is alive and consuming (see kiosk_launch).
-        $taken = $queue + '.taken'
-        Move-Item -Path $queue -Destination $taken -Force
-        foreach ($line in @(Get-Content -Path $taken)) {
-            $line = $line.Trim()
-            if (-not $line) { continue }
-            try {
-                # Maximized: with no shell running there is nothing else on the
-                # desktop, so an app filling the session makes the FreeRDP
-                # window on Linux read as that app's own window.
-                $p = Start-Process -FilePath $line -WindowStyle Maximized -PassThru
-                if ($p) { $tracked += $p }
-            } catch {
-                # Say so, rather than idling out in 30 s and letting the Linux
-                # side read a session that closed cleanly as an app that ran and
-                # was quit. That reading is what makes it write a launcher for
-                # something the guest never managed to start.
-                Set-Content -Path $err -Value $_.Exception.Message -Encoding ASCII
-            }
-        }
-        Remove-Item -Path $taken -Force
-    }
-
-    $tracked = @($tracked | Where-Object { -not $_.HasExited })
-    # Count WINDOWS, not just the processes we started. Plenty of installers
-    # exit the moment they have spawned their real UI, and an app that
-    # relaunches itself would end the session under our feet if the only thing
-    # keeping it open were the process we happen to hold a handle to.
-    $windows = @(Get-Process | Where-Object { $_.Id -ne $PID -and $_.MainWindowHandle -ne 0 })
-    if ($tracked.Count -eq 0 -and $windows.Count -eq 0) { $idle++ } else { $idle = 0 }
-
-    # Nothing left on screen: exit. The shell exiting ends the session, which
-    # drops the RDP connection, which closes the window on Linux — so quitting
-    # the last Windows app closes its window, with nothing to clean up. The
-    # grace period is for a first paint that is slower than the first poll.
-    if ($idle -ge 30) { break }
-
-    $tick++
-    if ($tick % 2 -eq 0) { Beat }
-    Start-Sleep -Seconds 1
-}
-
-# Leave a fresh app list behind. This is the same scan `enum_apps_step` does
-# over RDP, and doing it HERE is why the kiosk path needs no round trip after a
-# launch: we are already inside the session, already hidden, already in
-# PowerShell, and this is exactly the moment the list is worth taking -- the app
-# has closed, so anything it installed is on disk. The RDP one-shot cost two
-# visible console windows (cmd, then powershell) after every single launch.
-$out = 'Z:\.manifest-apps.tsv'
-$dirs = @(
-  "$env:ProgramData\Microsoft\Windows\Start Menu\Programs",
-  "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
-)
-$sh = New-Object -ComObject WScript.Shell
-$rows = foreach ($d in $dirs) {
-  Get-ChildItem -Path $d -Filter *.lnk -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
-    try {
-      $t = $sh.CreateShortcut($_.FullName).TargetPath
-      if ($t -and $t -match '\.exe$' -and (Test-Path $t)) {
-        if ($_.BaseName -notmatch 'uninstall|readme|help|licen|documentation|release notes|repair|modify') {
-          "{0}`t{1}" -f $_.BaseName, $t
-        }
-      }
-    } catch { }
-  }
-}
-$rows | Sort-Object -Unique | Set-Content -Path $out -Encoding UTF8
-
-Remove-Item -Path $alive -Force
-"#;
-
-/// Launch into the guest's kiosk session, from `windows-vm-run`. Pure —
-/// unit-tested, and `sh -n`-checked with the rest of the generated shell.
-///
-/// Returns 0 only on **proven** success: the heartbeat file came back while
-/// FreeRDP held the connection. Every other outcome returns 1 and lets the
-/// caller fall through to the RemoteApp path, which still works and is still
-/// the only thing an older guest can do.
-fn kiosk_launch_fn() -> String {
-    format!(
-        r####"kiosk_raise() {{
-         # One window, already mapped -- so this is a plain focus, not a race
-         # against window creation: the session is a single client, and there
-         # is nothing to float.
-         if [ -n "${{HYPRLAND_INSTANCE_SIGNATURE:-}}" ] && command -v hyprctl >/dev/null 2>&1; then
-             hyprctl dispatch 'hl.dsp.focus({{ window = "class:^([Xx]?[Ff]ree[Rr][Dd][Pp].*)$" }})' >/dev/null 2>&1
-         elif [ -n "${{SWAYSOCK:-}}" ] && command -v swaymsg >/dev/null 2>&1; then
-             swaymsg '[class="(?i)^x?freerdp.*$"] focus' >/dev/null 2>&1
-         elif [ -n "${{NIRI_SOCKET:-}}" ] && command -v niri >/dev/null 2>&1; then
-             # Not 'rail:' -- a kiosk session is a plain desktop client, so
-             # FreeRDP names it xfreerdp / FreeRDP:<host>, never RAIL:<hex>.
-             for w in $(niri_ids 'freerdp'); do
-                 niri msg action focus-window --id "$w" >/dev/null 2>&1
-             done
-         elif command -v wmctrl >/dev/null 2>&1; then
-             wmctrl -x -a 'xfreerdp' >/dev/null 2>&1
-         fi
-         true
-     }}
-kiosk_launch() {{
-         # $1 -- the Windows path to run.
-         KIOSK_PS1="$HOME/.manifest-shell.ps1"
-         KIOSK_QUEUE="$HOME/.manifest-launch"
-         KIOSK_ALIVE="$HOME/.manifest-shell-alive"
-         KIOSK_ERR="$HOME/.manifest-shell-error"
-         KIOSK_PIDF="$VMDIR/.kiosk.pid"
-         KCONF="$HOME/.config/winapps/winapps.conf"
-         [ -r "$KCONF" ] || return 1
-         RDP_USER=""; RDP_PASS=""; FREERDP_COMMAND=""
-         . "$KCONF" 2>/dev/null || true
-         [ -n "$RDP_USER" ] || return 1
-
-         # The stub and its two channel files live at the ROOT of the share, not
-         # under "Windows Transfer". The guest lists that subdirectory stale --
-         # a file written from Linux a moment ago reads as "does not exist",
-         # which is why the app enumerator passes its script -EncodedCommand
-         # rather than as a file. Root-level files opened by exact path are the
-         # one shape of this that has been shown to work here (the disk-grow
-         # script runs that way).
-         cat > "$KIOSK_PS1" <<'MOSKIOSKEOF'
-{kiosk_ps1}
-MOSKIOSKEOF
-
-         # Queue the app BEFORE connecting, so the stub finds it on its first
-         # poll -- and so a session that is already up starts it without any
-         # second connection at all. That is what makes several Windows apps
-         # possible on a client edition that allows exactly one session.
-         printf '%s\r\n' "$1" > "$KIOSK_QUEUE"
-
-         # Already on screen? Then the running stub takes it from the queue and
-         # all that is left is to raise the window. Proof it took it: the queue
-         # file disappears, because the stub renames it away before reading.
-         # If it never does, that session is gone however healthy its pid looks
-         # -- so tear it down and reconnect rather than returning a success
-         # nobody can see.
-         KPID=$(cat "$KIOSK_PIDF" 2>/dev/null || echo 0)
-         if [ "$KPID" != 0 ] && kill -0 "$KPID" 2>/dev/null; then
-           i=0
-           while [ $i -lt 50 ]; do        # 10 s
-             if [ ! -f "$KIOSK_QUEUE" ]; then
-               kiosk_raise
-               # That window belongs to another windows-vm-run, so `wait` is not
-               # available here -- poll until it goes. Returning as soon as the
-               # app STARTED would run the caller's "what did it install?" step
-               # against an installer still on its first page, and announce that
-               # the user's installer had closed while they were looking at it.
-               while kill -0 "$KPID" 2>/dev/null; do sleep 0.5; done
-               return 0
-             fi
-             i=$((i+1)); sleep 0.2
-           done
-           kill "$KPID" 2>/dev/null || true
-           rm -f "$KIOSK_PIDF" 2>/dev/null || true
-         fi
-
-         # Delete the heartbeat, then wait for it to come back. This is the only
-         # dependable signal that the alternate shell RAN: Windows ignores
-         # /shell: whenever the session already exists and serves an ordinary
-         # desktop instead, and that desktop sits there indefinitely -- it
-         # passes a duration check, an exit-status check and FreeRDP's own log
-         # equally well. Same lesson as rdp_ready above: make it prove itself.
-         rm -f "$KIOSK_ALIVE" "$KIOSK_ERR" 2>/dev/null || true
-         "${{FREERDP_COMMAND:-xfreerdp3}}" /cert:ignore /u:"$RDP_USER" /p:"$RDP_PASS" \
-           /v:127.0.0.1:3389 /dynamic-resolution +auto-reconnect \
-           "/shell:powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File Z:\\.manifest-shell.ps1" \
-           >>"$WALOG" 2>&1 &
-         KPID=$!
-         echo "$KPID" > "$KIOSK_PIDF"
-
-         i=0
-         while [ $i -lt 225 ]; do         # 45 s: a cold session logon is not instant
-           [ -f "$KIOSK_ALIVE" ] && break
-           kill -0 "$KPID" 2>/dev/null || break   # FreeRDP died; nothing to wait for
-           i=$((i+1)); sleep 0.2
-         done
-
-         if [ ! -f "$KIOSK_ALIVE" ]; then
-           if kill -0 "$KPID" 2>/dev/null; then
-             # Connected, serving something, but not our shell: this is the
-             # plain-desktop case. Don't leave a stray Windows desktop on the
-             # user's screen, and don't ask this guest again -- it cannot do it.
-             kill "$KPID" 2>/dev/null || true
-             # Write a REASON, and gate on that reason rather than on the file
-             # existing. An empty or foreign stamp is treated as absent, so a
-             # file left behind by some earlier experiment cannot silently
-             # disable this for good. That is not hypothetical: a stamp from an
-             # abandoned attempt two days older than this code was found gating
-             # the whole path out, and the symptom was simply that nothing ever
-             # changed.
-             echo 'no-heartbeat' > "$VMDIR/.kiosk-unsupported" 2>/dev/null || true
-           fi
-           # FreeRDP dying outright is NOT evidence about the shell (the VM may
-           # still be booting), so that case is left unstamped and retried.
-           rm -f "$KIOSK_PIDF" "$KIOSK_QUEUE" 2>/dev/null || true
-           return 1
-         fi
-
-         # Blocks until the window closes, matching what the caller expects of
-         # `winapps manual`: the session ends when its last app exits.
-         wait "$KPID" 2>/dev/null || true
-         rm -f "$KIOSK_PIDF" "$KIOSK_ALIVE" 2>/dev/null || true
-
-         # The shell ran, but the program it was asked to start did not. A
-         # session with nothing in it idles out in 30 s and closes exactly like
-         # one whose app was quit -- so without this the caller would announce
-         # that the installer had closed and write a launcher for an app the
-         # guest never managed to run.
-         if [ -f "$KIOSK_ERR" ]; then
-           echo "Windows couldn't start it:" >&2
-           sed 's/^/    /' "$KIOSK_ERR" >&2
-           rm -f "$KIOSK_ERR" 2>/dev/null || true
-           return 1
-         fi
-         return 0
-     }}
-"####,
-        kiosk_ps1 = KIOSK_SHELL_PS1.trim_end(),
-    )
 }
 
 /// Erase the Windows disk, used by `windows-vm-run`'s reinstall offer.
@@ -1195,7 +751,40 @@ esac
 VMDIR="$HOME/.local/share/manifest-os/windows-vm"
 # dash quits at a `: > file` in a folder that isn't there, whatever follows it.
 mkdir -p "${{XDG_STATE_HOME:-$HOME/.local/state}}" 2>/dev/null
-{docker}{wipe}{nirifn}{kioskfn}{ask}{setupwindow}
+STATE="${{XDG_STATE_HOME:-$HOME/.local/state}}"
+APPS="$HOME/.local/share/applications"
+{docker}{wipe}{ask}{setupwindow}
+# Without a terminal nobody sees what's printed. This says how it's going, in passing.
+tell() {{
+  echo "$1"
+  [ -t 0 ] || ! command -v notify-send >/dev/null 2>&1 ||
+    notify-send -a Windows -t 10000 -h string:x-canonical-private-synchronous:manifest-windows Windows "$1" 2>/dev/null
+  true
+}}
+# And this what went wrong, once: whoever started this for a file adds nothing to {said}.
+fail() {{
+  if [ ! -t 0 ] && command -v zenity >/dev/null 2>&1; then
+    zenity --error --width=480 --no-markup --title='Windows' --text="$1" 2>/dev/null
+    exit {said}
+  fi
+  printf '%s\n' "$1" >&2
+  exit 1
+}}
+installing() {{
+  text="Windows is being installed now. That takes 20-40 minutes and needs no input.
+
+When it's done, open $(basename "$f" | sed 's/.*\\//') again."
+  if [ -t 0 ]; then printf '\n%s\nWatch it at http://localhost:8006\n' "$text"
+  elif zenity --question --width=460 --no-markup --title='Windows VM' --ok-label='Watch it' --cancel-label='Close' --text="$text" 2>/dev/null; then
+    xdg-open http://localhost:8006 >/dev/null 2>&1
+  fi
+  exit {said}
+}}
+# The names of the installed Windows apps in the menu, so what's new can be told.
+list_apps() {{
+  sed -n 's/^Name=//p' "$APPS"/manifest-winvm-app-*.desktop 2>/dev/null | sort -u
+}}
+
 # 1. First use? Set the VM up (downloads and installs Windows — one time).
 if [ ! -f "$VMDIR/compose.yaml" ]; then
   had=$(ls -A "$VMDIR/storage" 2>/dev/null)
@@ -1210,14 +799,7 @@ Set it up now?"; then
   if [ -t 0 ]; then manifest windows-vm || exit 1; else set_up_in_window; fi
   # A new Windows is only now being installed, so there's nothing to open this in yet.
   if [ -z "$had" ]; then
-    text="Windows is being installed now. That takes 20-40 minutes and needs no input.
-
-When its desktop appears, open $(basename "$f") again."
-    if [ -t 0 ]; then printf '\n%s\nWatch it at http://localhost:8006\n' "$text"
-    elif zenity --question --width=460 --no-markup --title='Windows VM' --ok-label='Watch it' --cancel-label='Close' --text="$text" 2>/dev/null; then
-      xdg-open http://localhost:8006 >/dev/null 2>&1
-    fi
-    exit {said}
+    installing
   fi
 fi
 
@@ -1242,9 +824,9 @@ cp -f "$VMDIR/compose.yaml" "$HOME/.config/winapps/compose.yaml" 2>/dev/null || 
 # 2. Lazy start: the VM is not kept running, so bring it up on demand.
 state=$(dk inspect -f '{{{{.State.Running}}}}' WinApps 2>/dev/null || echo missing)
 if [ "$state" != "true" ]; then
-  echo "Starting Windows (this takes a moment)..."
+  tell "Starting Windows. This takes a moment..."
   dk start WinApps >/dev/null 2>&1 || (cd "$VMDIR" && dk compose up -d) || {{
-    echo "windows-vm-run: could not start the Windows container" >&2; exit 1; }}
+    fail "The Windows VM could not be started."; }}
 fi
 
 # 3. Wait until Windows is actually serving RDP.
@@ -1256,472 +838,156 @@ fi
 #    RDP server, and nothing at all from docker's proxy. The image may not define
 #    a healthcheck at all, so this is the only dependable readiness signal here.
 {rdpready}
+# It answers before its setup is done as well, and opening an app then would sign out the
+# very session that does the setup. The last thing that does is say so in link/installed.
+if [ -f "$VMDIR/.installing" ]; then
+  if [ -f "$VMDIR/link/installed" ] || [ -n "$(find "$VMDIR/.installing" -mmin +180 2>/dev/null)" ]; then
+    rm -f "$VMDIR/.installing"
+  else
+    installing
+  fi
+fi
 if ! rdp_ready; then
   echo "Waiting for Windows to be ready..."
-  i=0
-  end=$(($(date +%s) + 120))         # then try anyway
-  while [ $i -lt 60 ] || [ "$(date +%s)" -lt "$end" ]; do
-    rdp_ready && break
-    i=$((i+1)); sleep 0.5
-  done
+  wait_ready 120                     # then try anyway
 fi
 
-# 3b. First time Windows is ready: finish WinApps setup ourselves. You should
-#     never have to run a command to make this work.
-if ! command -v winapps >/dev/null 2>&1    && [ ! -x "$HOME/.local/share/manifest-os/winapps/bin/winapps" ]; then
-  echo "Finishing Windows setup (first time only)..."
-  manifest windows-vm --link || true
-fi
+# Only a Windows INSTALLED with TSAppAllowList\fDisabledAllowList=1 runs any program in a
+# window of its own (WinApps' oem/RDPApps.reg, through dockur's C:\OEM\install.bat). The
+# others show a whole desktop instead, and setup can't be run again on an installed Windows.
+if [ ! -f "$VMDIR/.remoteapp-enabled" ]; then
+  text="This Windows was set up before ManifestOS knew to let apps have their own window, and that can only be switched on while Windows installs."
+  [ -t 0 ] || fail "$text
 
-# 4. The installer has to be reachable from inside Windows. dockur shares your
-#    home as a network drive, so copy it there and say where it landed.
-base=$(basename "$f")
-if [ "$INGUEST" = 0 ]; then
-  mkdir -p "$HOME/Windows Transfer"
-  cp -f "$f" "$HOME/Windows Transfer/$base" 2>/dev/null || true
-fi
-: > "${{XDG_STATE_HOME:-$HOME/.local/state}}/windows-vm-activity" 2>/dev/null || true
-
-# Resolve winapps: its own installer puts it on PATH, but fall back to the
-# checkout if `--link` hasn't been run yet.
-WA=$(command -v winapps 2>/dev/null)
-[ -n "$WA" ] || WA="$HOME/.local/share/manifest-os/winapps/bin/winapps"
-[ -x "$WA" ] || {{ echo "windows-vm-run: winapps isn't set up — run: manifest windows-vm --link" >&2; exit 1; }}
-# winapps runs docker itself, so it needs the same group bridge dk() gives us.
-# Keep its output — we need it to tell "the window opened" from "it bailed".
-WALOG="${{XDG_STATE_HOME:-$HOME/.local/state}}/windows-vm-launch.log"
-mkdir -p "$(dirname "$WALOG")" 2>/dev/null || true
-# Retry under `sg docker` ONLY when the failure looks like the docker-group
-# problem the retry exists for.
-#
-# It used to fire on ANY non-zero exit, and that is a cascade: `winapps manual`
-# blocks on `wait $FREERDP_PID` (§7), so a launch that Windows logged off exits
-# non-zero too -- and the retry then opened a SECOND connection to a
-# single-session Windows while the first was still dying. Visible in
-# windows-vm-freerdp.log as pairs of connections 261 ms apart, both ending
-# ERRINFO_LOGOFF_BY_USER. One collision became two, then four.
-run_wa() {{
-  out=$("$WA" "$@" 2>&1); rc=$?
-  printf '%s\n' "$out" >>"$WALOG"
-  [ $rc -eq 0 ] && return 0
-  case "$out" in
-    *"permission denied"*|*"Permission denied"*|*docker.sock*|\
-    *"Cannot connect to the Docker daemon"*|*"no such object"*)
-      on_podman && return $rc
-      sg docker -c "'$WA' $*" >>"$WALOG" 2>&1 ;;
-    *) return $rc ;;
+Run this in a terminal to be offered to install Windows again:
+windows-vm-run '$f'"
+  printf '%s\n\n' "$text" >&2
+  echo "Windows can reinstall itself with it enabled. It runs unattended and" >&2
+  echo "takes 20-40 minutes. ANYTHING INSIDE THIS WINDOWS IS ERASED -- your" >&2
+  echo "Linux files are untouched." >&2
+  printf 'Reinstall Windows now? [y/N] ' >&2
+  read ans
+  case "$ans" in
+    [yY]|[yY][eE][sS])
+      echo "Removing the old Windows VM..." >&2
+      dk stop -t 120 WinApps >/dev/null 2>&1 || true
+      dk rm WinApps >/dev/null 2>&1 || true
+      # If the old disk survives, `manifest windows-vm` just boots the SAME
+      # Windows -- the reinstall silently does nothing and the 40 minutes are
+      # wasted. Never claim it happened without checking.
+      wipe_storage "$VMDIR/storage" || {{
+        echo "Couldn't erase the old Windows disk." >&2
+        echo "It belongs to root (docker created it), and neither docker nor" >&2
+        echo "passwordless root could remove it. Delete this folder as root," >&2
+        echo "then open this file again:" >&2
+        echo "    $VMDIR/storage" >&2
+        exit 1; }}
+      echo "Reinstalling. Watch it at http://localhost:8006" >&2
+      manifest windows-vm || exit 1
+      echo >&2
+      echo "When Windows finishes, open this file again and it will get its own window." >&2
+      exit 0 ;;
+    *) echo "Left as it is." >&2; exit 1 ;;
   esac
-}}
+fi
 
-# Windows client editions allow ONE interactive session. A second RDP connection
-# therefore does not add a window -- it TAKES the session from the first, and
-# both usually end ERRINFO_LOGOFF_BY_USER.
-#
-# This is exactly why an app that opens another app INSIDE the guest is fine:
-# Inventor starting Waterfox to sign in creates no second connection, so the
-# already-connected client is simply told about a new window. Same session, same
-# connection, nothing to contend for. The kiosk session generalises that -- a
-# second launch goes through the queue the stub is already polling. RemoteApp has
-# no resident agent to ask, so here the only safe answer is not to collide.
-rail_busy() {{
-  [ -s "$VMDIR/.rail.pid" ] && kill -0 "$(cat "$VMDIR/.rail.pid" 2>/dev/null)" 2>/dev/null
-}}
-
-# Which Windows-app launchers exist right now, so we can name whatever appears
-# later. Match on CONTENT, not filename: WinApps writes "<exe>.desktop" with no
-# prefix of its own, so there is nothing in the name to key off — but every
-# entry it generates Execs winapps.
-list_apps() {{
-  for d in "$HOME/.local/share/applications" /usr/share/applications; do
-    [ -d "$d" ] || continue
-    grep -rlsi 'winapps' "$d" --include='*.desktop' 2>/dev/null || true
-  done | sed 's#.*/##' | sort -u
-}}
-
-# Two ways to get a Windows program onto your desktop without a Windows desktop
-# around it. The kiosk session is tried first (see below); RemoteApp is the
-# fallback, and the only thing an older guest can do.
-#
-# For RemoteApp, two ways your home reaches the guest. Z: FIRST, and the order matters:
-#   Z:               dockur mounts our /shared volume ($HOME) as a drive inside
-#                    the guest. Always there, needs nothing from the client.
-#                    This is the one that works -- verified painting a real
-#                    RAIL window on real hardware.
-#   \\tsclient\home  FreeRDP's own redirection of $HOME into the session. Only
-#                    exists if the client enables drive redirection, and we do
-#                    not pass `+home-drive`, so the path does not resolve, the
-#                    RemoteApp never starts, and no window is ever created.
-#                    Kept as a fallback for a guest without the /shared mount.
-# Getting this order wrong is invisible: the failing attempt still holds the
-# connection open for ~20s, which the duration check below reads as success, so
-# the working path is never reached.
-# A guest installed before the debloat list grew keeps the old one -- setup-time
-# debloat is a FirstLogonCommand and there is no re-running setup (§3). Mention
-# the way out once, but never do it here: removing app packages takes minutes,
-# and silently prepending that to someone's app launch is worse than saying so.
-if [ ! -f "$VMDIR/.debloat-applied" ] && [ -f "$VMDIR/oem/debloat.ps1" ]; then
+# 4. The file has to be reachable from inside Windows. dockur shares your home as a
+#    network folder, so copy it there. By that folder's own name: the drive letter it also
+#    has, Z:, is only there once Windows has shown a desktop, and here it never does.
+base=$(basename "$f")
+if [ "$INGUEST" = 1 ]; then
+  WINPATH=$f
+else
+  mkdir -p "$HOME/Windows Transfer"
+  [ "$f" -ef "$HOME/Windows Transfer/$base" ] || cp -f "$f" "$HOME/Windows Transfer/$base" ||
+    fail "$base could not be copied to the folder Windows sees, $HOME/Windows Transfer."
+  WINPATH='\\host.lan\Data\Windows Transfer\'"$base"
+fi
+: > "$STATE/windows-vm-activity" 2>/dev/null || true
+if [ ! -f "$VMDIR/.debloat-applied" ] && [ -f "$VMDIR/oem/debloat.ps1" ] && [ -t 0 ]; then
   echo "(This Windows can be slimmed down further: manifest windows-vm --debloat)"
 fi
-echo
-echo "Opening $base in Windows..."
-: > "$WALOG" 2>/dev/null || true
+# What older versions left behind.
+rm -f "$VMDIR/.kiosk-unsupported" "$VMDIR/.kiosk.pid" "$VMDIR/.rail.pid" "$VMDIR/.guest-policy-set" "$VMDIR/.disk-extended" \
+  "$HOME/.manifest-shell.ps1" "$HOME/.manifest-launch" "$HOME/.manifest-policy.ps1" "$HOME/.manifest-grow-disk.ps1" \
+  "$HOME/.manifest-debloat.ps1" "$HOME/.manifest-apps.tsv" "$HOME/.manifest-browser-active" "$HOME/Windows Transfer/.manifest-enum-apps.ps1"
+
+# 5. Open it, in a window of its own, and wait until it's closed. All apps share one
+#    connection: see winlink.rs in the engine.
 APPSBEFORE=$(mktemp) && list_apps > "$APPSBEFORE"
-# Where the file lands inside Windows. Set up front, not in the loop below:
-# the loop is skipped on a guest that can't do RemoteApp, and the desktop
-# fallback still has to tell the user where to find their installer.
-WINPATH='Z:\Windows Transfer\'"$base"
-[ "$INGUEST" = 1 ] && WINPATH="$f"
-opened=0
-via_kiosk=0
-
-# Z: is a network location to Windows, so launching an .exe from it raises
-# "Open File - Security Warning". As a RemoteApp that is fatal twice: the app
-# never starts, and the modal stays parked in the guest's session -- and since
-# RAIL surfaces every top-level window, the NEXT launch of any app shows that
-# stale dialog instead. Setup writes this into C:\OEM\install.bat for new
-# guests; a guest installed before that never ran it, so apply it once here.
-# Costs one short RDP round-trip, exactly once per guest.
-# The stamp records the policy VERSION, not merely that something was once
-# applied. A bare stamp meant every later addition to this policy reached new
-# guests only -- silently, and for good.
-POLICY_STAMP="$VMDIR/.guest-policy-set"
-WACONF="$HOME/.config/winapps/winapps.conf"
-if [ "$(cat "$POLICY_STAMP" 2>/dev/null)" != "{policy_version}" ] && [ -r "$WACONF" ]; then
-  RDP_USER=""; RDP_PASS=""; FREERDP_COMMAND=""
-  . "$WACONF" 2>/dev/null || true
-  if [ -n "$RDP_USER" ]; then
-    cat > "$HOME/.manifest-policy.ps1" <<'MOSPOLEOF'
-{policy_ps1}
-MOSPOLEOF
-    rm -f "$HOME/.manifest-policy-result" 2>/dev/null || true
-    timeout 120 "${{FREERDP_COMMAND:-xfreerdp3}}" /cert:ignore /u:"$RDP_USER" /p:"$RDP_PASS" \
-      /v:127.0.0.1:3389 \
-      "$(printf '/app:program:C:\\Windows\\System32\\cmd.exe,cmd:/C powershell -NoProfile -ExecutionPolicy Bypass -File Z:\\.manifest-policy.ps1 & tsdiscon')" \
-      >/dev/null 2>&1 || true
-    # Only stamp what the guest confirms. Stamping regardless is how the old
-    # version convinced itself a policy had been applied that never was.
-    if [ "$(tr -d '\r\n' < "$HOME/.manifest-policy-result" 2>/dev/null)" = ok ]; then
-      printf '%s' "{policy_version}" > "$POLICY_STAMP" 2>/dev/null || true
-      echo "Windows settings updated (autostart off, sign-in prompt fixed)."
-      echo "  Some of it takes effect when Windows next restarts."
-    fi
-    rm -f "$HOME/.manifest-policy-result" 2>/dev/null || true
+echo "Opening $base in Windows..."
+began=$(date +%s)
+out=$(manifest __winlink open "$WINPATH" 2>&1); rc=$?
+if [ "$rc" = {no_answer} ]; then
+  # Once for all apps that wait: another restart would end what the first brought back.
+  exec 8> "$VMDIR/.restart-lock"
+  flock 8 2>/dev/null
+  if [ "$(stat -c %Y "$VMDIR/.restarted" 2>/dev/null || echo 0)" -lt "$began" ]; then
+    tell "Windows isn't responding, so it's being restarted..."
+    dk restart -t 120 WinApps >/dev/null 2>&1
+    : > "$VMDIR/.restarted"
   fi
-fi
+  exec 8>&-
+  wait_ready 180
+  out=$(manifest __winlink open "$WINPATH" 2>&1); rc=$?
+  [ "$rc" != {no_answer} ] || out="Windows isn't responding, even after a restart. Look at http://localhost:8006 for what it's doing. If it's installing or updating, wait for that and try again.
 
-# Growing the disk is two steps, and only the first is dockur's. It enlarges the
-# image when DISK_SIZE goes up, but Windows then just has unallocated space
-# behind C: -- the volume itself is untouched, so the guest still reports the
-# old size and "not enough storage" persists after an apparently successful
-# resize. Extend it here, once per size change.
-WANTED=$(sed -n 's/.*DISK_SIZE: *"\([^"]*\)".*/\1/p' "$VMDIR/compose.yaml" 2>/dev/null)
-DISK_STAMP="$VMDIR/.disk-extended"
-# Written into the shared home so the guest can run it as a file -- quoting a
-# script this size through /app:program:...,cmd: is unreadable and fragile.
-GROW_PS1=".manifest-grow-disk.ps1"
-cat > "$HOME/$GROW_PS1" <<'GROWEOF'
-$ErrorActionPreference = 'SilentlyContinue'
-$c = Get-Partition -DriveLetter C
-# Windows lays the disk out [EFI][MSR][C:][Recovery], so the space added at the
-# END sits behind the Recovery partition and C: cannot reach it -- extending
-# reports success while changing nothing. Recovery only holds WinRE, which a
-# disposable container guest never boots into, so retire it and reclaim it.
-$rec = Get-Partition -DiskNumber $c.DiskNumber |
-       Where-Object {{ $_.Offset -gt $c.Offset -and $_.Type -eq 'Recovery' }}
-if ($rec) {{
-    reagentc /disable | Out-Null      # moves WinRE.wim onto C: first
-    foreach ($r in $rec) {{
-        Remove-Partition -DiskNumber $c.DiskNumber -PartitionNumber $r.PartitionNumber -Confirm:$false
-    }}
-}}
-$max = (Get-PartitionSupportedSize -DriveLetter C).SizeMax
-if ($max -gt (Get-Partition -DriveLetter C).Size) {{
-    Resize-Partition -DriveLetter C -Size $max
-}}
-GROWEOF
-if [ -n "$WANTED" ] && [ "$WANTED" != "$(cat "$DISK_STAMP" 2>/dev/null)" ] && [ -r "$WACONF" ]; then
-  RDP_USER=""; RDP_PASS=""; FREERDP_COMMAND=""
-  . "$WACONF" 2>/dev/null || true
-  if [ -n "$RDP_USER" ]; then
-    echo "Making the extra disk space usable inside Windows..."
-    timeout 120 "${{FREERDP_COMMAND:-xfreerdp3}}" /cert:ignore /u:"$RDP_USER" /p:"$RDP_PASS" \
-      /v:127.0.0.1:3389 "$(printf '/app:program:C:\\Windows\\System32\\cmd.exe,cmd:/C powershell -NoProfile -ExecutionPolicy Bypass -File Z:\\%s & tsdiscon' "$GROW_PS1")" \
-      >/dev/null 2>&1
-  fi
-  # Record what we tried, so a guest that cannot grow doesn't retry every launch.
-  printf '%s' "$WANTED" > "$DISK_STAMP" 2>/dev/null || true
+More is in $STATE/windows-vm-freerdp.log"
 fi
-# Only a guest INSTALLED with TSAppAllowList\fDisabledAllowList=1 can run an
-# arbitrary program as a RemoteApp. Without it the connection still succeeds --
-# Windows just serves the console session instead, so you get a full desktop,
-# plus an "Another user is signed in" prompt because dockur is already signed
-# in there. That sits on screen well past any duration check, so attempting it
-# anyway does not produce evidence: it produces a false success, a stray
-# Windows desktop, and a launcher for an app nobody installed. Don't attempt
-# what the guest cannot do -- the reinstall offer below is the actual fix.
-# 5a. The kiosk session -- the default, and the reason this tier stopped being
-#     fragile. One RDP connection whose session runs our stub as its SHELL, so
-#     no explorer, no taskbar, no Start menu and no desktop icons; the app is
-#     started maximized into it and every further window it opens is drawn by
-#     the guest INSIDE that one window. What reaches Linux is a single client
-#     that never changes count, so nothing can pop in front of what you were
-#     doing, nothing gets tiled into a share of your layout, and the FreeRDP
-#     RAIL bug that paints Firefox-family popups as blank full-screen transients
-#     cannot arise -- those popups are now just pixels in the session.
-#
-#     It also carries more than one app on a Windows that allows exactly one
-#     session: a second launch drops its path in the queue the stub is already
-#     polling and raises the window, instead of opening a second connection that
-#     would take the session away from the first.
-#
-#     Gated on the same stamp as RemoteApp, because it needs the same two things
-#     from install time: our OEM install.bat, and the automatic sign-in it turns
-#     off. Windows ignores an alternate shell whenever the session already
-#     exists, so an auto-signed-in guest gets a plain desktop instead -- which is
-#     precisely why /shell: was ruled out here for five releases. kiosk_launch
-#     therefore makes the guest PROVE the shell ran, and stamps the guest
-#     .kiosk-unsupported when it demonstrably didn't.
-if [ -f "$VMDIR/.remoteapp-enabled" ] && ! grep -qs no-heartbeat "$VMDIR/.kiosk-unsupported"    && [ "${{MANIFEST_WINVM_MODE:-kiosk}}" = kiosk ]; then
-  kiosk_launch "$WINPATH" && {{ opened=1; via_kiosk=1; }}
+if [ "$rc" != 0 ]; then
+  rm -f "$APPSBEFORE"
+  fail "$base could not be opened.
+
+${{out#error: }}"
 fi
-
-# 5b. RemoteApp: one X client per guest window. Correct in principle and what
-#     this tier shipped on, but the host compositor then owns windows it has no
-#     way to relate to each other. Worse, RAIL surfaces every top-level window in
-#     the SESSION, and explorer.exe is running behind the RemoteApp here -- so a
-#     connect surfaces the whole desktop (31-111 monitored-desktop events and 7
-#     tray icons per connection, measured). That is the window spam, and no
-#     client-side rule fixes it; 5a not running a shell at all does.
-if [ "$opened" != 1 ] && [ -f "$VMDIR/.remoteapp-enabled" ] && rail_busy; then
-  echo >&2
-  echo "Another Windows app is already open." >&2
-  echo "  Windows allows one remote session at a time, and this guest is using the" >&2
-  echo "  older single-window mode, which needs a connection per app -- so opening" >&2
-  echo "  this one would close the one you have rather than sit beside it." >&2
-  echo "  Close the other app first." >&2
-  echo >&2
-  echo "  (An app opening another app inside Windows is fine -- that is why a" >&2
-  echo "   sign-in browser works. It is only launching from here that collides.)" >&2
-  rm -f "$APPSBEFORE" 2>/dev/null || true
-  exit 1
-fi
-if [ "$opened" != 1 ] && [ -f "$VMDIR/.remoteapp-enabled" ]; then
-  # Claim the session for the length of this launch, so a second windows-vm-run
-  # refuses above instead of taking the session away from this one.
-  echo $$ > "$VMDIR/.rail.pid" 2>/dev/null || true
-  # Nothing floats or raises these -- the compositor tiles them, which turns out
-  # to behave better than fighting it, and the loop that used to do it was
-  # re-focusing every window every 2 s for 24 s. See the note where it lived.
-  # An in-guest path is already exact -- the share-prefix search below only
-  # applies to a file we copied across.
-  if [ "$INGUEST" = 1 ]; then set -- "$f"; else set -- 'Z:\Windows Transfer\' '\\tsclient\home\Windows Transfer\'; fi
-  for p in "$@"; do
-    [ "$INGUEST" = 1 ] && WINPATH="$p" || WINPATH="$p$base"
-    t0=$(date +%s)
-    run_wa manual "$WINPATH"
-    t1=$(date +%s)
-    # winapps blocks on `wait $FREERDP_PID`, so a session you actually saw and
-    # closed lasts longer than a few seconds. An instant return means FreeRDP
-    # died on the spot -- and winapps launches it with `&>/dev/null`, so its
-    # reason never reaches us.
-    if [ $((t1 - t0)) -ge 5 ]; then opened=1; break; fi
-  done
-  # Release it here rather than on exit: the "what got installed?" step below can
-  # run for a while, and holding the session claim through that would refuse a
-  # launch that would now succeed. A stale file is harmless anyway -- rail_busy
-  # checks the pid is alive, not that the file exists.
-  rm -f "$VMDIR/.rail.pid" 2>/dev/null || true
-fi
-
-# NOTE on the alternate shell (/shell:), which this file banned outright until
-# the kiosk path above. The ban was right for the stack it was written against
-# and wrong for this one, and the difference is worth stating so it is not
-# re-applied. It was ruled out because dockur autologons the user at the
-# console: Windows client editions allow one interactive session, so an RDP
-# connect TOOK OVER that session instead of creating one, the alternate shell
-# was ignored, and you got an ordinary desktop that passes a duration check.
-# Turning automatic sign-in off (see setup_autologon_step) removed that -- the
-# console now sits at a lock screen, so our connect is what CREATES the session,
-# and a created session honours its alternate shell. The premise changed; the
-# conclusion followed it.
-#
-# What has NOT changed is that the failure mode is silent, so the ban is
-# replaced by proof rather than by trust: kiosk_launch waits for the stub's
-# heartbeat file and stamps .kiosk-unsupported when a connected session never
-# produces one. Do not remove that check to "simplify" this -- without it, a
-# guest that ignores the shell shows a stray Windows desktop and reports
-# success, which is the exact bug the ban existed to prevent.
-
-if [ "$opened" = 1 ]; then
-  echo
-  echo "$base has closed."
-  # An app that was already inside the guest cannot have installed itself, and
-  # it is certainly not a portable .exe sitting in Windows Transfer -- so there
-  # is nothing to scan for and nothing to add to the launcher. Everything below
-  # only makes sense for a file we handed across.
-  #
-  # Skipping it is also what stops the window spam after an ordinary launch: on
-  # the RemoteApp path the scan costs a cmd window AND a PowerShell window, and
-  # another connection into a Windows that allows one session.
-  if [ "$INGUEST" = 1 ]; then
-    rm -f "$APPSBEFORE" 2>/dev/null || true
-    exit 0
-  fi
-  # Whatever it installed should now be in your launcher — re-detect so you
-  # never have to run anything yourself.
-  echo "Checking for newly installed Windows apps..."
-  # Re-scan the guest's Start Menu directly. `--link` only asks WinApps, which
-  # writes entries solely for apps in its own hardcoded catalog -- so anything
-  # it has not heard of (Inventor, and most things) installed fine and then
-  # never appeared. Nobody should have to run a scan to find an app they just
-  # installed, so this happens here, automatically.
-  #
-  # After a kiosk launch the scan has ALREADY happened: the stub ends every
-  # session by writing the list, from inside the session, hidden. Asking Windows
-  # again would open a second connection and flash a cmd console and then a
-  # PowerShell console -- after every launch -- for an identical result. And
-  # `--link` is skipped with it: it only ever writes entries for apps in
-  # WinApps' own hardcoded catalog, which the scan above supersedes, and its
-  # setup.sh makes its own connection to do it.
-  #
-  # `manifest windows-vm --link` is NOT called here, and must not be re-added.
-  # It runs WinApps' setup.sh, which opens its own `/cert:tofu` connection and
-  # executes `installed.bat` in a **visible cmd window** — after every single
-  # launch. That was most of the "ton of windows spamming cmd", and the second
-  # connection is what produced Windows' "another user is signed in" prompt on a
-  # single-session guest. It only ever wrote entries for apps in WinApps' own
-  # hardcoded catalog, which the Start Menu scan above supersedes — so it cost a
-  # connection and two windows to add nothing.
-  if [ "$via_kiosk" = 1 ]; then
-    manifest __winvm-apps --from-share >/dev/null 2>&1 || true
-  else
-    manifest __winvm-apps >/dev/null 2>&1 || true
-  fi
-  APPSAFTER=$(mktemp) && list_apps > "$APPSAFTER"
-  new=$(comm -13 "$APPSBEFORE" "$APPSAFTER" 2>/dev/null)
-  rm -f "$APPSBEFORE" "$APPSAFTER" 2>/dev/null || true
-
-  if [ -n "$new" ]; then
-    echo "Added to your app launcher:"
-    printf '%s\n' "$new" | sed 's/\.desktop$//; s/^/  · /'
-  else
-    # Nothing new was installed — which is normal: plenty of Windows tools are
-    # a single portable .exe that IS the app (Rufus, for one). There is nothing
-    # for a scan to find, so make a launcher for the file itself.
-    echo "Nothing was installed — this looks like a portable app (the .exe is"
-    echo "the program itself). Adding it to your launcher directly."
-    name=$(printf '%s' "$base" | sed 's/\.[Ee][Xx][Ee]$//; s/\.[Mm][Ss][Ii]$//')
-    slug=$(printf '%s' "$name" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9' '-' | sed 's/-\{{1,\}}/-/g; s/^-//; s/-$//')
-    apps="$HOME/.local/share/applications"
-    mkdir -p "$apps"
-    {{
-      echo '[Desktop Entry]'
-      echo 'Type=Application'
-      echo "Name=$name"
-      echo 'Comment=Windows app, running in the Windows VM'
-      echo "Exec=windows-vm-run \"$HOME/Windows Transfer/$base\""
-      echo 'Icon=applications-other'
-      echo 'Terminal=false'
-      echo 'Categories=Utility;'
-    }} > "$apps/manifest-winvm-$slug.desktop"
-    command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$apps" 2>/dev/null || true
-    echo "  · $name"
-  fi
-  echo
-  echo "Done — look for it in your app launcher."
+echo "$base has closed."
+if [ "$INGUEST" = 1 ]; then      # nothing can have been installed by it
+  rm -f "$APPSBEFORE"
   exit 0
 fi
 
-# Both share paths came back instantly: the RemoteApp never painted. Show what
-# winapps actually said rather than guessing.
-rm -f "$APPSBEFORE" 2>/dev/null || true
-# Only report on an attempt we actually made.
-if [ -f "$VMDIR/.remoteapp-enabled" ]; then
-  echo "Couldn't open it as its own window." >&2
-  [ -s "$WALOG" ] && {{ echo "What winapps reported:" >&2; tail -n 20 "$WALOG" | sed 's/^/    /' >&2; }}
-  # winapps throws FreeRDP's own output away, so the wrapper's log is usually
-  # the only place the real reason appears.
-  FRLOG="${{XDG_STATE_HOME:-$HOME/.local/state}}/windows-vm-freerdp.log"
-  [ -s "$FRLOG" ] && {{ echo "What FreeRDP reported:" >&2; tail -n 20 "$FRLOG" | sed 's/^/    /' >&2; }}
+# 6. What it installed belongs in the menu.
+echo "Checking for newly installed Windows apps..."
+manifest __winvm-apps >/dev/null 2>&1
+APPSAFTER=$(mktemp) && list_apps > "$APPSAFTER"
+new=$(comm -13 "$APPSBEFORE" "$APPSAFTER" 2>/dev/null)
+rm -f "$APPSBEFORE" "$APPSAFTER"
+if [ -n "$new" ]; then
+  tell "Added to your apps: $(printf '%s\n' "$new" | paste -sd, - | sed 's/,/, /g')"
+  exit 0
 fi
-# Windows only runs an arbitrary program as a RemoteApp when the guest has
-# TSAppAllowList\fDisabledAllowList=1, which is applied during Windows SETUP
-# (WinApps' oem/RDPApps.reg, via dockur's C:\OEM\install.bat). A guest built
-# before we mounted those files can never do it, and there is no way to re-run
-# setup on an installed Windows -- so offer the one thing that does fix it.
-if [ ! -f "$VMDIR/.remoteapp-enabled" ]; then
-  echo >&2
-  echo "This Windows was set up before ManifestOS knew to enable single-window" >&2
-  echo "apps, and that switch is only thrown while Windows installs." >&2
-  echo >&2
-  if [ -t 0 ]; then
-    echo "Windows can reinstall itself with it enabled. It runs unattended and" >&2
-    echo "takes 20-40 minutes. ANYTHING INSIDE THIS WINDOWS IS ERASED -- your" >&2
-    echo "Linux files are untouched." >&2
-    printf 'Reinstall Windows now? [y/N] ' >&2
-    read ans
-    case "$ans" in
-      [yY]|[yY][eE][sS])
-        echo "Removing the old Windows VM..." >&2
-        dk stop -t 120 WinApps >/dev/null 2>&1 || true
-        dk rm WinApps >/dev/null 2>&1 || true
-        # If the old disk survives, `manifest windows-vm` just boots the SAME
-        # Windows -- the reinstall silently does nothing and the 40 minutes are
-        # wasted. Never claim it happened without checking.
-        wipe_storage "$VMDIR/storage" || {{
-          echo "Couldn't erase the old Windows disk." >&2
-          echo "It belongs to root (docker created it), and neither docker nor" >&2
-          echo "passwordless root could remove it. Delete this folder as root," >&2
-          echo "then open this file again:" >&2
-          echo "    $VMDIR/storage" >&2
-          exit 1; }}
-        # Whatever the old Windows couldn't do says nothing about the new one.
-        rm -f "$VMDIR/.kiosk-unsupported" "$VMDIR/.kiosk.pid" 2>/dev/null || true
-        echo "Reinstalling — watch it at http://localhost:8006" >&2
-        manifest windows-vm || exit 1
-        echo >&2
-        echo "When Windows finishes, open this file again and it will get its own window." >&2
-        exit 0 ;;
-      *) echo "Left as is — opening the Windows desktop instead." >&2 ;;
-    esac
-  else
-    echo "Run this from a terminal to be offered the fix." >&2
-  fi
-fi
-
-# Older WinApps (no `manual`), or the launch didn't take: fall back to the full
-# desktop so the file is still reachable by hand.
-echo "Opening the Windows desktop instead." >&2
-echo "Your installer is inside Windows at:" >&2
-echo "    $WINPATH" >&2
-echo "    (also on the Shared folder on the desktop)" >&2
-run_wa windows || {{
-    echo >&2
-    echo "Couldn't open Windows yet. The usual reasons:" >&2
-    echo >&2
-    echo "  · Windows is still installing (the first run takes 20-40 minutes)." >&2
-    echo "    Look at http://localhost:8006 — if setup is running, just wait and" >&2
-    echo "    open this again once the desktop appears." >&2
-    echo >&2
-    echo "  · Remote Desktop hasn't started yet, even though Windows looks up." >&2
-    echo "    Give it a minute after the desktop appears, then retry." >&2
-    echo >&2
-    on_podman || {{
-    echo "  · Docker permissions — log out and back in once (your user was added" >&2
-    echo "    to the 'docker' group and a session only picks that up at login)." >&2; }}
-    exit 1
-  }}
+# Nothing new was installed, which is normal: plenty of Windows tools are a single
+# portable .exe that IS the app (Rufus, for one). So make a launcher for the file itself.
+# An installer or a package is no such app, and neither is one that's in the menu already.
+name=$(printf '%s' "$base" | sed 's/\.[Ee][Xx][Ee]$//')
+case $(printf '%s' "$base" | tr 'A-Z' 'a-z') in
+  *setup*|*install*|*.msi) exit 0 ;;
+esac
+slug=$(printf '%s' "$name" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9' '-' | sed 's/-\{{1,\}}/-/g; s/^-//; s/-$//')
+entry="$APPS/manifest-winvm-$slug.desktop"
+[ ! -e "$entry" ] || exit 0
+mkdir -p "$APPS"
+{{
+  echo '[Desktop Entry]'
+  echo 'Type=Application'
+  echo "Name=$name"
+  echo 'Comment=Windows app, running in the Windows VM'
+  echo "Exec=windows-vm-run \"$HOME/Windows Transfer/$base\""
+  echo 'Icon=applications-other'
+  echo 'Terminal=false'
+  echo 'Categories=Utility;'
+}} > "$entry"
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APPS" 2>/dev/null
+tell "Added to your apps: $name"
+exit 0
 "####,
         docker = docker_fn(),
         wipe = wipe_storage_fn(),
-        nirifn = niri_ids_fn(),
         rdpready = rdp_ready_fn(),
-        kioskfn = kiosk_launch_fn(),
         ask = crate::android::ask_fn(),
         setupwindow = set_up_in_window_fn(),
         said = crate::android::SAID,
-        policy_version = GUEST_POLICY_VERSION,
-        policy_ps1 = guest_policy_ps1().trim_end(),
+        no_answer = winlink::NO_ANSWER,
     )
 }
 
@@ -1746,7 +1012,7 @@ if [ -f "$LOG" ] && [ "$(wc -c <"$LOG" 2>/dev/null || echo 0)" -gt 524288 ]; the
 fi
 {
   echo "--- $(date '+%Y-%m-%d %H:%M:%S')"
-  echo "    args: $*"
+  echo "    args: $(printf '%s ' "$@" | sed 's#/p:[^ ]*#/p:...#g')"
 } >> "$LOG" 2>/dev/null || true
 
 # Is there an X server this can actually draw on? `xfreerdp3` is an X11 client:
@@ -2194,12 +1460,7 @@ fn debloat_ps1() -> String {
 /// 'SilentlyContinue'` over the whole script, "silently" is literal.
 ///
 /// It does **not** self-elevate, though WinApps' own `install.bat` does
-/// (`fltmc` then `Start-Process -Verb RunAs`). Two reasons: a UAC consent dialog
-/// arriving as a RAIL window is the same shape as the blank full-screen
-/// transients that break Firefox doorhangers, and — the decisive one — an
-/// elevated process gets a **different logon session, which has no `Z:`
-/// mapping**. The elevated copy could neither read the script nor write its
-/// result back.
+/// (`fltmc` then `Start-Process -Verb RunAs`): that asks on the screen.
 ///
 /// So instead it reports. Everything doable unelevated is done, `$skipped` names
 /// what wasn't, and the result lands on the share for the Linux side to read.
@@ -2213,7 +1474,7 @@ fn debloat_runtime_ps1() -> String {
          # The Linux side reads this and only stamps the guest when nothing was\n\
          # skipped. Writes OUT through the share are the direction that works.\n\
          if ($skipped.Count -eq 0) {{ $r = 'ok' }} else {{ $r = 'partial: ' + ($skipped -join ', ') }}\n\
-         Set-Content -Path 'Z:\\.manifest-debloat-result' -Value $r -Encoding ASCII\n"
+         Set-Content -Path \"$PSScriptRoot\\debloat-result\" -Value $r -Encoding ASCII\n"
     )
 }
 
@@ -2481,11 +1742,6 @@ fn setup_oem_step() -> String {
              if [ -z "$(ls -A "{COMPOSE_DIR}/storage" 2>/dev/null)" ] || grep -qs '/oem:/oem' "{COMPOSE_DIR}/compose.yaml"; then
                echo '  · guest setup: enabling single-window apps (WinApps oem/RDPApps.reg)'
                touch "{COMPOSE_DIR}/.remoteapp-enabled"
-               # A guest built from these files gets the kiosk session tried
-               # again. The stamp records what one PARTICULAR Windows could not
-               # do, so carrying it across a reinstall would permanently demote
-               # a guest that can.
-               rm -f "{COMPOSE_DIR}/.kiosk-unsupported"
              else
                rm -f "{COMPOSE_DIR}/.remoteapp-enabled"
                echo '  ! this Windows was installed before single-window apps could be'
@@ -2496,52 +1752,6 @@ fn setup_oem_step() -> String {
              echo '  ! WinApps oem files not found — Windows will refuse single-window apps' >&2
            fi"#
     )
-}
-
-/// Report whether the Windows container is up, for `--link`. Pure — unit-tested.
-fn link_container_check_step() -> String {
-    format!(
-        r#"{docker}
-           st=$(dk ps --filter name=WinApps --format '{{{{.Names}}}} {{{{.Status}}}}' 2>/dev/null)
-           if [ -n "$st" ]; then
-             echo "  · container: $st"
-           else
-             echo '  ! the Windows container is not running — start it with: manifest windows-vm' >&2
-           fi"#,
-        docker = docker_fn()
-    )
-}
-
-/// Run WinApps' own installer to detect the guest's apps. Pure — unit-tested.
-///
-/// Fully automatic: no wizard, no commands for the user to run. WinApps refuses
-/// to install over a previous installation (exit 3), so any prior one is cleared
-/// first — uninstall is a no-op when there is nothing there. `--system` first,
-/// `--user` as the fallback for machines where the system-wide path isn't
-/// available.
-fn link_install_step() -> String {
-    docker_fn().to_string()
-        + r#"SETUP="$HOME/.local/share/manifest-os/winapps/setup.sh"
-       [ -x "$SETUP" ] || { echo '  ! WinApps source missing — re-run: manifest windows-vm' >&2; exit 1; }
-       run() {
-         "$SETUP" "$@" 2>&1 && return
-         rc=$?; on_podman && return $rc
-         sg docker -c "'$SETUP' $*" 2>&1
-       }
-       run --system --uninstall >/dev/null 2>&1 || true
-       run --user --uninstall  >/dev/null 2>&1 || true
-       out=$(run --system); rc=$?
-       if [ $rc -ne 0 ]; then out=$(run --user); rc=$?; fi
-       printf '%s\n' "$out" | sed 's/^/    /'
-       if [ $rc -ne 0 ]; then
-         echo >&2
-         echo '  ! WinApps could not finish installing.' >&2
-         on_podman || {
-           echo '    If the message above mentions docker permissions, log out and back' >&2
-           echo '    in once — that is the only thing this cannot do for you.' >&2
-         }
-         exit 1
-       fi"#
 }
 
 /// Turn off Windows' automatic sign-in, by appending to `C:\OEM\install.bat`.
@@ -2581,8 +1791,7 @@ fn setup_autologon_step() -> String {
 /// Stop Windows blocking every app we launch, by appending to
 /// `C:\OEM\install.bat`. Pure — unit-tested.
 ///
-/// We hand the guest a path on `Z:` (dockur's `/shared`, i.e. the user's own
-/// home). Windows treats that as a network location, so launching an `.exe`
+/// We hand the guest a path in the shared folder (the user's own home). Windows treats that as a network location, so launching an `.exe`
 /// from it raises **"Open File - Security Warning"** — and as a RemoteApp that
 /// is fatal twice over: the app never starts, *and* the modal stays parked in
 /// the guest's session. They accumulate, and because RAIL surfaces every
@@ -2614,6 +1823,22 @@ fn setup_browser_bat_step() -> String {
         r#"b="{COMPOSE_DIR}/oem/install.bat"
            if ! grep -qi 'manifest-browser.ps1' "$b" 2>/dev/null; then
              printf '%s\r\n' 'powershell -NoProfile -ExecutionPolicy Bypass -File %~dp0manifest-browser.ps1 >%~dp0browser.log 2>&1' >> "$b"
+           fi"#
+    )
+}
+
+/// Has the end of Windows' setup say so, for `windows-vm-run`. Has to be the last thing in
+/// `install.bat`. Pure — unit-tested.
+fn setup_installed_step() -> String {
+    format!(
+        r#"b="{COMPOSE_DIR}/oem/install.bat"
+           mkdir -p "{COMPOSE_DIR}/link"
+           if ! grep -qi 'link.installed' "$b" 2>/dev/null; then
+             printf '%s\r\n' 'echo done> "\\host.lan\Data\.local\share\manifest-os\windows-vm\link\installed"' >> "$b"
+           fi
+           if [ -z "$(ls -A "{COMPOSE_DIR}/storage" 2>/dev/null)" ]; then
+             rm -f "{COMPOSE_DIR}/link/installed" "{COMPOSE_DIR}/.debloat-applied"
+             : > "{COMPOSE_DIR}/.installing"
            fi"#
     )
 }
@@ -2730,37 +1955,6 @@ $edge = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'
 New-Item -Path $edge -Force | Out-Null
 Set-ItemProperty -Path $edge -Name 'DefaultBrowserSettingEnabled' -Value 0 -Type DWord
 Set-ItemProperty -Path $edge -Name 'HideFirstRunExperience' -Value 1 -Type DWord
-
-# A guest-side watcher is what makes the browser observable from Linux. Polling
-# the guest over RDP costs a round trip each time; a flag on the shared drive
-# costs nothing to read. Written whenever waterfox.exe is running, removed when
-# it exits -- so the host can see an OAuth flow start and finish.
-$watch = 'C:\ProgramData\ManifestOS\browser-watch.ps1'
-@'
-# Z: is dockur's /shared mount -- the user's own home, readable from Linux
-# without an RDP round trip, which is the whole point of signalling here.
-$flag = 'Z:\.manifest-browser-active'
-while ($true) {{
-    try {{
-        if (Get-Process waterfox -ErrorAction SilentlyContinue) {{
-            if (-not (Test-Path $flag)) {{ New-Item -ItemType File -Path $flag -Force | Out-Null }}
-        }} elseif (Test-Path $flag) {{
-            Remove-Item $flag -Force -ErrorAction SilentlyContinue
-        }}
-    }} catch {{ }}
-    Start-Sleep -Seconds 2
-}}
-'@ | Set-Content -Path $watch -Encoding UTF8
-# NOT /RL HIGHEST, and not powershell.exe directly. An elevated process cannot
-# surface into a non-elevated RAIL session, and a console host shows up as a
-# stray "Administrator: ...powershell.exe" window that renders blank and
-# clutters every launch. Writing a flag to Z: needs no privilege at all, and
-# wscript runs it with no console.
-$vbs = 'C:\ProgramData\ManifestOS\browser-watch.vbs'
-Set-Content -Path $vbs -Encoding ASCII -Value @"
-CreateObject("WScript.Shell").Run "powershell -NoProfile -ExecutionPolicy Bypass -File ""$watch""", 0, False
-"@
-schtasks /Create /TN 'ManifestOS Browser Watch' /SC ONLOGON /F /TR "wscript.exe `"$vbs`"" | Out-Null
 "#,
         url = url,
         policies = WATERFOX_POLICIES.trim_end(),
@@ -2776,14 +1970,11 @@ const WATERFOX_URL: &str =
 ///
 /// `1806` — see [`setup_guest_policy_step`].
 ///
-/// `MaxDisconnectionTime` + `fResetBroken` are what stop *"Another user is
-/// signed in"*. A RemoteApp session does **not** end when its program exits, it
-/// merely disconnects — and with no disconnection limit set (Windows' default)
-/// it lingers forever. They pile up, and a later connection collides with one,
-/// which is the prompt. Windows client editions allow a single interactive
-/// session, so there is no headroom to absorb the leak. 30 s after the last
-/// client for a session goes away, log it off; the next launch then gets a
-/// clean session instead of a fight over a stale one.
+/// `MaxDisconnectionTime` and `fResetBroken` say what becomes of the session when nobody is
+/// connected to it. The helper signs out by itself, so that's only after something went
+/// wrong here, and whatever was open has to still be there for the next connection: an hour
+/// is for that. Forever isn't good either, as that's what Windows does by itself.
+///
 /// Startup entries are blocked rather than deleted. An app that adds itself to
 /// `Run` gets launched at every logon, and under RAIL each of those is a window
 /// on the *Linux* desktop — so a guest slowly accumulates junk that appears
@@ -2816,31 +2007,20 @@ fn guest_policy_bat() -> String {
         "{}{}",
         concat!(
             "               printf '%s\\r\\n' 'reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\Zones\\3\" /v 1806 /t REG_DWORD /d 0 /f >nul 2>&1'\n",
-            "               printf '%s\\r\\n' 'reg add \"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\" /v MaxDisconnectionTime /t REG_DWORD /d 30000 /f >nul 2>&1'\n",
-            "               printf '%s\\r\\n' 'reg add \"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\" /v fResetBroken /t REG_DWORD /d 1 /f >nul 2>&1'\n",
+            "               printf '%s\\r\\n' 'reg add \"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\" /v MaxDisconnectionTime /t REG_DWORD /d 3600000 /f >nul 2>&1'\n",
+            "               printf '%s\\r\\n' 'reg add \"HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\Terminal Services\" /v fResetBroken /t REG_DWORD /d 0 /f >nul 2>&1'\n",
         ),
         startup_policy_bat().trim_end(),
     )
 }
 
-/// The same policy as one `cmd.exe` line, for applying to a guest that was
-/// installed before it existed. Ends in `tsdiscon` — a RemoteApp session does
-/// not close when its program exits, so without it FreeRDP sits there until the
-/// timeout, stalling the launch the user actually asked for.
-/// Bumped whenever the policy changes. `.guest-policy-set` stores this, and the
-/// launcher re-applies when it differs — a bare "we did it once" stamp meant
-/// every later addition reached new guests only, silently, forever.
-const GUEST_POLICY_VERSION: &str = "2";
+/// Goes up whenever [`guest_policy_ps1`] changes, or a Windows that has it already never
+/// gets what's new.
+pub(crate) const GUEST_POLICY_VERSION: &str = "3";
 
-/// The runtime policy, as a **script on the share** rather than one giant
-/// `cmd:` line. Pure — unit-tested.
-///
-/// It was a single `cmd.exe /C a & b & c` line, and grew past what that can
-/// carry safely: two separate attempts at long `cmd:` payloads tonight came back
-/// empty because of quoting, with nothing to say why. The `-File Z:\…` shape is
-/// the one that has actually worked here (the disk-grow and debloat scripts both
-/// use it).
-fn guest_policy_ps1() -> String {
+/// The same policy for a Windows that was installed before it: a part of
+/// `winlink/start.ps1`, which every connection runs. Pure — unit-tested.
+pub(crate) fn guest_policy_ps1() -> String {
     let startup: String = STARTUP_POLICY
         .iter()
         .map(|(k, v)| {
@@ -2850,38 +2030,26 @@ fn guest_policy_ps1() -> String {
         })
         .collect();
     format!(
-        r#"# ManifestOS - guest policy (generated; applied to an installed guest).
-$ErrorActionPreference = 'SilentlyContinue'
-
-# Launching an .exe from Z: (a network location) otherwise raises "Open File -
-# Security Warning", which is fatal to a RemoteApp: the app never starts and the
-# modal stays parked in the session.
+        r#"# Launching an .exe from the shared folder raises "Open File - Security Warning" otherwise.
 $z = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings\Zones\3'
 New-Item -Path $z -Force | Out-Null
 Set-ItemProperty -Path $z -Name '1806' -Value 0 -Type DWord
 
-# A RemoteApp session does not end when its program exits, it disconnects -- and
-# with no limit it lingers forever. A later connection collides with it, and on a
-# single-session client edition that collision IS "Another user is signed in".
+# How long what's open is kept after a connection that broke. The helper signs out by itself.
 $ts = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services'
 New-Item -Path $ts -Force | Out-Null
-Set-ItemProperty -Path $ts -Name 'MaxDisconnectionTime' -Value 30000 -Type DWord
-Set-ItemProperty -Path $ts -Name 'fResetBroken' -Value 1 -Type DWord
+Set-ItemProperty -Path $ts -Name 'MaxDisconnectionTime' -Value 3600000 -Type DWord
+Set-ItemProperty -Path $ts -Name 'fResetBroken' -Value 0 -Type DWord
 
 # Stop apps autostarting. Entries are left in place -- uninstallers still find
 # them -- they simply never run. Under RAIL every autostarted app is a window on
 # the Linux desktop, appearing whenever anything is opened.
 {startup}
-# Automatic sign-in off. This lives in install.bat for new guests, but a guest
-# built before that never ran it -- and while it is on, dockur holds a console
-# session, every connection collides with it, and an alternate shell is ignored.
-# Takes effect on the guest's next boot.
+# Automatic sign-in off, or there's another session from the next start on.
 $wl = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
 Set-ItemProperty -Path $wl -Name 'AutoAdminLogon' -Value '0' -Type String
 Remove-ItemProperty -Path $wl -Name 'DefaultPassword'
 Remove-ItemProperty -Path $wl -Name 'AutoLogonCount'
-
-Set-Content -Path 'Z:\.manifest-policy-result' -Value 'ok' -Encoding ASCII
 "#
     )
 }
@@ -3155,52 +2323,23 @@ mod tests {
             let close = ps[..at].rfind("} else {");
             assert!(close.is_none_or(|c| c < guard), "{guarded} is outside an $admin guard: {ps}");
         }
-        // It must NOT self-elevate. An elevated process gets a different logon
-        // session with no Z: mapping, so the elevated copy could neither read
-        // the script nor write its result back -- and a UAC dialog arriving as a
-        // RAIL window is the shape that paints blank.
-        assert!(!ps.contains("-Verb RunAs"), "must not self-elevate off the share: {ps}");
-        // The result goes back through the share, which is the direction that
-        // works (the app-list TSV returns the same way).
-        assert!(ps.contains(r"Set-Content -Path 'Z:\.manifest-debloat-result'"), "{ps}");
+        // It must NOT self-elevate: that asks on the screen.
+        assert!(!ps.contains("-Verb RunAs"), "{ps}");
+        assert!(ps.contains(r#"Set-Content -Path "$PSScriptRoot\debloat-result""#), "{ps}");
         assert!(ps.contains("if ($skipped.Count -eq 0) { $r = 'ok' }"), "{ps}");
 
-        let s = apply_debloat_step();
-        // Never assume: no report at all is a failure, not a success.
-        assert!(s.contains("if [ ! -f \"$RES\" ]; then"), "silence is not success: {s}");
-        // And the stamp goes on a clean run ONLY. Stamping a partial run would
-        // hide the single thing the user needs to know, and withdraw the offer.
-        let stamp = s.find(".debloat-applied").expect("stamp");
-        let ok = s.find("         ok)").expect("ok arm");
-        let partial = s.find("         partial:*)").expect("partial arm");
-        assert!(ok < stamp && stamp < partial, "stamp only in the ok arm:\n{s}");
-        // Root of the share, by exact path -- `Z:\Windows Transfer` lists stale.
-        assert!(s.contains(r"-File Z:\\.manifest-debloat.ps1"), "{s}");
-        assert!(s.contains("tsdiscon"), "a RemoteApp session needs ending: {s}");
-        // Appx removal is slow; a 2-minute timeout would cut it off half done.
-        assert!(s.contains("timeout 900"), "long enough for appx removal: {s}");
-        // The VM is stopped after idle_minutes, so on any normal day this command
-        // finds it down. Without starting it and waiting, every run would fail as
-        // "did not report back" -- which reads like the script is broken.
+        // The VM is stopped when idle, so on any normal day this finds it down. And it
+        // counts as using it, or the idle watchdog stops it halfway.
+        let s = vm_up_step();
         let start = s.find("dk start WinApps").expect("starts the VM");
-        let wait = s.find("rdp_ready || {").expect("waits for RDP");
-        let run = s.find("timeout 900").expect("the run");
-        assert!(start < wait && wait < run, "start, then wait, then run:\n{s}");
-        // And it must count as using the VM, or the idle watchdog can stop it
-        // underneath a debloat that takes several minutes.
-        assert!(s.contains("windows-vm-activity"), "keeps the watchdog off: {s}");
-        // The CR has to go. PowerShell's Set-Content writes CRLF and `$(cat …)`
-        // strips only the newline, so the value is "ok\r": every arm of the case
-        // misses, and a complete success is reported as an unrecognised result
-        // and left unstamped. That is exactly what the first real run did.
-        assert!(s.contains(r#"r=$(tr -d '\r\n' < "$RES""#), "strip the CR: {s}");
+        assert!(start < s.find("wait_ready 180").expect("waits"), "{s}");
+        assert!(s.contains("windows-vm-activity"), "{s}");
     }
 
     /// Brace and paren balance across every generated PowerShell script.
     ///
     /// There is no `pwsh` on the dev host, so nothing else here would notice an
-    /// unbalanced block — and one of these scripts is the *session's shell*, where
-    /// a parse error is a session with nothing in it and no way to close it. This
+    /// unbalanced block. This
     /// is a smoke test, not a parser: it only proves the depth returns to zero and
     /// never goes negative. It is worth having because it is exactly what the
     /// `then : fi` bug (§11) was, in the other language.
@@ -3211,10 +2350,10 @@ mod tests {
     #[test]
     fn the_generated_powershell_at_least_balances() {
         for (what, ps) in [
-            ("kiosk shell", KIOSK_SHELL_PS1.to_string()),
             ("debloat (setup)", debloat_ps1()),
             ("debloat (runtime)", debloat_runtime_ps1()),
-            ("enum apps", ENUM_APPS_PS1.to_string()),
+            ("browser", browser_setup_ps1(WATERFOX_URL)),
+            ("policy", guest_policy_ps1()),
         ] {
             for (open, close) in [('{', '}'), ('(', ')')] {
                 let mut depth = 0i32;
@@ -3458,161 +2597,24 @@ mod tests {
         assert!(s.contains("'^0300'"), "an X.224 Connection Confirm, not a bare connect: {s}");
         assert!(!s.contains("/dev/tcp/127.0.0.1/3389"), "TCP probe is a false positive: {s}");
         assert!(!s.contains("nc -z"), "a bare connect answers while Windows installs: {s}");
-        // If the launch does fail, explain the real causes (install still
-        // running, RDP not up yet, docker group) rather than one guess.
-        assert!(s.contains("still installing"), "{s}");
         assert!(s.contains("http://localhost:8006"), "points at the viewer: {s}");
         // Records activity so the idle watchdog can tell it's in use.
         assert!(s.contains("windows-vm-activity"), "{s}");
-        // The share path must interpolate the real filename: `\$base` inside
-        // double quotes prints a literal "$base", so the value is concatenated
-        // outside the quoted literal instead.
-        assert!(s.contains(r#"WINPATH="$p$base""#), "filename must expand: {s}");
-        assert!(!s.contains(r#"Transfer\$base""#), "an escaped $ would print literally: {s}");
-        // Both routes $HOME takes into the guest are tried, and Z: goes FIRST.
-        // It is dockur's /shared mount: always present, needs nothing from the
-        // client, and verified painting a real RAIL window on real hardware.
-        // \\tsclient\home needs drive redirection we don't ask for, so the path
-        // doesn't resolve and no window is ever created -- but that attempt
-        // still holds the connection ~20s, which the duration check reads as
-        // success, so with the order reversed the working path is never tried.
-        let z = s.find(r"'Z:\Windows Transfer\'").expect("Z: path");
-        let tsclient = s.find(r"'\\tsclient\home\Windows Transfer\'").expect("tsclient path");
-        assert!(z < tsclient, "the share that works must be tried first:\n{s}");
-        // A reinstall regenerates the guest's RDP certificate; WinApps' own
-        // connection test uses /cert:tofu, which refuses a CHANGED key.
+        // A reinstall regenerates the guest's RDP certificate, and a client that keeps the
+        // old one refuses the new.
         assert!(s.contains("freerdp/server/127.0.0.1_3389.pem"), "clear the stale pin: {s}");
-        // winapps talks to docker itself, so it needs the group bridge too --
-        // but ONLY for a docker failure. `winapps manual` blocks on
-        // `wait $FREERDP_PID`, so a launch Windows logged off also exits
-        // non-zero; retrying that opened a second connection to a
-        // single-session Windows while the first was still dying, turning one
-        // collision into a cascade. Observed in the FreeRDP log as pairs of
-        // connections 261 ms apart, both ending ERRINFO_LOGOFF_BY_USER.
-        assert!(s.contains("sg docker -c \"'$WA' $*\""), "{s}");
-        assert!(
-            s.contains(r#"*"Cannot connect to the Docker daemon"*"#),
-            "the retry must be conditional on a docker failure: {s}"
-        );
-        let retry = s.find("sg docker -c \"'$WA' $*\"").expect("retry");
-        let guard = s.find("case \"$out\" in").expect("guard");
-        assert!(guard < retry, "the retry sits inside the docker-failure case:\n{s}");
-
-        // One RDP connection at a time on the RemoteApp path. A second does not
-        // add a window -- Windows client editions are single-session, so it
-        // TAKES the session from the first and both end LOGOFF_BY_USER. (An app
-        // opening another app *inside* the guest is fine and always was: no
-        // second connection exists. That is the whole difference.)
-        let busy = s.find("rail_busy; then").expect("single-flight guard");
-        let claim = s.find("echo $$ > \"$VMDIR/.rail.pid\"").expect("claims the session");
-        assert!(busy < claim, "refuse before claiming:\n{s}");
-        let rail_at = s.find("run_wa manual \"$WINPATH\"").expect("remoteapp launch");
-        assert!(claim < rail_at, "claim before launching:\n{s}");
-        assert!(s.contains("rm -f \"$VMDIR/.rail.pid\""), "and release it: {s}");
-        // The installer must open as a RemoteApp — its own window — not as a
-        // Windows desktop in a browser tab.
-        assert!(s.contains("run_wa manual \"$WINPATH\""), "runs the exe as a native window: {s}");
-        // Opening a desktop is only the fallback.
-        let manual_at = s.find("run_wa manual").expect("manual launch");
-        let desktop_at = s.find("run_wa windows").expect("desktop fallback");
-        assert!(manual_at < desktop_at, "RemoteApp must be tried before the desktop:\n{s}");
-        // `--link` must NOT run after a launch. It invokes WinApps' setup.sh,
-        // which opens its own /cert:tofu connection and runs installed.bat in a
-        // visible cmd window -- every launch. That was most of the cmd-window
-        // spam, and the extra connection is what made a single-session Windows
-        // put up "another user is signed in". It only ever added entries for
-        // apps in WinApps' hardcoded catalog, which the Start Menu scan
-        // supersedes, so it cost a connection and two windows to add nothing.
-        assert!(
-            !s.contains("manifest windows-vm --link >"),
-            "--link must not run after a launch: {s}"
-        );
-        // Launching something already in the guest cannot install anything, so
-        // the scan (two more windows, one more connection) is skipped outright.
-        let inguest_exit = s.find("if [ \"$INGUEST\" = 1 ]; then\n    rm -f \"$APPSBEFORE\"")
-            .expect("in-guest launches skip the post-launch scan");
-        let scan = s.find("manifest __winvm-apps").expect("scan");
-        assert!(inguest_exit < scan, "skip before scanning:\n{s}");
-        // winapps exits 0 even when nothing painted, so success must be judged
-        // by how long the session lasted -- never by exit status alone.
-        assert!(s.contains("t1 - t0"), "launch success is timed, not assumed: {s}");
-        assert!(!s.contains("Installer finished."), "must not claim success blindly: {s}");
-        // A portable .exe installs nothing, so it gets a launcher of its own
-        // rather than a cheerful message about an app that isn't there.
-        assert!(s.contains("manifest-winvm-$slug.desktop"), "portable apps get a launcher: {s}");
-        assert!(s.contains(r#"Exec=windows-vm-run \"$HOME/Windows Transfer/$base\""#), "{s}");
-        // And when apps DO get installed, they are named, not merely implied.
-        assert!(s.contains("comm -13"), "reports the actual delta: {s}");
-        // WinApps writes "<exe>.desktop" with NO prefix of its own, so the scan
-        // has to match file CONTENT. Keying off the filename finds nothing and
-        // every real install looks like "nothing was installed".
-        assert!(s.contains("--include='*.desktop'"), "delta matches content: {s}");
-        assert!(!s.contains("grep -i 'winapps'"), "filename matching is wrong here: {s}");
+        // Nothing here makes a connection of its own: each one takes Windows from the rest.
+        for own in ["/app:program", "/shell:", "/u:", "RDP_PASS", "run_wa", "winapps manual", "Z:\\"] {
+            assert!(!s.contains(own), "{own}: {s}");
+        }
         // POSIX sh: no process substitution (this runs under #!/bin/sh).
         assert!(!s.contains("<("), "process substitution is not POSIX sh: {s}");
-        // The alternate shell is now the primary path -- but ONLY with the
-        // proof below. Windows ignores /shell: whenever the session already
-        // exists and serves a plain desktop instead, which passes a duration
-        // check, an exit status and FreeRDP's own log alike. That is why this
-        // was banned outright for five releases; using it without the
-        // heartbeat check would reinstate the bug the ban prevented.
-        assert!(s.contains("/shell:powershell.exe"), "kiosk session is the launch path: {s}");
-        assert!(
-            s.contains("[ -f \"$KIOSK_ALIVE\" ] && break"),
-            "the shell must PROVE it ran, not be assumed to have: {s}"
-        );
-        assert!(
-            s.contains("echo 'no-heartbeat' > \"$VMDIR/.kiosk-unsupported\""),
-            "a guest that ignores the shell is never asked twice: {s}"
-        );
-        // Gated on the stamp's REASON, not on the file existing. An empty or
-        // foreign stamp counts as absent -- one left by an abandoned experiment
-        // two days older than this code was found disabling the whole path,
-        // and the only symptom was that nothing ever changed.
-        assert!(
-            s.contains("! grep -qs no-heartbeat \"$VMDIR/.kiosk-unsupported\""),
-            "a stale or foreign stamp must not disable the kiosk path: {s}"
-        );
         // Erasing a Windows install must never happen without being asked.
         let rm_at = s.find("wipe_storage \"$VMDIR/storage\"").expect("reinstall path");
         let prompt_at = s.find("Reinstall Windows now?").expect("prompt");
         assert!(prompt_at < rm_at, "must confirm BEFORE deleting the install:
 {s}");
         assert!(s.contains("[ -t 0 ]"), "never prompt where there is no terminal: {s}");
-        // Nothing floats these any more, and nothing should. Tiling them
-        // behaves better in practice, and the loop that used to float+raise
-        // re-issued itself for every matching window every 2 s for 24 s --
-        // which on a session surfacing a dozen windows is a hundred-plus focus
-        // dispatches, indistinguishable from the windows stealing focus on
-        // their own. The real cause of the window spam is upstream of any
-        // client-side rule: RAIL surfaces every top-level window in the
-        // session, and explorer is running behind the RemoteApp.
-        assert!(!s.contains("float_windows"), "the float loop must stay gone: {s}");
-        assert!(!s.contains("move-window-to-floating"), "no floating rule: {s}");
-        assert!(!s.contains("setfloating"), "no floating rule: {s}");
-        // kiosk_raise survives -- one window, focused once, on demand.
-        assert!(s.contains("niri msg action focus-window"), "kiosk still raises: {s}");
-        // Every action niri exposes takes --id; it has no class selector, so a
-        // hyprctl-style one-liner cannot be written for it.
-        assert!(s.contains("niri_ids() {"), "ids are looked up first: {s}");
-        // A guest without the registry key cannot run a RemoteApp, but it CAN
-        // serve the console session -- a full Windows desktop that outlives the
-        // 5-second check and reports success. Verified on real hardware: the
-        // desktop appears with an "Another user is signed in" prompt, because
-        // dockur is already signed in at the console. So the attempt has to be
-        // gated on the stamp, not merely explained after the fact.
-        // The kiosk session needs the same stamp for the same reason -- it also
-        // depends on the OEM install.bat, and on the automatic sign-in that
-        // turns off. A guest without it serves the console session either way.
-        let gate = s.find("[ -f \"$VMDIR/.remoteapp-enabled\" ]").expect("gate");
-        let kiosk = s.find("kiosk_launch \"$WINPATH\"").expect("kiosk attempt");
-        let attempt = s.find("run_wa manual \"$WINPATH\"").expect("attempt");
-        assert!(gate < kiosk, "must not attempt what the guest cannot do:\n{s}");
-        assert!(
-            s.contains("if [ \"$opened\" != 1 ] && [ -f \"$VMDIR/.remoteapp-enabled\" ]; then"),
-            "the RemoteApp fallback is gated on the stamp too:\n{s}"
-        );
-        assert!(gate < attempt, "must not attempt what the guest cannot do:\n{s}");
         // dockur creates storage/ as root:root, so a plain `rm -rf` deletes
         // NOTHING -- and with the error swallowed the reinstall looks like it
         // worked while booting the very same Windows. It must be wiped with
@@ -3624,95 +2626,111 @@ mod tests {
         );
     }
 
-    /// The kiosk session — one host window, ordered ahead of RemoteApp, and
-    /// never trusted without proof.
-    ///
-    /// Each assertion here stands for a failure that is invisible at runtime.
-    /// Getting the order wrong silently keeps the fragile path; queueing after
-    /// the connect loses the launch on a session that is already up; and
-    /// treating a connection as success is the exact trap (a plain Windows
-    /// desktop, indistinguishable from a working launch) that had `/shell:`
-    /// banned from this file for five releases.
-    #[test]
-    fn the_kiosk_session_is_tried_first_and_has_to_prove_itself() {
-        let s = vm_run_script();
-        let kiosk_at = s.find("kiosk_launch \"$WINPATH\"").expect("kiosk launch");
-        let rail_at = s.find("run_wa manual \"$WINPATH\"").expect("remoteapp launch");
-        let desktop_at = s.find("run_wa windows").expect("desktop fallback");
-        assert!(kiosk_at < rail_at, "kiosk before RemoteApp:\n{s}");
-        assert!(rail_at < desktop_at, "RemoteApp before the bare desktop:\n{s}");
-
-        let f = kiosk_launch_fn();
-        // Queue, THEN connect. A session that is already up never gets a second
-        // connection -- the queue is the only way its stub hears about the app,
-        // so writing it afterwards means the launch is simply dropped.
-        let queue_at = f.find("> \"$KIOSK_QUEUE\"").expect("queue write");
-        let connect_at = f.find("/shell:powershell.exe").expect("connect");
-        assert!(queue_at < connect_at, "queue the app before connecting:\n{f}");
-        // Success is the heartbeat, never the connection: FreeRDP staying up
-        // describes a plain desktop just as well as a kiosk session.
-        assert!(f.contains("rm -f \"$KIOSK_ALIVE\""), "clears the stamp first: {f}");
-        assert!(f.contains("if [ ! -f \"$KIOSK_ALIVE\" ]; then"), "{f}");
-        // FreeRDP dying is not evidence about the shell (the VM may still be
-        // booting), so only a LIVE connection with no heartbeat condemns a
-        // guest. Stamping on any failure would demote a guest for being slow.
-        let stamp = f.find(".kiosk-unsupported").expect("stamp");
-        let guard = f.find("if kill -0 \"$KPID\" 2>/dev/null; then").expect("liveness guard");
-        assert!(guard < stamp, "only a live connection condemns a guest:\n{f}");
-        // Blocks, like `winapps manual` does -- the caller's whole
-        // "did anything get installed?" step runs after the window closes.
-        // BOTH paths must block: on the second launch into a session that is
-        // already open the window belongs to another process, so `wait` is
-        // unavailable and returning early would announce that an installer the
-        // user is still clicking through had finished.
-        assert!(f.contains("wait \"$KPID\""), "blocks until the window closes: {f}");
-        assert!(
-            f.contains("while kill -0 \"$KPID\" 2>/dev/null; do sleep 0.5; done"),
-            "a launch into an open session blocks too: {f}"
-        );
-        // Root of the share only. The guest lists `Z:\Windows Transfer` stale,
-        // so a stub written there reads as "does not exist" and the session
-        // comes up with no shell at all.
-        // Doubled in the source because sh eats one inside double quotes; what
-        // FreeRDP is handed is `Z:\.manifest-shell.ps1`.
-        for p in ["Z:\\\\.manifest-shell.ps1", "$HOME/.manifest-shell.ps1"] {
-            assert!(f.contains(p), "channel files live at the share root: {f}");
+    /// Runs `windows-vm-run` with a Windows that's up, without a terminal. `open` is what
+    /// the stand-in for `manifest __winlink open` does.
+    fn launched(name: &str, file: &str, open: &str, prepare: &dyn Fn(&std::path::Path)) -> (Vec<String>, i32, Vec<String>) {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("manifest-launched-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let (bin, vmdir) = (home.join("bin"), home.join(".local/share/manifest-os/windows-vm"));
+        for dir in [&bin, &vmdir.join("link"), &home.join("Downloads")] {
+            std::fs::create_dir_all(dir).unwrap();
         }
-        assert!(!f.contains("Z:\\Windows Transfer\\.manifest"), "not the stale subdir: {f}");
+        std::fs::write(vmdir.join("compose.yaml"), "container_name: WinApps\n").unwrap();
+        std::fs::write(vmdir.join(".remoteapp-enabled"), "").unwrap();
+        std::fs::write(home.join("Downloads/Setup 1.exe"), "MZ").unwrap();
+        std::fs::write(home.join("Downloads/rufus.exe"), "MZ").unwrap();
+        prepare(&vmdir);
+        let note = "{ printf '%s ' \"$(basename \"$0\")\" \"$@\" | tr '\\n' ' '; echo; } >> \"$HOME/calls\"\n";
+        for (program, body) in [
+            ("docker", format!("{note}case \"$*\" in *Running*) echo true ;; esac")),
+            ("nc", "printf '\\003\\000'".into()),
+            ("sleep", "exit 0".into()),
+            ("zenity", format!("{note}case \"$*\" in *--question*) exit 1 ;; esac")),
+            ("notify-send", format!("{note}true")),
+            ("manifest", format!("{note}apps=$HOME/.local/share/applications; case \"$2\" in open) {open} ;; esac")),
+        ] {
+            std::fs::write(bin.join(program), format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(bin.join(program), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = std::process::Command::new("sh")
+            .args(["-c", &vm_run_script(), "windows-vm-run", &file.replace('~', home.to_str().unwrap())])
+            .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()))
+            .env("HOME", &home)
+            .env("XDG_STATE_HOME", home.join("state"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let calls = std::fs::read_to_string(home.join("calls")).unwrap_or_default();
+        let calls = calls.lines().filter(|c| !c.contains("inspect")).map(|c| c.trim().to_string()).collect();
+        let mut entries: Vec<String> = std::fs::read_dir(home.join(".local/share/applications"))
+            .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        entries.retain(|e| e.ends_with(".desktop"));
+        entries.sort();
+        std::fs::remove_dir_all(&home).unwrap();
+        (calls, out.status.code().unwrap(), entries)
     }
 
-    /// The in-guest stub. It is the shell, so anything it gets wrong leaves a
-    /// session with no way to run or close anything.
     #[test]
-    fn the_kiosk_stub_beats_repeatedly_and_outlives_its_first_app() {
-        let p = KIOSK_SHELL_PS1;
-        // Beat on a timer, not once. A RECONNECT to a session this stub is
-        // already running has to prove itself too, and there is no second
-        // first-run to be had -- a write-once stamp makes every relaunch of an
-        // open app look like a guest that cannot do this at all.
-        assert!(p.contains("function Beat"), "{p}");
-        assert!(p.contains("if ($tick % 2 -eq 0) { Beat }"), "heartbeat is periodic: {p}");
-        // Rename before reading: the host truncates and rewrites the queue, and
-        // the file disappearing is also how it knows this session consumed it.
-        assert!(p.contains("Move-Item -Path $queue"), "handover is atomic: {p}");
-        // Count windows, not just processes we started. Installers routinely
-        // exit once their real UI is up in a child; ending the session then
-        // would close the app the user is looking at.
-        assert!(p.contains("MainWindowHandle -ne 0"), "windows keep it alive: {p}");
-        assert!(p.contains("$idle -ge 30"), "grace before ending the session: {p}");
-        // A session whose app never started idles out in 30 s and closes
-        // exactly like one whose app was quit. Saying so is the difference
-        // between a clear error and a launcher for an app that does not run.
-        assert!(p.contains("Set-Content -Path $err"), "a failed start is reported: {p}");
-        assert!(
-            kiosk_launch_fn().contains("if [ -f \"$KIOSK_ERR\" ]; then"),
-            "and the Linux side reads it before claiming success"
-        );
-        // Maximized: with no explorer there is nothing else on the desktop, so
-        // this is what makes the FreeRDP window read as the app's own window.
-        assert!(p.contains("-WindowStyle Maximized"), "{p}");
-        // No shell means no taskbar -- so nothing here may start one.
-        assert!(!p.to_lowercase().contains("explorer.exe"), "never start a shell: {p}");
+    fn an_app_opens_without_anything_else_on_the_screen() {
+        let app = r"C:\Program Files\W\w.exe";
+        let (calls, code, entries) = launched("app", app, "exit 0", &|_| ());
+        assert_eq!((calls, code, entries.len()), (vec![format!("manifest __winlink open {app}")], 0, 0));
+
+        // A file goes where Windows sees it, by a name that's always there.
+        let (calls, code, entries) = launched("portable", "~/Downloads/rufus.exe", "test -f \"$HOME/Windows Transfer/rufus.exe\"", &|_| ());
+        assert_eq!(calls[0], r"manifest __winlink open \\host.lan\Data\Windows Transfer\rufus.exe");
+        assert_eq!(calls[1], "manifest __winvm-apps");
+        assert_eq!((code, entries), (0, vec!["manifest-winvm-rufus.desktop".to_string()]), "it is the app itself");
+
+        // An installer isn't, whatever came of it.
+        let (calls, _, entries) = launched("cancelled", "~/Downloads/Setup 1.exe", "exit 0", &|_| ());
+        assert!(entries.is_empty() && !calls.iter().any(|c| c.contains("Added")), "{calls:#?} {entries:?}");
+        let installs = "mkdir -p \"$apps\"; echo 'Name=New App' > \"$apps/manifest-winvm-app-new.desktop\"";
+        let (calls, _, entries) = launched("installed", "~/Downloads/Setup 1.exe", installs, &|_| ());
+        assert!(calls.last().unwrap().ends_with("Added to your apps: New App"), "{calls:#?}");
+        assert_eq!(entries, ["manifest-winvm-app-new.desktop"]);
+    }
+
+    #[test]
+    fn what_goes_wrong_is_said_once_in_a_window() {
+        let errors = |calls: &[String]| calls.iter().filter(|c| c.contains("--error")).cloned().collect::<Vec<_>>();
+        let (calls, code, _) = launched("refused", r"C:\w.exe", "echo 'Error: Windows says: not found' >&2; exit 1", &|_| ());
+        assert!(errors(&calls).len() == 1 && errors(&calls)[0].contains("w.exe could not be opened.  Error: Windows says: not found"), "{calls:#?}");
+        assert_eq!(code, crate::android::SAID);
+        assert!(!calls.iter().any(|c| c.contains("restart")), "only for a Windows that doesn't respond: {calls:#?}");
+
+        // Restarted once, and that's enough.
+        let once = "[ -e \"$HOME/again\" ] && exit 0; : > \"$HOME/again\"; exit 3";
+        let (calls, code, _) = launched("stuck", r"C:\w.exe", once, &|_| ());
+        assert_eq!((errors(&calls).len(), code), (0, 0), "{calls:#?}");
+        assert_eq!(calls.iter().filter(|c| c.as_str() == "docker restart -t 120 WinApps").count(), 1, "{calls:#?}");
+
+        // Another app that waited as well has just had it restarted.
+        let shared = ": > \"$HOME/.local/share/manifest-os/windows-vm/.restarted\"; ".to_string() + once;
+        let (calls, code, _) = launched("shared", r"C:\w.exe", &shared, &|_| ());
+        assert!(code == 0 && !calls.iter().any(|c| c.contains("restart -t")), "{calls:#?}");
+
+        let (calls, _, _) = launched("dead", r"C:\w.exe", "exit 3", &|_| ());
+        assert_eq!(calls.iter().filter(|c| c.contains("restart -t")).count(), 1, "{calls:#?}");
+        assert!(errors(&calls).len() == 1 && errors(&calls)[0].contains("even after a restart"), "{calls:#?}");
+    }
+
+    #[test]
+    fn nothing_opens_in_a_windows_that_is_still_being_installed() {
+        let (calls, _, _) = launched("early", r"C:\w.exe", "exit 0", &|d| std::fs::write(d.join(".installing"), "").unwrap());
+        assert!(calls.len() == 1 && calls[0].contains("being installed now") && calls[0].contains("open w.exe again"), "{calls:#?}");
+        let (calls, _, _) = launched("done", r"C:\w.exe", "exit 0", &|d| {
+            std::fs::write(d.join(".installing"), "").unwrap();
+            std::fs::write(d.join("link/installed"), "done").unwrap();
+        });
+        assert_eq!(calls, [r"manifest __winlink open C:\w.exe"]);
+        // Which the last thing Windows' setup runs says.
+        assert!(setup_installed_step().contains(r"\\host.lan\Data\.local\share\manifest-os\windows-vm\link\installed"));
+
+        let (calls, _, _) = launched("old", r"C:\w.exe", "exit 0", &|d| std::fs::remove_file(d.join(".remoteapp-enabled")).unwrap());
+        assert!(calls.len() == 1 && calls[0].contains("in a terminal"), "no desktop instead: {calls:#?}");
     }
 
     /// Every generated script here is something a .desktop launcher Execs, and
@@ -3852,17 +2870,12 @@ mod tests {
             ("autologon step", setup_autologon_step()),
             ("guest policy step", setup_guest_policy_step()),
             ("browser bat step", setup_browser_bat_step()),
-            ("enum apps step", enum_apps_step()),
-            ("link container check", link_container_check_step()),
-            ("link install step", link_install_step()),
+            ("installed step", setup_installed_step()),
+            ("vm up", vm_up_step()),
+            ("retire winapps", retire_winapps_step().to_string()),
             ("podman's container away", PODMAN_AWAY.to_string()),
             ("podman up", podman_up_step()),
             ("ensure winapps", ensure_winapps_step().to_string()),
-            // Not reachable through `__script` on its own -- it is spliced into
-            // windows-vm-run -- but it carries a heredoc holding a PowerShell
-            // script, which is exactly the shape that ends up unbalanced.
-            ("kiosk launch", kiosk_launch_fn()),
-            ("apply debloat", apply_debloat_step()),
             // These are whole scripts. `windows-vm-run` is reachable via
             // `__script`, so the release loop can pipe it through `sh -n` by
             // hand -- the other two are written as real files and never were.
@@ -3965,20 +2978,8 @@ mod tests {
         // Edge cannot be uninstalled on a stock image; fighting that is a
         // losing game, so this only removes shortcuts and takes the handlers.
         assert!(!ps.contains("Remove-AppxPackage"), "do not fight Windows over Edge: {ps}");
-        // The host cannot poll the guest cheaply -- every check is an RDP round
-        // trip -- so the guest signals instead, onto the drive Linux already
-        // has mounted.
-        assert!(ps.contains(r"Z:\.manifest-browser-active"), "signal via the share: {ps}");
-        assert!(ps.contains("Get-Process waterfox"), "watch only waterfox: {ps}");
-        assert!(ps.contains("schtasks /Create"), "watcher must survive a reboot: {ps}");
-        // An elevated process cannot surface into a non-elevated RAIL session,
-        // and a console host shows up as a stray blank "Administrator:
-        // ...powershell.exe" window on every launch. Writing a flag to Z: needs
-        // no privilege, so it must not ask for one.
-        let code: String =
-            ps.lines().filter(|l| !l.trim_start().starts_with('#')).collect::<Vec<_>>().join("\n");
-        assert!(!code.contains("/RL HIGHEST"), "the watcher must not be elevated: {code}");
-        assert!(ps.contains("wscript.exe"), "and must run without a console: {ps}");
+        // It had a watcher that opened a terminal at every sign-in, for nobody.
+        assert!(!ps.contains("schtasks"), "{ps}");
         // PowerShell continues lines with a backtick; `^` is cmd's and would
         // silently truncate the command.
         assert!(!ps.contains(" ^\n"), "cmd continuation in a PowerShell script: {ps}");
@@ -4004,12 +3005,26 @@ mod tests {
                    "autodesk-inventor-professional-2027-english");
         assert_eq!(slugify("DWG TrueView 2027"), "dwg-trueview-2027");
         assert_eq!(slugify("!!!"), "app", "never an empty filename");
-        // The enumerator writes onto the share, so Linux reads a local file
-        // rather than paying an RDP round trip per app.
-        assert!(ENUM_APPS_PS1.contains(r"Z:\.manifest-apps.tsv"), "{ENUM_APPS_PS1}");
-        assert!(ENUM_APPS_PS1.contains("uninstall|readme"), "skip the noise entries");
-        // A RemoteApp session does not close when its program exits.
-        assert!(enum_apps_step().contains("tsdiscon"), "or it hangs until timeout");
+
+        let dir = std::env::temp_dir().join(format!("manifest-launchers-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("icons")).unwrap();
+        std::fs::write(dir.join("icons/ab.png"), "").unwrap();
+        let apps = dir.join("applications");
+        let write = |tsv: &str| write_app_launchers(tsv, &dir.join("icons"), &apps).unwrap();
+        let read = |name: &str| std::fs::read_to_string(apps.join(format!("manifest-winvm-app-{name}.desktop")));
+        let two = "\u{feff}Water Fox\tC:\\Program Files\\W\\w.exe\tab.png\r\nOther\tC:\\o.exe\t\r\nMap\tC:\\Windows\\map.exe\t\r\n";
+        assert_eq!(write(two), 2);
+        let fox = read("water-fox").unwrap();
+        assert!(fox.contains(r#"Exec=windows-vm-run "C:\\\\Program Files\\\\W\\\\w.exe""#), "{fox}");
+        assert!(fox.contains(&format!("Icon={}/icons/ab.png\n", dir.display())), "{fox}");
+        assert!(read("other").unwrap().contains("Icon=applications-other\n"));
+        // Uninstalled in Windows, so it goes here as well. Not when the list came back empty.
+        std::fs::write(apps.join("manifest-winvm-portable.desktop"), "").unwrap();
+        assert_eq!(write("Water Fox\tC:\\w.exe\t\n"), 1);
+        assert!(read("other").is_err() && apps.join("manifest-winvm-portable.desktop").exists());
+        assert_eq!(write(""), 0);
+        assert!(read("water-fox").is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The size becomes the guest's partition layout at install time, so it is
@@ -4075,24 +3090,11 @@ mod tests {
                   "DisableLocalMachineRunOnce", "DisableCurrentUserRunOnce"] {
             assert!(s.contains(v), "startup entries must be blocked ({v}): {s}");
         }
-        // "Another user is signed in": a RemoteApp session does NOT end when its
-        // program exits, it only disconnects, and Windows sets no disconnection
-        // limit by default — so sessions linger forever, pile up, and a later
-        // connection collides with a stale one. Client editions allow a single
-        // interactive session, so there is no headroom to absorb the leak.
-        // Observed on real hardware: sessions 2 Active and 3 Down at once, with
-        // MaxDisconnectionTime unset.
-        assert!(s.contains("MaxDisconnectionTime /t REG_DWORD /d 30000"), "{s}");
-        assert!(s.contains("fResetBroken /t REG_DWORD /d 1"), "logging off needs both: {s}");
-        // A guest installed before this existed never ran that install.bat, so
-        // the launcher applies it once itself rather than telling the user to.
-        // Runtime it is a SCRIPT on the share, not one long `cmd:` line. Two
-        // separate attempts at long cmd: payloads came back empty from quoting
-        // alone, with nothing to say why; `-File Z:\…` is the shape that works.
-        let run = vm_run_script();
-        assert!(run.contains(".guest-policy-set"), "existing guests get it too: {run}");
-        assert!(run.contains("-File Z:\\\\.manifest-policy.ps1"), "a file, not a cmd: line: {run}");
-        assert!(run.contains("tsdiscon"), "or FreeRDP sits there stalling the launch: {run}");
+        // What's open outlives a connection that broke, so that the next one has it back.
+        // Not for good: Windows itself has no limit.
+        assert!(s.contains("MaxDisconnectionTime /t REG_DWORD /d 3600000"), "{s}");
+        assert!(s.contains("fResetBroken /t REG_DWORD /d 0"), "{s}");
+        // A Windows from before all this gets it from what each connection runs.
         let ps = guest_policy_ps1();
         assert!(ps.contains("Name '1806' -Value 0"), "{ps}");
         assert!(ps.contains("MaxDisconnectionTime"), "{ps}");
@@ -4102,17 +3104,6 @@ mod tests {
         // every connect collides with it (that IS "another user is signed in"),
         // and an alternate shell is ignored.
         assert!(ps.contains("'AutoAdminLogon' -Value '0'"), "{ps}");
-
-        // The stamp holds the policy VERSION. A bare "done once" stamp meant
-        // every later addition reached new guests only, silently and for good.
-        assert!(run.contains("!= \"2\""), "the stamp is versioned: {run}");
-        // And it is written only on the guest's own confirmation.
-        let confirm = run.find("manifest-policy-result\" 2>/dev/null)\" = ok").expect("confirmed");
-        let write = run.find("> \"$POLICY_STAMP\"").expect("stamp write");
-        assert!(confirm < write, "stamp only what the guest confirms:\n{run}");
-        let stamp = run.find("POLICY_STAMP=").expect("stamp");
-        let launch = run.find("run_wa manual \"$WINPATH\"").expect("launch");
-        assert!(stamp < launch, "must be applied before the first launch, not after:\n{run}");
     }
 
     /// The stamp answers "was the Windows in storage/ INSTALLED with
