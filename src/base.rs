@@ -157,12 +157,13 @@ impl Base {
 
     /// That of the system in `root`. By what only the distro itself has: on
     /// Bedrock Linux every distro's programs are on the path, and Arch has a
-    /// `dpkg` package with a folder of its own.
+    /// `dpkg` package with a folder of its own. Fedora isn't known by its
+    /// repository files: they moved in 45, and any system with dnf can have them.
     pub fn at(root: &Path) -> Base {
         if root.join("var/lib/dpkg/info/base-files.list").exists() {
             // Not os-release, which `branding` writes.
             if root.join("etc/dpkg/origins/ubuntu").exists() { Base::Ubuntu } else { Base::Debian }
-        } else if root.join("etc/yum.repos.d/fedora.repo").exists() {
+        } else if root.join("usr/lib/fedora-release").exists() {
             Base::Fedora
         } else if root.join("usr/lib/zypp").is_dir() && root.join("etc/zypp/repos.d").is_dir() {
             Base::OpenSuse
@@ -724,6 +725,32 @@ mod tests {
         let read: Spec = serde_json::from_value(sid).unwrap();
         assert_eq!((read.distro, read.suite.as_deref()), (Base::Debian, Some("sid")));
         assert_eq!((read.title(), Spec { suite: None, ..read }.title()), ("Debian sid".into(), "Debian 13".into()));
+    }
+
+    #[test]
+    fn a_system_is_known_by_what_only_its_distro_has() {
+        let dir = std::env::temp_dir().join(format!("manifest-base-{}", std::process::id()));
+        let at = |name: &str, files: &[&str]| {
+            let root = dir.join(name);
+            for file in files {
+                let file = root.join(file);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "").unwrap();
+            }
+            Base::at(&root)
+        };
+        // Up to 44, from 45 on, and one the engine set up.
+        assert_eq!(at("44", &["usr/lib/fedora-release", "etc/yum.repos.d/fedora.repo"]), Base::Fedora);
+        assert_eq!(at("45", &["usr/lib/fedora-release", "usr/share/dnf5/repos.d/fedora.repo"]), Base::Fedora);
+        let both = ["usr/lib/fedora-release", "usr/share/dnf5/repos.d/fedora.repo", "etc/yum.repos.d/fedora.repo"];
+        assert_eq!(at("ours", &both), Base::Fedora);
+        // Arch with dnf, for a stratum or to build a Fedora, and dpkg.
+        let arch = ["etc/pacman.conf", "etc/yum.repos.d/fedora.repo", "usr/share/dnf5/repos.d/fedora.repo", "var/lib/dpkg/status"];
+        assert_eq!(at("arch", &arch), Base::Arch);
+        assert_eq!(at("debian", &["var/lib/dpkg/info/base-files.list"]), Base::Debian);
+        assert_eq!(at("ubuntu", &["var/lib/dpkg/info/base-files.list", "etc/dpkg/origins/ubuntu"]), Base::Ubuntu);
+        assert_eq!(at("opensuse", &["usr/lib/zypp/x", "etc/zypp/repos.d/x"]), Base::OpenSuse);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

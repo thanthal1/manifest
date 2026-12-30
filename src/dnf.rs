@@ -20,8 +20,11 @@ pub const RELEASE: &str = "45";
 /// a mirror near by, which its metalink picks.
 const SERVER: &str = "https://dl.fedoraproject.org/pub/fedora/linux";
 
+/// Since 45, Fedora has its own in /usr/share/dnf5/repos.d. dnf reads this folder
+/// first, and of two repositories with one name only the first counts: this one.
 const REPOS: &str = "/etc/yum.repos.d/fedora.repo";
-/// The other file Fedora has: what it's for is in the first one too.
+/// The other file Fedora has, up to 44 in this folder and read before the first
+/// one: what it's for is in that one too.
 const UPDATES: &str = "/etc/yum.repos.d/fedora-updates.repo";
 const CUSTOM: &str = "/etc/yum.repos.d/manifest.repo";
 /// The keys of `repos.custom`, a file for each.
@@ -71,14 +74,35 @@ fn repos(spec: &Spec, release: &str, keys: &str) -> String {
     for (id, name, enabled, from) in places {
         out.push_str(&format!(
             "\n[{id}]\nname={name}\n{from}\nenabled={enabled}\ngpgcheck=1\nskip_if_unavailable=False\n\
-             gpgkey=file://{keys}/RPM-GPG-KEY-fedora-{release}-primary\n"
+             gpgkey=file://{keys}/{}\n",
+            key_of(release)
         ));
     }
     out
 }
 
-/// Where Fedora itself has its keys.
-const ITS_KEYS: &str = "/etc/pki/rpm-gpg";
+/// Where Fedora itself has its keys: since 45, and before. An updated 44 has both.
+const ITS_KEYS: [&str; 2] = ["/usr/share/pki/rpm-gpg", "/etc/pki/rpm-gpg"];
+
+/// The file with the key that `release` is signed with.
+fn key_of(release: &str) -> String {
+    format!("RPM-GPG-KEY-fedora-{release}-primary")
+}
+
+/// Which of [`ITS_KEYS`] has the key of `release` on the system in `root`. That's
+/// up to the release it is now, not the one it's moving to: each has the keys of
+/// the next ones too.
+fn its_keys(root: &Path, release: &str) -> &'static str {
+    let has = |dir: &&str| root.join(dir.trim_start_matches('/')).join(key_of(release)).exists();
+    ITS_KEYS.into_iter().find(has).unwrap_or(ITS_KEYS[0])
+}
+
+/// Write Fedora's own two files for the system in `root`, `/` or a new one's.
+fn write_repos(spec: &Spec, release: &str, root: &str, ctx: &Ctx) -> Result<()> {
+    let at = |path: &str| format!("{}{path}", root.trim_end_matches('/'));
+    ctx.write_root(&at(REPOS), &repos(spec, release, its_keys(Path::new(root), release)))?;
+    ctx.write_root(&at(UPDATES), "# Written by manifest: this one is in fedora.repo.\n")
+}
 
 /// The release this system is.
 fn here() -> Option<String> {
@@ -99,8 +123,7 @@ pub(crate) fn release(spec: &Spec) -> String {
 pub fn enable_repos(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     let release = release(&manifest.base);
     println!("  · Fedora {release}");
-    ctx.write_root(REPOS, &repos(&manifest.base, &release, ITS_KEYS))?;
-    ctx.write_root(UPDATES, "# Written by manifest: this one is in fedora.repo.\n")?;
+    write_repos(&manifest.base, &release, "/", ctx)?;
     let ours: Vec<&CustomRepo> = manifest.repos.custom.iter().filter(|r| r.base == Base::Fedora).collect();
     ctx.sudo("rm", &["-rf", KEYS, CUSTOM])?;
     if ours.is_empty() {
@@ -188,7 +211,10 @@ pub fn sync_system(manifest: &Manifest, ctx: &Ctx) -> Result<()> {
     let moves = !ctx.dry_run && here().is_some_and(|h| h != wanted);
     if moves {
         println!("  · to Fedora {wanted}");
-        return ctx.shell(&retried(&format!("{DNF} --refresh --releasever={} distro-sync --allowerasing", quote(&wanted))), true);
+        ctx.shell(&retried(&format!("{DNF} --refresh --releasever={} distro-sync --allowerasing", quote(&wanted))), true)?;
+        // 45 no longer has these files in /etc, so coming from 44 rpm puts them
+        // away as `.rpmsave`. The keys can be in another place now too.
+        return write_repos(&manifest.base, &wanted, "/", ctx);
     }
     ctx.shell_packages(&retried(&format!("{DNF} --refresh upgrade")))
 }
@@ -415,7 +441,7 @@ pub(crate) const DRACUT: &str = "# Written by manifest.\nhostonly=\"yes\"\nhosto
 pub fn build(manifest: &Manifest, root: &str, more: &[&str], cache: Option<&str>, ctx: &Ctx) -> Result<()> {
     let spec = &manifest.base;
     let release = spec.suite.clone().unwrap_or_else(|| RELEASE.into());
-    let key = format!("{KEYRING}/RPM-GPG-KEY-fedora-{release}-primary");
+    let key = format!("{KEYRING}/{}", key_of(&release));
     if !ctx.dry_run && !Path::new(&key).exists() {
         bail!("{key} isn't there, so the packages of Fedora {release} can't be checked");
     }
@@ -443,8 +469,7 @@ pub fn build(manifest: &Manifest, root: &str, more: &[&str], cache: Option<&str>
     ctx.shell_unsynced(&retried(&crate::strata::with_folders(root, &inside)))
         .context("installing Fedora's base system")?;
     ctx.sudo("rm", &["-rf", from])?;
-    ctx.write_root(&format!("{root}{REPOS}"), &repos(spec, &release, ITS_KEYS))?;
-    ctx.write_root(&format!("{root}{UPDATES}"), "# Written by manifest: this one is in fedora.repo.\n")
+    write_repos(spec, &release, root, ctx)
 }
 
 #[cfg(test)]
@@ -457,14 +482,38 @@ mod tests {
 
     #[test]
     fn where_fedoras_packages_come_from() {
-        let plain = repos(&spec(None, None), "45", ITS_KEYS);
+        let plain = repos(&spec(None, None), "45", ITS_KEYS[0]);
         assert_eq!(plain.matches("gpgcheck=1").count(), 3);
         assert!(!plain.contains("gpgcheck=0"));
         assert!(plain.contains("metalink?repo=fedora-45&arch=x86_64") && plain.contains("metalink?repo=updates-released-f45&"), "{plain}");
         assert!(plain.contains("[updates-archive]\nname=Every update of Fedora 45\nbaseurl=https://"), "{plain}");
-        assert!(plain.contains("gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-primary"), "{plain}");
-        let near = repos(&spec(None, Some("http://near/fedora/")), "45", ITS_KEYS);
+        assert!(plain.contains("gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-primary"), "{plain}");
+        let near = repos(&spec(None, Some("http://near/fedora/")), "45", ITS_KEYS[0]);
         assert!(near.contains("baseurl=http://near/fedora/updates/45/Everything/x86_64/\n") && !near.contains("metalink"), "{near}");
+    }
+
+    #[test]
+    fn a_key_is_looked_for_where_this_release_has_it() {
+        let dir = std::env::temp_dir().join(format!("manifest-keys-{}", std::process::id()));
+        let keys = |name: &str, there: &[(&str, &str)], wanted: &str| {
+            let root = dir.join(name);
+            for (folder, release) in there {
+                let folder = root.join(folder);
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join(key_of(release)), "").unwrap();
+            }
+            its_keys(&root, wanted)
+        };
+        let (old, new) = ("etc/pki/rpm-gpg", "usr/share/pki/rpm-gpg");
+        // fedora-gpg-keys 44-1, 44-2 and 45-1, and each moving on.
+        assert_eq!(keys("44-1", &[(old, "44"), (old, "45")], "44"), "/etc/pki/rpm-gpg");
+        assert_eq!(keys("44-1", &[], "45"), "/etc/pki/rpm-gpg");
+        assert_eq!(keys("44-2", &[(old, "44"), (new, "44"), (old, "45"), (new, "45")], "45"), "/usr/share/pki/rpm-gpg");
+        assert_eq!(keys("45-1", &[(new, "45"), (new, "46")], "45"), "/usr/share/pki/rpm-gpg");
+        assert_eq!(keys("45-1", &[], "46"), "/usr/share/pki/rpm-gpg");
+        // A dry run has no system there yet.
+        assert_eq!(keys("none", &[], "45"), "/usr/share/pki/rpm-gpg");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

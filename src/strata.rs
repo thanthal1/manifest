@@ -850,7 +850,7 @@ bedrock() { [ -d /bedrock/run/enabled_strata ]; }
 find_stratum() {  # $1 = distro IDs, e.g. 'debian|ubuntu'
   # "/" for this very system.
   case "|$1|" in *"|debian|"*) [ ! -e /var/lib/dpkg/info/base-files.list ] || { echo /; return 0; } ;; esac
-  case "|$1|" in *"|fedora|"*) [ ! -e /etc/yum.repos.d/fedora.repo ] || [ -d /etc/pacman.d ] || { echo /; return 0; } ;; esac
+  case "|$1|" in *"|fedora|"*) [ ! -e /usr/lib/fedora-release ] || { echo /; return 0; } ;; esac
   if bedrock; then
     for name in $(/bedrock/bin/brl list); do
       id=$(sed -n 's/^ID=//p' "/bedrock/strata/$name/etc/os-release" 2>/dev/null | tr -d '"' | head -n1)
