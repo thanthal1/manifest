@@ -20,6 +20,7 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
+use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 
@@ -34,7 +35,7 @@ fn handle_of(class: &[u8]) -> Option<u32> {
 const MARKER: &[u8] = b"RemoteApp Marker Window";
 
 fn listen(conn: &impl Connection, window: Window) {
-    let events = EventMask::ENTER_WINDOW | EventMask::FOCUS_CHANGE | EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY;
+    let events = EventMask::ENTER_WINDOW | EventMask::LEAVE_WINDOW | EventMask::FOCUS_CHANGE | EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY;
     let _ = conn.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(events));
 }
 
@@ -119,25 +120,6 @@ struct Shown {
     /// A menu that came when there was no window for it to belong to. The desktop then makes it
     /// a window of its own, which floats about and gets the keyboard.
     stray: bool,
-}
-
-/// The windows a menu can belong to for xwayland-satellite: the one the pointer was over last
-/// or else the one that had the keyboard last, for as long as they're there.
-#[derive(Default)]
-struct Owners {
-    pointed: Option<Window>,
-    focused: Option<Window>,
-}
-
-impl Owners {
-    fn none(&self) -> bool {
-        self.pointed.is_none() && self.focused.is_none()
-    }
-
-    fn gone(&mut self, window: Window) {
-        self.pointed = self.pointed.filter(|w| *w != window);
-        self.focused = self.focused.filter(|w| *w != window);
-    }
 }
 
 /// Shows the stray menus anew, now that there's a window for them to belong to.
@@ -240,6 +222,34 @@ fn dpi_of_resources(text: &str) -> Option<f64> {
     text.lines().find_map(|l| l.strip_prefix("Xft.dpi:"))?.trim().parse().ok().filter(|d| *d > 0.0)
 }
 
+/// Asks to hear of mouse buttons wherever they're let go. Without that a lost one stays lost.
+fn listen_buttons(conn: &impl Connection, root: Window) -> Result<()> {
+    conn.xinput_xi_query_version(2, 2)?.reply()?;
+    let all = xinput::EventMask { deviceid: xinput::Device::ALL_MASTER.into(), mask: vec![XIEventMask::RAW_BUTTON_RELEASE] };
+    conn.xinput_xi_select_events(root, &[all])?.check()?;
+    Ok(())
+}
+
+/// Whether the window the pointer left never heard that the button was let go. If a menu is in
+/// front of it by then, as while a panel is pulled out, X can have the pointer leave first and
+/// tell no window. It leaves at that very moment then, and a while later otherwise. Pure.
+fn unheard(let_go: Option<Timestamp>, left: &LeaveNotifyEvent) -> bool {
+    let at_once = let_go.is_some_and(|t| left.time.wrapping_sub(t) <= 2);
+    at_once && left.mode == NotifyMode::NORMAL && left.detail == NotifyDetail::ANCESTOR && !left.state.contains(KeyButMask::BUTTON1)
+}
+
+/// Tells the window that the button was let go. Windows would keep it held until the next click.
+fn let_go(conn: &impl Connection, left: &LeaveNotifyEvent) -> Result<()> {
+    let class = conn.get_property(false, left.event, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)?;
+    if class.reply().ok().and_then(|p| handle_of(&p.value)).is_none() {
+        return Ok(());
+    }
+    let event = ButtonReleaseEvent { response_type: BUTTON_RELEASE_EVENT, detail: 1, child: x11rb::NONE, state: left.state | KeyButMask::BUTTON1, sequence: 0, time: left.time, root: left.root, event: left.event, root_x: left.root_x, root_y: left.root_y, event_x: left.event_x, event_y: left.event_y, same_screen: true };
+    conn.send_event(false, left.event, EventMask::BUTTON_RELEASE, event)?;
+    conn.flush()?;
+    Ok(())
+}
+
 /// How long a window keeps a size before Windows is told.
 const SETTLED: Duration = Duration::from_millis(250);
 
@@ -270,10 +280,17 @@ pub fn follow(requests: &Path) -> Result<()> {
     listen_below(&conn, root, 2);
     conn.flush()?;
     let kinds = Kinds::new(&conn, root)?;
+    if kinds.satellite {
+        let _ = listen_buttons(&conn, root);
+    }
+    let mut released: Option<Timestamp> = None;
     let mut shown: HashMap<Window, Shown> = HashMap::new();
     let mut count = 0u64;
     let mut sizes: HashMap<Window, Instant> = HashMap::new();
-    let mut owners = Owners::default();
+    // The window a menu belongs to for xwayland-satellite: the one that had the keyboard last, for
+    // as long as it's there. One the pointer is over will do as well, but X says that before
+    // xwayland-satellite knows.
+    let mut owner: Option<Window> = None;
     loop {
         let settled: Vec<_> = sizes.iter().filter(|(_, since)| since.elapsed() >= SETTLED).map(|(w, _)| *w).collect();
         for window in settled {
@@ -299,7 +316,7 @@ pub fn follow(requests: &Path) -> Result<()> {
                     let ours = || conn.get_property(false, e.window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64).ok().and_then(|c| c.reply().ok());
                     let how = shown.entry(e.window).or_default();
                     how.menu = menu;
-                    how.stray = kinds.satellite && e.override_redirect && owners.none() && ours().is_some_and(|p| handle_of(&p.value).is_some());
+                    how.stray = kinds.satellite && e.override_redirect && owner.is_none() && ours().is_some_and(|p| handle_of(&p.value).is_some());
                     if !e.override_redirect {
                         sizes.insert(e.window, Instant::now());
                     }
@@ -314,21 +331,22 @@ pub fn follow(requests: &Path) -> Result<()> {
                 sizes.insert(e.window, Instant::now());
             }
             Some(Event::UnmapNotify(e)) => {
-                owners.gone(e.window);
+                owner = owner.filter(|w| *w != e.window);
                 if let Some(how) = shown.get_mut(&e.window) {
                     how.stray = false;
                 }
             }
             Some(Event::DestroyNotify(e)) => {
-                owners.gone(e.window);
+                owner = owner.filter(|w| *w != e.window);
                 sizes.remove(&e.window);
                 shown.remove(&e.window);
             }
+            Some(Event::XinputRawButtonRelease(e)) if e.detail == 1 => released = Some(e.time),
+            Some(Event::LeaveNotify(e)) if unheard(released, &e) => {
+                released = None;
+                let_go(&conn, &e)?
+            }
             Some(Event::EnterNotify(e)) if e.mode != NotifyMode::GRAB && e.detail != NotifyDetail::INFERIOR => {
-                if !shown.get(&e.event).is_some_and(|s| s.menu) {
-                    owners.pointed = Some(e.event);
-                    take_in(&conn, &mut shown)?;
-                }
                 tell(&conn, requests, "over", e.event, "", &mut count)?
             }
             Some(Event::FocusIn(e))
@@ -336,7 +354,7 @@ pub fn follow(requests: &Path) -> Result<()> {
                     && !matches!(e.detail, NotifyDetail::INFERIOR | NotifyDetail::POINTER) =>
             {
                 if !shown.get(&e.event).is_some_and(|s| s.menu) {
-                    owners.focused = Some(e.event);
+                    owner = Some(e.event);
                     take_in(&conn, &mut shown)?;
                 }
                 tell(&conn, requests, "focus", e.event, "", &mut count)?
@@ -395,13 +413,14 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_has_no_owner_once_the_last_window_is_gone() {
-        let mut owners = Owners { pointed: Some(5), focused: Some(5) };
-        assert!(!owners.none());
-        owners.gone(6);
-        assert!(!owners.none());
-        owners.gone(5);
-        assert!(owners.none());
+    fn a_button_let_go_unheard_is_told_from_one_that_wasnt() {
+        let left = |time, detail, state| LeaveNotifyEvent { time, detail, state, ..Default::default() };
+        let (none, held) = (KeyButMask::default(), KeyButMask::BUTTON1);
+        assert!(unheard(Some(500), &left(500, NotifyDetail::ANCESTOR, none)));
+        assert!(unheard(Some(u32::MAX), &left(1, NotifyDetail::ANCESTOR, none)));
+        for (at, other) in [(Some(500), left(514, NotifyDetail::ANCESTOR, none)), (Some(500), left(499, NotifyDetail::ANCESTOR, none)), (Some(500), left(500, NotifyDetail::ANCESTOR, held)), (Some(500), left(500, NotifyDetail::NONLINEAR, none)), (None, left(500, NotifyDetail::ANCESTOR, none))] {
+            assert!(!unheard(at, &other));
+        }
     }
 
     #[test]

@@ -133,6 +133,45 @@ static class Agent {
         SetWindowPos(w, IntPtr.Zero, all.L - l, all.T - t, was.W + a.R - b.R, was.H + a.B - b.B, 0x34);
         Size(w).Fixed = true; Log("window " + w + " kept from sliding"); return true;
     }
+    // Some programs move a window themselves while it's dragged, as Inventor does with its panels. The desktop doesn't hear of that and leaves
+    // it where it is. So once a window follows the pointer, its program gets to see the button let go, and Windows takes over, which the
+    // desktop does hear of. Not when the press was in another window: then something's being pulled out of that one.
+    // For Windows all windows are in the same corner, so a panel that can dock would do that if it was let go. Those get to see Escape,
+    // which calls it off. Others don't, as it can close a window as well.
+    [StructLayout(LayoutKind.Sequential)] struct Input { public int Size, Flags; public IntPtr Active, Focus, Capture, Menu, Moving, Caret; public Rect At; }
+    [DllImport("user32")] static extern bool GetGUIThreadInfo(uint thread, ref Input i);
+    [DllImport("user32")] static extern bool GetCursorPos(out Point p);
+    [DllImport("user32")] static extern bool ScreenToClient(IntPtr w, ref Point p);
+    [DllImport("user32")] static extern bool GetLayeredWindowAttributes(IntPtr w, out uint key, out byte alpha, out uint f);
+    static bool Docks(IntPtr w) { return Class(w).StartsWith("Afx:MiniFrame"); }
+    // Called off like that, the panel stays see-through, and what shows where it would dock stays on the screen.
+    static void Tidy(IntPtr w) {
+        uint key, f; byte alpha; if (GetLayeredWindowAttributes(w, out key, out alpha, out f) && f == 2 && alpha < 255) SetLayeredWindowAttributes(w, 0, 255, 2);
+        IntPtr of = GetWindow(w, 4); int pid = Pid(w); if (of == IntPtr.Zero) return;
+        EnumWindows(delegate(IntPtr o, IntPtr l) {
+            if (o != w && IsWindowVisible(o) && GetWindow(o, 4) == of && Pid(o) == pid && (GetWindowLong(o, -16) & 0xC00000) == 0 && Class(o).StartsWith("Afx:") && GetLayeredWindowAttributes(o, out key, out alpha, out f) && f == 2 && alpha > 0 && alpha < 255) ShowWindowAsync(o, 0);
+            return true;
+        }, IntPtr.Zero);
+    }
+    static IntPtr pulled; static Point pulledFrom, stood; static int pulls;
+    static IntPtr Both(Point p) { return new IntPtr((p.Y << 16) | (p.X & 0xFFFF)); }
+    static void Pulled(IntPtr w, Point was) {
+        Point p; int pid; if (GetAsyncKeyState(1) >= 0) { pulled = IntPtr.Zero; return; }
+        if (over != w || IsZoomed(w) || !GetCursorPos(out p)) return;
+        if (pulled != w) { pulled = w; pulledFrom = p; pulls = 0; stood = was; }
+        if (pulls < 0 || ++pulls < 2 || Math.Abs(p.X - pulledFrom.X) + Math.Abs(p.Y - pulledFrom.Y) < 3) return;
+        var i = new Input(); i.Size = Marshal.SizeOf(i);      // 2: Windows is moving it already
+        if (!GetGUIThreadInfo(GetWindowThreadProcessId(w, out pid), ref i) || (i.Flags & 2) != 0 || i.Capture == IntPtr.Zero || GetAncestor(i.Capture, 2) != w) return;
+        pulls = -1; Point there = p; ScreenToClient(i.Capture, ref there); Log("window " + w + " handed over while dragged");
+        var s = Size(w); if (s.Heard != DateTime.MinValue) { s.Off = new Point { X = stood.X - s.There.L, Y = stood.Y - s.There.T }; s.Return = true; }
+        // The program does that when it's ready to, so not in here.
+        var t = new System.Threading.Thread((System.Threading.ThreadStart)delegate {
+            bool docks = Docks(w); if (docks) { PostMessage(i.Capture, 0x100, new IntPtr(27), new IntPtr(0x10001)); PostMessage(i.Capture, 0x101, new IntPtr(27), new IntPtr(0xC0010001L)); }
+            for (int n = 0; docks && n < 20; n++) { System.Threading.Thread.Sleep(20); docks = GetGUIThreadInfo(GetWindowThreadProcessId(w, out pid), ref i) && i.Capture != IntPtr.Zero; if (!docks) { i.Capture = IntPtr.Zero; Tidy(w); } }
+            if (i.Capture != IntPtr.Zero) PostMessage(i.Capture, 0x202, IntPtr.Zero, Both(there));
+            if (GetAsyncKeyState(1) < 0) PostMessage(w, 0x112, new IntPtr(0xF012), Both(p));
+        }); t.IsBackground = true; t.Start();
+    }
     static void Moved(IntPtr hook, uint ev, IntPtr w, int obj, int child, uint thread, uint time) { if (obj == 0) lock (gate) Moved(w); }
     static bool Times(int x, int dx, int y, int dy) { for (int i = 1; i < 5; i++) if (x == i * dx && y == i * dy) return true; return false; }
     static void Moved(IntPtr w) {
@@ -143,6 +182,7 @@ static class Agent {
         }
         if (n > 0) { RedrawWindow(w, IntPtr.Zero, IntPtr.Zero, 0x485); }
         if (dx != 0 || dy != 0) Log("window " + w + " moved " + dx + "," + dy + ", put back " + n + " of " + was.In.Count);
+        if ((dx != 0 || dy != 0) && now.W == was.W && now.H == was.H) Pulled(w, was.At);
         if (Slides(w, dx, dy, was, now)) { now = Look(w); now.Placed = true; places[w] = now; again[w] = DateTime.UtcNow; return; }
         now.Placed = was.Placed || dx != 0 || dy != 0;
         if (dx != 0 || dy != 0 || now.W != was.W || now.H != was.H) again[w] = DateTime.UtcNow;
@@ -225,7 +265,7 @@ static class Agent {
     }
     static void Rise(IntPtr w) {
         int style = GetWindowLong(w, -16), ex = GetWindowLong(w, -20); Rect a, b, r; bool titled = (style & 0xC00000) == 0xC00000; GetClientRect(w, out a);
-        lock (gate) { int was; if (through.TryGetValue(w, out was)) through[w] = was & ~0x80; if (!titled && GetWindowRect(w, out r)) { var s = Size(w); s.Keep = new Point { X = r.R - r.L, Y = r.B - r.T }; s.Until = DateTime.UtcNow.AddMilliseconds(1500); } }
+        lock (gate) { int was; if (through.TryGetValue(w, out was)) through[w] = was & ~0x80; if ((!titled || Docks(w)) && GetWindowRect(w, out r)) { var s = Size(w); s.Keep = new Point { X = r.R - r.L, Y = r.B - r.T }; s.Until = DateTime.UtcNow.AddMilliseconds(1500); } }
         if ((ex & 0x80) != 0) SetWindowLong(w, -20, ex & ~0x80);
         // With a title bar it'd get a close button that way.
         if (style < 0 && (style & 0x80000) == 0) SetWindowLong(w, -16, titled ? style & 0x7FFFFFFF : style | 0x80000);
@@ -236,7 +276,7 @@ static class Agent {
 
     // Of sizes that follow each other within a second FreeRDP only takes the first, and may then give the window that one back.
     // So what it takes is kept track of here. A window that gets that one back has the size from before again, when FreeRDP listens.
-    class Sizes { public Point Mine, Want, Taken, Keep; public DateTime Until, Due, Changed, Moved, Heard, Took; public Rect There; public DateTime Born = DateTime.UtcNow; public int Again, Tries; public bool Fixed; public bool Nudge; }
+    class Sizes { public Point Mine, Want, Taken, Keep; public DateTime Until, Due, Changed, Moved, Heard, Took; public Rect There; public DateTime Born = DateTime.UtcNow; public int Again, Tries; public bool Fixed; public bool Nudge; public Point Off; public bool Return; }
     static readonly Dictionary<IntPtr, Sizes> sizes = new Dictionary<IntPtr, Sizes>();
     static bool Near(Point p, int x, int y) { return Math.Abs(p.X - x) <= 3 && Math.Abs(p.Y - y) <= 3; }
     // Larger by the scale of the screen: a program or Windows taking it into account once too often, or about to take that back.
@@ -261,6 +301,10 @@ static class Agent {
     static void Settle(IntPtr w, Sizes s) {
         var now = DateTime.UtcNow; Rect r, seen; int slack = Slack(w); double still = Math.Min((now - s.Moved).TotalMilliseconds, (now - s.Heard).TotalMilliseconds);
         if (s.Heard == DateTime.MinValue || still < 400 || !IsWindowVisible(w) || IsZoomed(w) || IsIconic(w) || GetAsyncKeyState(1) < 0 || !GetWindowRect(w, out r)) return;
+        if (s.Return) {      // after a drag it's to be where it was before, seen from where the desktop has it
+            s.Return = false; if (Docks(w)) Tidy(w); Point at = new Point(); ClientToScreen(w, ref at); int x0 = s.There.L + s.Off.X - at.X, y0 = s.There.T + s.Off.Y - at.Y;
+            if (x0 != 0 || y0 != 0) { s.Moved = now; Log("window " + w + " " + x0 + "," + y0 + " further after the drag"); SetWindowPos(w, IntPtr.Zero, r.L + x0, r.T + y0, 0, 0, 0x4015); return; }
+        }
         if (DwmGetWindowAttribute(w, 9, out seen, 16) != 0 || seen.R <= seen.L) seen = r;
         if ((Math.Abs(seen.L - s.There.L) > slack || Math.Abs(seen.T - s.There.T) > slack) && s.Tries < 3) {
             s.Tries++; s.Moved = now; Log("window " + w + " back to " + s.There.L + "," + s.There.T + " from " + seen.L + "," + seen.T);
@@ -272,6 +316,7 @@ static class Agent {
     }
     [DllImport("user32")] static extern bool IsIconic(IntPtr w);
     static void Resize() {
+        if (GetAsyncKeyState(1) >= 0) pulled = IntPtr.Zero;
         lock (gate) foreach (var k in sizes.ToList()) {
             var s = k.Value; if (!IsWindow(k.Key)) { sizes.Remove(k.Key); continue; }
             Settle(k.Key, s);

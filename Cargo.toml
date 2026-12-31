@@ -23,7 +23,7 @@ regex = { version = "1", default-features = false, features = ["std", "unicode"]
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 # Which Windows window the pointer and the keyboard are on, see winfocus.rs.
-x11rb = { version = "0.13", default-features = false }
+x11rb = { version = "0.13", default-features = false, features = ["xinput"] }
 
 [profile.release]
 strip = true
