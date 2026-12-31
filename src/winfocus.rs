@@ -100,6 +100,13 @@ impl Kinds {
     fn mistaken(&self, conn: &impl Connection, window: Window) -> bool {
         self.satellite && self.atoms(conn, window, self.kind).contains(&self.dialog) && self.atoms(conn, window, self.actions).contains(&self.close)
     }
+
+    /// Whether the desktop takes it for a menu as it is now, rightly or not. FreeRDP can show a
+    /// window before it knows that there's something to close it with.
+    fn menulike(&self, conn: &impl Connection, window: Window) -> bool {
+        let owner = || conn.get_property(false, window, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, 0, 1).ok().and_then(|c| c.reply().ok());
+        self.satellite && self.atoms(conn, window, self.kind).contains(&self.dialog) && owner().is_some_and(|o| o.value_len > 0)
+    }
 }
 
 /// How a window came onto the screen.
@@ -109,6 +116,42 @@ struct Shown {
     menu: bool,
     /// When it was last said to be a window: the desktop may have looked just before.
     corrected: Option<Instant>,
+    /// A menu that came when there was no window for it to belong to. The desktop then makes it
+    /// a window of its own, which floats about and gets the keyboard.
+    stray: bool,
+}
+
+/// The windows a menu can belong to for xwayland-satellite: the one the pointer was over last
+/// or else the one that had the keyboard last, for as long as they're there.
+#[derive(Default)]
+struct Owners {
+    pointed: Option<Window>,
+    focused: Option<Window>,
+}
+
+impl Owners {
+    fn none(&self) -> bool {
+        self.pointed.is_none() && self.focused.is_none()
+    }
+
+    fn gone(&mut self, window: Window) {
+        self.pointed = self.pointed.filter(|w| *w != window);
+        self.focused = self.focused.filter(|w| *w != window);
+    }
+}
+
+/// Shows the stray menus anew, now that there's a window for them to belong to.
+fn take_in(conn: &impl Connection, shown: &mut HashMap<Window, Shown>) -> Result<()> {
+    for (window, how) in shown.iter_mut().filter(|(_, how)| how.stray) {
+        how.stray = false;
+        let now = conn.get_window_attributes(*window)?.reply();
+        if now.is_ok_and(|n| n.override_redirect && n.map_state != MapState::UNMAPPED) {
+            conn.unmap_window(*window)?;
+            conn.map_window(*window)?;
+        }
+    }
+    conn.flush()?;
+    Ok(())
 }
 
 /// Sees to it that a window of Windows is one here too, not a menu. FreeRDP says what it is
@@ -125,7 +168,7 @@ fn as_window(conn: &impl Connection, kinds: &Kinds, shown: &mut HashMap<Window, 
         conn.change_property(PropMode::REPLACE, window, kinds.kind, AtomEnum::ATOM, 32, 1, &kind)?;
         how.corrected = Some(Instant::now());
     }
-    if how.menu && now.map_state != MapState::UNMAPPED {
+    if how.menu && now.map_state != MapState::UNMAPPED && !kinds.menulike(conn, window) {
         *how = Shown::default();
         conn.unmap_window(window)?;
         conn.map_window(window)?;
@@ -230,6 +273,7 @@ pub fn follow(requests: &Path) -> Result<()> {
     let mut shown: HashMap<Window, Shown> = HashMap::new();
     let mut count = 0u64;
     let mut sizes: HashMap<Window, Instant> = HashMap::new();
+    let mut owners = Owners::default();
     loop {
         let settled: Vec<_> = sizes.iter().filter(|(_, since)| since.elapsed() >= SETTLED).map(|(w, _)| *w).collect();
         for window in settled {
@@ -251,8 +295,11 @@ pub fn follow(requests: &Path) -> Result<()> {
                 // The window itself says so as well.
                 if e.event == root {
                     let late = shown.get(&e.window).and_then(|s| s.corrected).is_some_and(|c| c.elapsed() < JUST_NOW);
-                    let menu = e.override_redirect || late || kinds.mistaken(&conn, e.window);
-                    shown.entry(e.window).or_default().menu = menu;
+                    let menu = e.override_redirect || late || kinds.menulike(&conn, e.window);
+                    let ours = || conn.get_property(false, e.window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64).ok().and_then(|c| c.reply().ok());
+                    let how = shown.entry(e.window).or_default();
+                    how.menu = menu;
+                    how.stray = kinds.satellite && e.override_redirect && owners.none() && ours().is_some_and(|p| handle_of(&p.value).is_some());
                     if !e.override_redirect {
                         sizes.insert(e.window, Instant::now());
                     }
@@ -266,17 +313,32 @@ pub fn follow(requests: &Path) -> Result<()> {
             Some(Event::ConfigureNotify(e)) if !e.override_redirect => {
                 sizes.insert(e.window, Instant::now());
             }
+            Some(Event::UnmapNotify(e)) => {
+                owners.gone(e.window);
+                if let Some(how) = shown.get_mut(&e.window) {
+                    how.stray = false;
+                }
+            }
             Some(Event::DestroyNotify(e)) => {
+                owners.gone(e.window);
                 sizes.remove(&e.window);
                 shown.remove(&e.window);
             }
             Some(Event::EnterNotify(e)) if e.mode != NotifyMode::GRAB && e.detail != NotifyDetail::INFERIOR => {
+                if !shown.get(&e.event).is_some_and(|s| s.menu) {
+                    owners.pointed = Some(e.event);
+                    take_in(&conn, &mut shown)?;
+                }
                 tell(&conn, requests, "over", e.event, "", &mut count)?
             }
             Some(Event::FocusIn(e))
                 if e.mode != NotifyMode::GRAB
                     && !matches!(e.detail, NotifyDetail::INFERIOR | NotifyDetail::POINTER) =>
             {
+                if !shown.get(&e.event).is_some_and(|s| s.menu) {
+                    owners.focused = Some(e.event);
+                    take_in(&conn, &mut shown)?;
+                }
                 tell(&conn, requests, "focus", e.event, "", &mut count)?
             }
             _ => (),
@@ -330,6 +392,16 @@ mod tests {
     fn a_place_left_of_the_screen_stays_one_word() {
         assert_eq!(place(1505, 875, 0, 40), "-1505-875-0-40");
         assert_eq!(place(640, 480, -12, -3), "-640-480-n12-n3");
+    }
+
+    #[test]
+    fn a_menu_has_no_owner_once_the_last_window_is_gone() {
+        let mut owners = Owners { pointed: Some(5), focused: Some(5) };
+        assert!(!owners.none());
+        owners.gone(6);
+        assert!(!owners.none());
+        owners.gone(5);
+        assert!(owners.none());
     }
 
     #[test]
