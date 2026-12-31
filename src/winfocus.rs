@@ -1,5 +1,5 @@
 //! Tells Windows which of its windows the pointer is over, which one the keyboard is for,
-//! and what size each has here.
+//! what size each has here, and where it is.
 //!
 //! FreeRDP shows each Windows window as an X window but doesn't say when the desktop here
 //! switches between them, and a click only says where on the screen it was. Under a Wayland
@@ -9,7 +9,10 @@
 //! The size is for when both sides change it at once, as when a window opens: FreeRDP can
 //! then show it in a size Windows has already given up, with an empty part or a cut off one.
 //!
-//! It also keeps Windows' own marker off the screen, a window without anything in it that's
+//! It also has what is a window in Windows shown as one here. The desktop takes some of them for
+//! menus, which can't be moved and don't get the keyboard.
+//!
+//! And it keeps Windows' own marker off the screen, a window without anything in it that's
 //! there before anything inside Windows runs that could hide it.
 use anyhow::{Context, Result};
 use std::collections::HashMap;
@@ -53,6 +56,81 @@ fn hide_marker(conn: &impl Connection, window: Window) -> Result<()> {
         conn.unmap_window(window)?;
         conn.flush()?;
     }
+    Ok(())
+}
+
+/// The parts of X that say what kind of window something is.
+struct Kinds {
+    kind: Atom,
+    dialog: Atom,
+    normal: Atom,
+    actions: Atom,
+    close: Atom,
+    /// xwayland-satellite takes a dialog of another window for a menu if it has no frame and
+    /// a fixed size. FreeRDP's never have a frame, so none could be moved.
+    satellite: bool,
+}
+
+impl Kinds {
+    fn new(conn: &impl Connection, root: Window) -> Result<Self> {
+        let atom = |name: &str| -> Result<Atom> { Ok(conn.intern_atom(false, name.as_bytes())?.reply()?.atom) };
+        let check = conn.get_property(false, root, atom("_NET_SUPPORTING_WM_CHECK")?, AtomEnum::WINDOW, 0, 1)?.reply()?;
+        let manager = check.value32().and_then(|mut v| v.next());
+        let name = match manager {
+            Some(w) => conn.get_property(false, w, atom("_NET_WM_NAME")?, AtomEnum::ANY, 0, 64)?.reply().map(|n| n.value).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        Ok(Self {
+            kind: atom("_NET_WM_WINDOW_TYPE")?,
+            dialog: atom("_NET_WM_WINDOW_TYPE_DIALOG")?,
+            normal: atom("_NET_WM_WINDOW_TYPE_NORMAL")?,
+            actions: atom("_NET_WM_ALLOWED_ACTIONS")?,
+            close: atom("_NET_WM_ACTION_CLOSE")?,
+            satellite: name == b"xwayland-satellite",
+        })
+    }
+
+    fn atoms(&self, conn: &impl Connection, window: Window, what: Atom) -> Vec<Atom> {
+        let read = conn.get_property(false, window, what, AtomEnum::ATOM, 0, 32).ok().and_then(|c| c.reply().ok());
+        read.and_then(|p| p.value32().map(|v| v.collect())).unwrap_or_default()
+    }
+
+    /// Whether the desktop would take it for a menu though it's a window. What has something
+    /// to close it with is one.
+    fn mistaken(&self, conn: &impl Connection, window: Window) -> bool {
+        self.satellite && self.atoms(conn, window, self.kind).contains(&self.dialog) && self.atoms(conn, window, self.actions).contains(&self.close)
+    }
+}
+
+/// How a window came onto the screen.
+#[derive(Default)]
+struct Shown {
+    /// Shown as a menu. The desktop only looks at that when it appears.
+    menu: bool,
+    /// When it was last said to be a window: the desktop may have looked just before.
+    corrected: Option<Instant>,
+}
+
+/// Sees to it that a window of Windows is one here too, not a menu. FreeRDP says what it is
+/// whenever its style changes.
+fn as_window(conn: &impl Connection, kinds: &Kinds, shown: &mut HashMap<Window, Shown>, window: Window) -> Result<()> {
+    let Ok(now) = conn.get_window_attributes(window)?.reply() else { return Ok(()) };
+    let class = conn.get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)?;
+    if now.override_redirect || class.reply().ok().and_then(|p| handle_of(&p.value)).is_none() {
+        return Ok(());
+    }
+    let how = shown.entry(window).or_default();
+    if kinds.mistaken(conn, window) {
+        let kind = kinds.normal.to_ne_bytes();
+        conn.change_property(PropMode::REPLACE, window, kinds.kind, AtomEnum::ATOM, 32, 1, &kind)?;
+        how.corrected = Some(Instant::now());
+    }
+    if how.menu && now.map_state != MapState::UNMAPPED {
+        *how = Shown::default();
+        conn.unmap_window(window)?;
+        conn.map_window(window)?;
+    }
+    conn.flush()?;
     Ok(())
 }
 
@@ -122,6 +200,9 @@ fn dpi_of_resources(text: &str) -> Option<f64> {
 /// How long a window keeps a size before Windows is told.
 const SETTLED: Duration = Duration::from_millis(250);
 
+/// How soon after a correction the desktop may still have seen what was there before.
+const JUST_NOW: Duration = Duration::from_millis(100);
+
 /// The next event, or nothing when there's none for that long.
 fn next_event(conn: &x11rb::rust_connection::RustConnection, wait: Duration) -> Result<Option<Event>> {
     if let Some(event) = conn.poll_for_event()? {
@@ -132,6 +213,11 @@ fn next_event(conn: &x11rb::rust_connection::RustConnection, wait: Duration) -> 
     Ok(conn.poll_for_event()?)
 }
 
+/// Size and place as they go into a note's name, where a minus has a meaning already. Pure.
+fn place(width: u16, height: u16, x: i16, y: i16) -> String {
+    format!("-{width}-{height}-{x}-{y}").replace("--", "-n")
+}
+
 /// Runs until the display goes away.
 pub fn follow(requests: &Path) -> Result<()> {
     let (conn, screen) = x11rb::connect(None).context("no X display")?;
@@ -140,27 +226,49 @@ pub fn follow(requests: &Path) -> Result<()> {
     conn.change_window_attributes(root, &new)?;
     listen_below(&conn, root, 2);
     conn.flush()?;
+    let kinds = Kinds::new(&conn, root)?;
+    let mut shown: HashMap<Window, Shown> = HashMap::new();
     let mut count = 0u64;
-    let mut sizes: HashMap<Window, (Instant, u16, u16)> = HashMap::new();
+    let mut sizes: HashMap<Window, Instant> = HashMap::new();
     loop {
-        let settled: Vec<_> = sizes.iter().filter(|(_, s)| s.0.elapsed() >= SETTLED).map(|(w, s)| (*w, s.1, s.2)).collect();
-        for (window, width, height) in settled {
+        let settled: Vec<_> = sizes.iter().filter(|(_, since)| since.elapsed() >= SETTLED).map(|(w, _)| *w).collect();
+        for window in settled {
             sizes.remove(&window);
-            tell(&conn, requests, "size", window, &format!("-{width}-{height}"), &mut count)?;
+            let (size, at) = (conn.get_geometry(window)?, conn.translate_coordinates(window, root, 0, 0)?);
+            // The window can be gone by now.
+            let (Ok(size), Ok(at)) = (size.reply(), at.reply()) else { continue };
+            tell(&conn, requests, "size", window, &place(size.width, size.height, at.dst_x, at.dst_y), &mut count)?;
         }
         let wait = if sizes.is_empty() { Duration::from_secs(3600) } else { SETTLED / 5 };
         match next_event(&conn, wait)? {
             Some(Event::CreateNotify(e)) if !e.override_redirect => {
                 listen(&conn, e.window);
                 conn.flush()?;
+                as_window(&conn, &kinds, &mut shown, e.window)?;
             }
-            Some(Event::MapNotify(e)) => hide_marker(&conn, e.window)?,
+            Some(Event::MapNotify(e)) => {
+                hide_marker(&conn, e.window)?;
+                // The window itself says so as well.
+                if e.event == root {
+                    let late = shown.get(&e.window).and_then(|s| s.corrected).is_some_and(|c| c.elapsed() < JUST_NOW);
+                    let menu = e.override_redirect || late || kinds.mistaken(&conn, e.window);
+                    shown.entry(e.window).or_default().menu = menu;
+                    if !e.override_redirect {
+                        sizes.insert(e.window, Instant::now());
+                    }
+                    if menu && !e.override_redirect {
+                        as_window(&conn, &kinds, &mut shown, e.window)?;
+                    }
+                }
+            }
+            Some(Event::PropertyNotify(e)) if e.atom == kinds.kind => as_window(&conn, &kinds, &mut shown, e.window)?,
             Some(Event::PropertyNotify(e)) if e.atom == u32::from(AtomEnum::WM_NAME) => hide_marker(&conn, e.window)?,
             Some(Event::ConfigureNotify(e)) if !e.override_redirect => {
-                sizes.insert(e.window, (Instant::now(), e.width, e.height));
+                sizes.insert(e.window, Instant::now());
             }
             Some(Event::DestroyNotify(e)) => {
                 sizes.remove(&e.window);
+                shown.remove(&e.window);
             }
             Some(Event::EnterNotify(e)) if e.mode != NotifyMode::GRAB && e.detail != NotifyDetail::INFERIOR => {
                 tell(&conn, requests, "over", e.event, "", &mut count)?
@@ -216,6 +324,12 @@ mod tests {
         }
         assert_eq!(dpi_of_resources("Xcursor.size:\t24\nXft.dpi:\t144\n"), Some(144.0));
         assert_eq!(dpi_of_resources("Xft.dpi: 0\n"), None);
+    }
+
+    #[test]
+    fn a_place_left_of_the_screen_stays_one_word() {
+        assert_eq!(place(1505, 875, 0, 40), "-1505-875-0-40");
+        assert_eq!(place(640, 480, -12, -3), "-640-480-n12-n3");
     }
 
     #[test]

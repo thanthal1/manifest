@@ -65,7 +65,7 @@ static class Agent {
         bool first; one = new System.Threading.Mutex(true, "ManifestOS", out first); if (!first) return 0;   // connecting again starts another
         Others();
         keep = Seen; SetWinEventHook(0x8002, 0x8002, IntPtr.Zero, keep, 0, 0, 0);   // EVENT_OBJECT_SHOW
-        front = delegate { Over(over); }; SetWinEventHook(3, 3, IntPtr.Zero, front, 0, 0, 0);      // EVENT_SYSTEM_FOREGROUND
+        front = delegate(IntPtr hook, uint ev, IntPtr w, int obj, int child, uint thread, uint time) { Over(over); if (w != IntPtr.Zero) lock (gate) rising[w] = DateTime.UtcNow; }; SetWinEventHook(3, 3, IntPtr.Zero, front, 0, 0, 0);      // EVENT_SYSTEM_FOREGROUND
         moved = Moved; SetWinEventHook(0x800B, 0x800B, IntPtr.Zero, moved, 0, 0, 0);   // EVENT_OBJECT_LOCATIONCHANGE
         var slow = new System.Threading.Thread((System.Threading.ThreadStart)delegate { for (;;) { try { Tick(); } catch (Exception e) { Log("" + e); } wake.WaitOne(200); } });
         slow.SetApartmentState(System.Threading.ApartmentState.STA); slow.IsBackground = true;
@@ -131,7 +131,7 @@ static class Agent {
         int l = seen.L - all.L, t = seen.T - all.T; if (l <= 0 || same && (Math.Abs(dx - l) > 3 || Math.Abs(dy - t) > 3)) return false;
         GetClientRect(w, out a); SetWindowLong(w, -16, style | 0x40000); SetWindowPos(w, IntPtr.Zero, 0, 0, 0, 0, 0x37); GetClientRect(w, out b);
         SetWindowPos(w, IntPtr.Zero, all.L - l, all.T - t, was.W + a.R - b.R, was.H + a.B - b.B, 0x34);
-        Log("window " + w + " kept from sliding"); return true;
+        Size(w).Fixed = true; Log("window " + w + " kept from sliding"); return true;
     }
     static void Moved(IntPtr hook, uint ev, IntPtr w, int obj, int child, uint thread, uint time) { if (obj == 0) lock (gate) Moved(w); }
     static bool Times(int x, int dx, int y, int dy) { for (int i = 1; i < 5; i++) if (x == i * dx && y == i * dy) return true; return false; }
@@ -148,19 +148,19 @@ static class Agent {
         if (dx != 0 || dy != 0 || now.W != was.W || now.H != was.H) again[w] = DateTime.UtcNow;
         // And it leaves the invisible frame out, on the left, on the right and below. A window gets it back when it's first placed, and one that can't be resized always, unless the desktop insists.
         now.Again = was.Again; now.Last = was.Last; if ((DateTime.UtcNow - now.Last).TotalSeconds > 2) now.Again = 0; int less = was.W - now.W;
-        if (less > 0 && less <= 80 && was.H - now.H <= 80 && ((GetWindowLong(w, -16) & 0x40000) == 0 || !was.Placed) && now.Again < 3) {
+        if (less > 0 && less <= 80 && was.H - now.H <= 80 && was.H - now.H >= -3 && ((GetWindowLong(w, -16) & 0x40000) == 0 || !was.Placed) && now.Again < 3 && !Near(Size(w).Mine, now.W, now.H)) {
             now.Again++; now.Last = DateTime.UtcNow; { Rect at; GetWindowRect(w, out at); SetWindowPos(w, IntPtr.Zero, at.L - less / 2, at.T, was.W, was.H, 0x34); now.At.X -= less / 2; } again[w] = DateTime.UtcNow; Log("window " + w + " back to " + was.W + "x" + was.H + " from " + now.W + "x" + now.H); now.W = was.W; now.H = was.H;
         }
-        places[w] = now;
+        places[w] = now; Resized(w, was, now); Size(w).Moved = DateTime.UtcNow;
     }
     [DllImport("user32")] static extern bool GetClientRect(IntPtr w, out Rect r);
     [DllImport("user32")] static extern int GetWindowLong(IntPtr w, int what);
 
     static void Seen(IntPtr hook, uint ev, IntPtr w, int obj, int child, uint thread, uint time) {
-        if (obj == 0 && w != IntPtr.Zero && GetAncestor(w, 2) == w && !Blank(w)) { lock (gate) Seen(w); if ((GetWindowLong(w, -16) & 0xC00000) == 0xC00000) Over(over); }
+        if (obj == 0 && w != IntPtr.Zero && GetAncestor(w, 2) == w && !Blank(w)) { lock (gate) { Seen(w); if ((GetWindowLong(w, -16) & 0xC00000) == 0xC00000) rising[w] = DateTime.UtcNow; } if ((GetWindowLong(w, -16) & 0xC00000) == 0xC00000) Over(over); }
     }
     static void Seen(IntPtr w) {
-        if (!places.ContainsKey(w)) places[w] = Look(w);
+        if (!places.ContainsKey(w)) { var p = places[w] = Look(w); var s = Size(w); s.Taken = new Point { X = p.W, Y = p.H }; s.Took = DateTime.UtcNow; }
         // FreeRDP doesn't put a window on the screen that goes from hidden to maximized. It does with a normal one.
         if (IsZoomed(w) && !maximize.ContainsKey(w)) { maximize[w] = DateTime.UtcNow; ShowWindowAsync(w, 9); Log("maximized window of " + Pid(w)); }
         if (Class(w) != "ConsoleWindowClass") return;
@@ -182,6 +182,9 @@ static class Agent {
     static void Fit(IntPtr w, int width, int height) {
         Rect r, seen; if (IsZoomed(w) || (GetWindowLong(w, -16) & 0x40000) == 0 || !GetWindowRect(w, out r) || DwmGetWindowAttribute(w, 9, out seen, 16) != 0) return;
         int dw = width - (seen.R - seen.L), dh = height - (seen.B - seen.T); if (dw == 0 && dh == 0) { fitted.Remove(w); return; }
+        // Unless that's one it just had: then the desktop did give it this one, and FreeRDP took it back.
+        lock (gate) { var s = Size(w); int x = r.R - r.L, y = r.B - r.T; if (s.Due != DateTime.MinValue) return;
+            if (s.Again < 3 && (DateTime.UtcNow - s.Changed).TotalSeconds < 3 && Near(s.Taken, x + dw, y + dh)) { s.Again++; s.Want = new Point { X = x, Y = y }; s.Nudge = true; s.Due = s.Changed.AddMilliseconds(1100); return; } }
         long size = ((long)width << 32) | (uint)height, had; if (fitted.TryGetValue(w, out had) && had == size) return;
         fitted[w] = size; Log("window " + w + " fitted to " + width + "x" + height + " from " + (width - dw) + "x" + (height - dh)); SetWindowPos(w, IntPtr.Zero, 0, 0, r.R - r.L + dw, r.B - r.T + dh, 0x4016);
     }
@@ -191,6 +194,91 @@ static class Agent {
     static void Maximize() {
         lock (gate) foreach (var k in again.ToList()) if ((DateTime.UtcNow - k.Value).TotalMilliseconds > 300) { Frame(k.Key); again.Remove(k.Key); }
         lock (gate) foreach (var k in maximize.ToList()) if ((DateTime.UtcNow - k.Value).TotalMilliseconds > 700) { if (IsWindow(k.Key)) ShowWindowAsync(k.Key, 3); maximize.Remove(k.Key); }
+    }
+
+    // FreeRDP shows a window without a title bar that's marked as a tool window, or has no system menu, like a menu: it can't be moved,
+    // the keyboard doesn't go there, and clicks land beside it once the desktop moves it. Programs do that with sign-in and set-up windows too.
+    // Those come to the front, which menus, lists and tips don't, so then they get to be a window like others. (The Linux side shows them anew.)
+    static readonly string[] light = { "#32768", "#32769", "#32771", "tooltips_class32", "ComboLBox", "SysShadow" };
+    static readonly Dictionary<IntPtr, DateTime> rising = new Dictionary<IntPtr, DateTime>();
+    [DllImport("user32")] static extern uint GetDpiForSystem();
+    static void Rise() {
+        List<IntPtr> due; if (GetAsyncKeyState(1) < 0) return;      // not in the middle of a click or while it's dragged
+        lock (gate) { due = rising.Where(k => (DateTime.UtcNow - k.Value).TotalMilliseconds > 100 && Calm(k.Key, k.Value)).Select(k => k.Key).ToList(); foreach (var w in due) rising.Remove(w); }
+        // A program that's busy lets us wait, so each on a thread of its own.
+        foreach (var one in due) { var w = one; if (Menulike(w)) { var t = new System.Threading.Thread((System.Threading.ThreadStart)delegate { try { Rise(w); } catch (Exception e) { Log("" + e); } }); t.IsBackground = true; t.Start(); } }
+    }
+    // Programs size a window a few times as they open it. What it has once that's over is what it's to keep: becoming one like others
+    // moves it, and there are some (Autodesk's) that then make themselves larger by the scale of the screen once more.
+    static bool Calm(IntPtr w, DateTime since) {
+        Sizes s; var now = DateTime.UtcNow; if (!sizes.TryGetValue(w, out s) || (now - since).TotalSeconds > 3) return true;
+        return (now - (s.Changed > s.Born ? s.Changed : s.Born)).TotalMilliseconds > 400;
+    }
+    static bool Menulike(IntPtr w) {
+        int style = GetWindowLong(w, -16), ex = GetWindowLong(w, -20); bool titled = (style & 0xC00000) == 0xC00000, plain = style < 0 && (style & 0x80000) == 0; Rect r;
+        if (!IsWindowVisible(w) || GetAncestor(w, 2) != w || (ex & 0x8000000) != 0 || (ex & 0x80) == 0 && !plain || Array.IndexOf(light, Class(w)) >= 0 || !GetWindowRect(w, out r)) return false;
+        int pid = Pid(w), dpi = (int)GetDpiForSystem(), width = (r.R - r.L) * 96 / dpi, height = (r.B - r.T) * 96 / dpi; if (pid == me || width < 40 || height < 40) return false;
+        try { using (var p = Process.GetProcessById(pid)) if (system.Contains(p.ProcessName)) return false; } catch { return false; }
+        if (titled) return true;
+        // A list or a choice of colours may come to the front as well. It belongs to a window that can still be used, and it's small.
+        IntPtr of = GetWindow(w, 4); return GetForegroundWindow() == w && (of == IntPtr.Zero || !IsWindowEnabled(of) || Pid(of) != pid || width >= 480 && height >= 320);
+    }
+    static void Rise(IntPtr w) {
+        int style = GetWindowLong(w, -16), ex = GetWindowLong(w, -20); Rect a, b, r; bool titled = (style & 0xC00000) == 0xC00000; GetClientRect(w, out a);
+        lock (gate) { int was; if (through.TryGetValue(w, out was)) through[w] = was & ~0x80; if (!titled && GetWindowRect(w, out r)) { var s = Size(w); s.Keep = new Point { X = r.R - r.L, Y = r.B - r.T }; s.Until = DateTime.UtcNow.AddMilliseconds(1500); } }
+        if ((ex & 0x80) != 0) SetWindowLong(w, -20, ex & ~0x80);
+        // With a title bar it'd get a close button that way.
+        if (style < 0 && (style & 0x80000) == 0) SetWindowLong(w, -16, titled ? style & 0x7FFFFFFF : style | 0x80000);
+        SetWindowPos(w, IntPtr.Zero, 0, 0, 0, 0, 0x37); GetClientRect(w, out b);
+        if ((a.R != b.R || a.B != b.B) && GetWindowRect(w, out r)) SetWindowPos(w, IntPtr.Zero, 0, 0, r.R - r.L + a.R - b.R, r.B - r.T + a.B - b.B, 0x16);
+        Log("window " + w + " made one like others");
+    }
+
+    // Of sizes that follow each other within a second FreeRDP only takes the first, and may then give the window that one back.
+    // So what it takes is kept track of here. A window that gets that one back has the size from before again, when FreeRDP listens.
+    class Sizes { public Point Mine, Want, Taken, Keep; public DateTime Until, Due, Changed, Moved, Heard, Took; public Rect There; public DateTime Born = DateTime.UtcNow; public int Again, Tries; public bool Fixed; public bool Nudge; }
+    static readonly Dictionary<IntPtr, Sizes> sizes = new Dictionary<IntPtr, Sizes>();
+    static bool Near(Point p, int x, int y) { return Math.Abs(p.X - x) <= 3 && Math.Abs(p.Y - y) <= 3; }
+    // Larger by the scale of the screen: a program or Windows taking it into account once too often, or about to take that back.
+    static bool Scaled(Point p, int x, int y) { int dpi = (int)GetDpiForSystem(); return dpi != 96 && Math.Abs(p.X * dpi / 96 - x) <= 8 && Math.Abs(p.Y * dpi / 96 - y) <= 8; }
+    // With a title bar there's a frame FreeRDP doesn't know of, and that's seen to above.
+    static int Slack(IntPtr w) { return (GetWindowLong(w, -16) & 0xC00000) == 0xC00000 ? 80 : 3; }
+    static Sizes Size(IntPtr w) { Sizes s; if (!sizes.TryGetValue(w, out s)) sizes[w] = s = new Sizes(); return s; }
+    static void Resized(IntPtr w, Place was, Place now) {
+        if (was.W == now.W && was.H == now.H || IsZoomed(w)) return;
+        var s = Size(w); DateTime before = s.Changed, t = s.Changed = DateTime.UtcNow; bool back = Near(s.Taken, now.W, now.H) && !Near(s.Taken, was.W, was.H);
+        if ((t - s.Took).TotalMilliseconds >= 1000) { s.Took = t; s.Taken = new Point { X = now.W, Y = now.H }; }
+        if (Near(s.Mine, now.W, now.H) || Math.Max(Math.Abs(was.W - now.W), Math.Abs(was.H - now.H)) <= Slack(w)) return;
+        if (t < s.Until && (Scaled(s.Keep, now.W, now.H) || Scaled(s.Taken, now.W, now.H))) { s.Want = s.Keep; s.Nudge = false; s.Due = s.Took.AddMilliseconds(1100); return; }
+        // One that can be resized may go back because somebody does just that. Not while it opens, though, and that fast.
+        if ((GetWindowLong(w, -16) & 0x40000) != 0 && (s.Fixed || (t - s.Born).TotalSeconds > 4 || (t - before).TotalMilliseconds > 700)) back = false;
+        s.Due = DateTime.MinValue; if (!back || Scaled(new Point { X = now.W, Y = now.H }, was.W, was.H) || s.Again >= 3 || was.W < 32 || was.H < 32) return;
+        s.Again++; s.Want = new Point { X = was.W, Y = was.H }; s.Nudge = false; s.Due = t.AddMilliseconds(1200);
+    }
+    // Where the desktop there has it, and in what size. A program may move or size its own window and the desktop not follow. FreeRDP
+    // doesn't hear of that, and then each click lands beside it. For the place, the desktop counts, and for the size the program, if it's fixed.
+    static void Told(IntPtr w, int width, int height, int x, int y) { var s = Size(w); s.There = new Rect { L = x, T = y, R = x + width, B = y + height }; s.Heard = DateTime.UtcNow; s.Tries = 0; }
+    static void Settle(IntPtr w, Sizes s) {
+        var now = DateTime.UtcNow; Rect r, seen; int slack = Slack(w); double still = Math.Min((now - s.Moved).TotalMilliseconds, (now - s.Heard).TotalMilliseconds);
+        if (s.Heard == DateTime.MinValue || still < 400 || !IsWindowVisible(w) || IsZoomed(w) || IsIconic(w) || GetAsyncKeyState(1) < 0 || !GetWindowRect(w, out r)) return;
+        if (DwmGetWindowAttribute(w, 9, out seen, 16) != 0 || seen.R <= seen.L) seen = r;
+        if ((Math.Abs(seen.L - s.There.L) > slack || Math.Abs(seen.T - s.There.T) > slack) && s.Tries < 3) {
+            s.Tries++; s.Moved = now; Log("window " + w + " back to " + s.There.L + "," + s.There.T + " from " + seen.L + "," + seen.T);
+            SetWindowPos(w, IntPtr.Zero, s.There.L - seen.L + r.L, s.There.T - seen.T + r.T, 0, 0, 0x4015); return;
+        }
+        int width = s.There.R - s.There.L, height = s.There.B - s.There.T, x = r.R - r.L, y = r.B - r.T;
+        if ((now - s.Changed).TotalMilliseconds < 1200 || (GetWindowLong(w, -16) & 0x40000) != 0 || s.Due != DateTime.MinValue || s.Again >= 3 || Math.Max(Math.Abs(x - width), Math.Abs(y - height)) <= slack) return;
+        s.Again++; s.Want = new Point { X = x, Y = y }; s.Nudge = true; s.Due = now;
+    }
+    [DllImport("user32")] static extern bool IsIconic(IntPtr w);
+    static void Resize() {
+        lock (gate) foreach (var k in sizes.ToList()) {
+            var s = k.Value; if (!IsWindow(k.Key)) { sizes.Remove(k.Key); continue; }
+            Settle(k.Key, s);
+            if (s.Due == DateTime.MinValue || s.Due > DateTime.UtcNow || !IsWindowVisible(k.Key)) continue;
+            s.Mine = new Point { X = s.Want.X + (s.Nudge ? 4 : 0), Y = s.Want.Y }; s.Due = s.Nudge ? DateTime.UtcNow.AddMilliseconds(1200) : DateTime.MinValue; s.Nudge = false;
+            Log("window " + k.Key + " to have " + s.Mine.X + "x" + s.Mine.Y); SetWindowPos(k.Key, IntPtr.Zero, 0, 0, s.Mine.X, s.Mine.Y, 0x4016);
+        }
     }
 
     static void Consoles() {
@@ -226,7 +314,7 @@ static class Agent {
     }
     static void News(string name) {
         if (name == null) return; string[] p = name.Split('-');
-        if (p[0] == "over" || p[0] == "focus" || p[0] == "size") { var w = new IntPtr(int.Parse(p[1])); if (IsWindow(w)) { if (p[0] == "size") Fit(w, int.Parse(p[4]), int.Parse(p[5])); else if (p[0] == "over") Over(w); else if (w == over) Later(w); else Focus(w); } try { File.Delete(Path.Combine(dir, "in", name)); } catch { } }
+        if (p[0] == "over" || p[0] == "focus" || p[0] == "size") { var w = new IntPtr(int.Parse(p[1])); if (IsWindow(w)) { if (p[0] == "size") { Fit(w, int.Parse(p[4]), int.Parse(p[5])); lock (gate) Told(w, int.Parse(p[4]), int.Parse(p[5]), int.Parse(p[6].Replace('n', '-')), int.Parse(p[7].Replace('n', '-'))); } else if (p[0] == "over") Over(w); else if (w == over) Later(w); else Focus(w); } try { File.Delete(Path.Combine(dir, "in", name)); } catch { } }
         else if (name[0] != '.') wake.Set();
     }
     static bool Owns(IntPtr w, IntPtr of) { for (int i = 0; i < 9 && of != IntPtr.Zero; i++) { of = GetWindow(of, 4); if (of == w) return true; } return false; }
@@ -312,7 +400,7 @@ static class Agent {
     static void Tick() {
         // Not while requests can't be read: a new connection is better then.
         if ((DateTime.UtcNow - beat).TotalSeconds >= 5 && (DateTime.UtcNow - read).TotalSeconds < 10) { beat = DateTime.UtcNow; File.WriteAllText(Path.Combine(dir, "alive"), session + "\n"); }
-        Watch(); try { Requests(); read = DateTime.UtcNow; } catch (IOException x) { Log("requests: " + x.Message); } Consoles(); Maximize();
+        Watch(); try { Requests(); read = DateTime.UtcNow; } catch (IOException x) { Log("requests: " + x.Message); } Consoles(); Maximize(); Rise(); Resize();
         foreach (string c in blank) { IntPtr w = FindWindow(c, null); if (w != IntPtr.Zero && IsWindowVisible(w)) Blank(w); }
         // A new process belongs to what its parent belongs to.
         var live = new HashSet<int>(); IntPtr snap = CreateToolhelp32Snapshot(2, 0); var e = new Entry { Size = (uint)Marshal.SizeOf(typeof(Entry)) };
