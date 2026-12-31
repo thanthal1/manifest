@@ -71,6 +71,7 @@ static class Agent {
         slow.SetApartmentState(System.Threading.ApartmentState.STA); slow.IsBackground = true;
         SystemParametersInfo(0x2001, 0, IntPtr.Zero, 2);      // SPI_SETFOREGROUNDLOCKTIMEOUT: the person at the desktop decides
         ui = new Control(); ui.CreateControl(); var h = ui.Handle;
+        var drags = new System.Threading.Thread(Drags); drags.IsBackground = true; drags.Start();
         Log("up in session " + session); slow.Start(); Menu();
         Application.Run(); return 0;
     }
@@ -153,6 +154,27 @@ static class Agent {
             return true;
         }, IntPtr.Zero);
     }
+    // One without a title bar, like the picture a program shows while it loads, can't be dragged in Windows at all, and the program may be too
+    // busy to notice. But it's a window of its own on the desktop there, so that's asked to move it, unless there's something to press.
+    // This has a thread to itself and asks for the window itself: what else is done here can be kept waiting by a busy program. If the
+    // desktop has another one there, it leaves it alone.
+    [DllImport("user32")] static extern IntPtr WindowFromPoint(Point p);
+    static bool Bare(IntPtr w) {
+        int style = GetWindowLong(w, -16), ex = GetWindowLong(w, -20);
+        // Without a title bar, not to be resized, and not one FreeRDP shows like a menu (see Rise).
+        return w != IntPtr.Zero && IsWindowVisible(w) && (style & 0xC00000) != 0xC00000 && (style & 0x50000) == 0 && (style >= 0 || (style & 0x80000) != 0) && (ex & 0x8000080) == 0 && Array.IndexOf(light, Class(w)) < 0;
+    }
+    static void Drags() {
+        bool was = false, may = false; Point from = new Point(), p; IntPtr w = IntPtr.Zero, at = IntPtr.Zero;
+        for (;; System.Threading.Thread.Sleep(may ? 15 : 30)) try {
+            bool down = GetAsyncKeyState(1) < 0; if (!down || !GetCursorPos(out p)) { was = down; may = false; continue; }
+            if (!was) { was = true; from = p; at = WindowFromPoint(p); w = GetAncestor(at, 2); may = Bare(w) && (at == w || Class(at) == "Static"); continue; }
+            if (!may || Math.Abs(p.X - from.X) + Math.Abs(p.Y - from.Y) < 6) continue;
+            may = false; int pid; var i = new Input(); i.Size = Marshal.SizeOf(i);
+            if (GetGUIThreadInfo(GetWindowThreadProcessId(at, out pid), ref i) && (i.Capture != IntPtr.Zero || (i.Flags & 2) != 0)) continue;
+            Log("window " + w + " dragged by an empty part"); File.WriteAllText(Path.Combine(dir, "drag"), w.ToInt64() + " " + DateTime.UtcNow.Ticks + "\n");
+        } catch (Exception e) { Log("" + e); }
+    }
     static IntPtr pulled; static Point pulledFrom, stood; static int pulls;
     static IntPtr Both(Point p) { return new IntPtr((p.Y << 16) | (p.X & 0xFFFF)); }
     static void Pulled(IntPtr w, Point was) {
@@ -173,7 +195,8 @@ static class Agent {
         }); t.IsBackground = true; t.Start();
     }
     static void Moved(IntPtr hook, uint ev, IntPtr w, int obj, int child, uint thread, uint time) { if (obj == 0) lock (gate) Moved(w); }
-    static bool Times(int x, int dx, int y, int dy) { for (int i = 1; i < 5; i++) if (x == i * dx && y == i * dy) return true; return false; }
+    // It can be a pixel off, as sizes get rounded. After a small move that could be the program's own doing.
+    static bool Times(int x, int dx, int y, int dy) { int off = Math.Abs(dx) + Math.Abs(dy) >= 30 ? 2 : 0; for (int i = 1; i < 5; i++) if (Math.Abs(x - i * dx) <= off && Math.Abs(y - i * dy) <= off) return true; return false; }
     static void Moved(IntPtr w) {
         Place was; if (!places.TryGetValue(w, out was)) return;
         Place now = Look(w); int dx = now.At.X - was.At.X, dy = now.At.Y - was.At.Y, n = 0;
@@ -371,7 +394,7 @@ static class Agent {
         var above = new List<IntPtr>(); bool past = false; var pass = new HashSet<IntPtr>();
         EnumWindows(delegate(IntPtr o, IntPtr l) {
             if (o == w) past = true;
-            else if (!past && IsWindowVisible(o) && (GetWindowLong(o, -16) & 0xC00000) == 0xC00000) { if ((GetWindowLong(o, -20) & 8) != 0 || Owns(w, o)) pass.Add(o); else above.Add(o); }
+            else if (!past && IsWindowVisible(o) && ((GetWindowLong(o, -16) & 0xC00000) == 0xC00000 || Bare(o))) { if ((GetWindowLong(o, -20) & 8) != 0 || Owns(w, o)) pass.Add(o); else above.Add(o); }
             return true;
         }, IntPtr.Zero);
         above.Reverse(); foreach (var o in above) SetWindowPos(o, w, 0, 0, 0, 0, 0x4213);

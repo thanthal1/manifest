@@ -222,10 +222,11 @@ fn dpi_of_resources(text: &str) -> Option<f64> {
     text.lines().find_map(|l| l.strip_prefix("Xft.dpi:"))?.trim().parse().ok().filter(|d| *d > 0.0)
 }
 
-/// Asks to hear of mouse buttons wherever they're let go. Without that a lost one stays lost.
+/// Asks to hear of mouse buttons wherever they're pressed and let go. Without that a lost one
+/// stays lost.
 fn listen_buttons(conn: &impl Connection, root: Window) -> Result<()> {
     conn.xinput_xi_query_version(2, 2)?.reply()?;
-    let all = xinput::EventMask { deviceid: xinput::Device::ALL_MASTER.into(), mask: vec![XIEventMask::RAW_BUTTON_RELEASE] };
+    let all = xinput::EventMask { deviceid: xinput::Device::ALL_MASTER.into(), mask: vec![XIEventMask::RAW_BUTTON_PRESS | XIEventMask::RAW_BUTTON_RELEASE] };
     conn.xinput_xi_select_events(root, &[all])?.check()?;
     Ok(())
 }
@@ -240,8 +241,7 @@ fn unheard(let_go: Option<Timestamp>, left: &LeaveNotifyEvent) -> bool {
 
 /// Tells the window that the button was let go. Windows would keep it held until the next click.
 fn let_go(conn: &impl Connection, left: &LeaveNotifyEvent) -> Result<()> {
-    let class = conn.get_property(false, left.event, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)?;
-    if class.reply().ok().and_then(|p| handle_of(&p.value)).is_none() {
+    if handle(conn, left.event)?.is_none() {
         return Ok(());
     }
     let event = ButtonReleaseEvent { response_type: BUTTON_RELEASE_EVENT, detail: 1, child: x11rb::NONE, state: left.state | KeyButMask::BUTTON1, sequence: 0, time: left.time, root: left.root, event: left.event, root_x: left.root_x, root_y: left.root_y, event_x: left.event_x, event_y: left.event_y, same_screen: true };
@@ -250,8 +250,31 @@ fn let_go(conn: &impl Connection, left: &LeaveNotifyEvent) -> Result<()> {
     Ok(())
 }
 
+/// Has the desktop drag a window from here on, as it would by a title bar. Windows doesn't get to
+/// see where the button is let go then. It's told that that was in the far corner, so that it
+/// isn't a click on the window.
+fn drag(conn: &impl Connection, root: Window, moveresize: Atom, window: Window) -> Result<()> {
+    let (at, size) = (conn.query_pointer(root)?.reply()?, conn.get_geometry(root)?.reply()?);
+    let (x, y) = (size.width as i16 - 1, size.height as i16 - 1);
+    let_go(conn, &LeaveNotifyEvent { time: x11rb::CURRENT_TIME, root, event: window, root_x: x, root_y: y, event_x: x, event_y: y, ..Default::default() })?;
+    const MOVE: u32 = 8;
+    let ask = ClientMessageEvent::new(32, window, moveresize, [at.root_x as u32, at.root_y as u32, MOVE, 1, 1]);
+    conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ask)?;
+    conn.flush()?;
+    Ok(())
+}
+
 /// How long a window keeps a size before Windows is told.
 const SETTLED: Duration = Duration::from_millis(250);
+
+/// Which window Windows wants dragged: `131372 639028...\n`, the number and when. It's there for a
+/// moment before all of that is in it. Pure.
+fn dragged_of(note: &str) -> Option<u32> {
+    note.strip_suffix('\n')?.split_once(' ')?.0.parse().ok()
+}
+
+/// How often to look whether Windows wants a window dragged, while the button is held.
+const DRAGGING: Duration = Duration::from_millis(15);
 
 /// How soon after a correction the desktop may still have seen what was there before.
 const JUST_NOW: Duration = Duration::from_millis(100);
@@ -284,6 +307,13 @@ pub fn follow(requests: &Path) -> Result<()> {
         let _ = listen_buttons(&conn, root);
     }
     let mut released: Option<Timestamp> = None;
+    let moveresize = conn.intern_atom(false, b"_NET_WM_MOVERESIZE")?.reply()?.atom;
+    // Where Windows says which window is being dragged by a part with nothing in it.
+    let dragged = requests.with_file_name("drag");
+    // What that said when the button was pressed, so what's about an earlier time.
+    let mut noted = String::new();
+    // The window the pointer is over, and the one the button is held on.
+    let (mut under, mut held): (Option<Window>, Option<Window>) = (None, None);
     let mut shown: HashMap<Window, Shown> = HashMap::new();
     let mut count = 0u64;
     let mut sizes: HashMap<Window, Instant> = HashMap::new();
@@ -300,7 +330,14 @@ pub fn follow(requests: &Path) -> Result<()> {
             let (Ok(size), Ok(at)) = (size.reply(), at.reply()) else { continue };
             tell(&conn, requests, "size", window, &place(size.width, size.height, at.dst_x, at.dst_y), &mut count)?;
         }
-        let wait = if sizes.is_empty() { Duration::from_secs(3600) } else { SETTLED / 5 };
+        if let (Some(window), Ok(note)) = (held, std::fs::read_to_string(&dragged)) {
+            if note != noted && dragged_of(&note).is_some() && dragged_of(&note) == handle(&conn, window)? {
+                held = None;
+                // It can be gone by now.
+                let _ = drag(&conn, root, moveresize, window);
+            }
+        }
+        let wait = if held.is_some() { DRAGGING } else if sizes.is_empty() { Duration::from_secs(3600) } else { SETTLED / 5 };
         match next_event(&conn, wait)? {
             Some(Event::CreateNotify(e)) if !e.override_redirect => {
                 listen(&conn, e.window);
@@ -338,15 +375,24 @@ pub fn follow(requests: &Path) -> Result<()> {
             }
             Some(Event::DestroyNotify(e)) => {
                 owner = owner.filter(|w| *w != e.window);
+                under = under.filter(|w| *w != e.window);
                 sizes.remove(&e.window);
                 shown.remove(&e.window);
             }
-            Some(Event::XinputRawButtonRelease(e)) if e.detail == 1 => released = Some(e.time),
+            Some(Event::XinputRawButtonPress(e)) if e.detail == 1 => {
+                noted = std::fs::read_to_string(&dragged).unwrap_or_default();
+                held = under;
+            }
+            Some(Event::XinputRawButtonRelease(e)) if e.detail == 1 => {
+                released = Some(e.time);
+                held = None;
+            }
             Some(Event::LeaveNotify(e)) if unheard(released, &e) => {
                 released = None;
                 let_go(&conn, &e)?
             }
             Some(Event::EnterNotify(e)) if e.mode != NotifyMode::GRAB && e.detail != NotifyDetail::INFERIOR => {
+                under = Some(e.event);
                 tell(&conn, requests, "over", e.event, "", &mut count)?
             }
             Some(Event::FocusIn(e))
@@ -364,11 +410,15 @@ pub fn follow(requests: &Path) -> Result<()> {
     }
 }
 
+/// The number Windows knows it by, if it's one of its own and still there.
+fn handle(conn: &impl Connection, window: Window) -> Result<Option<u32>> {
+    let class = conn.get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)?;
+    Ok(class.reply().ok().and_then(|p| handle_of(&p.value)))
+}
+
 /// Leaves a note about a window for Windows, if it's one of its own.
 fn tell(conn: &impl Connection, requests: &Path, what: &str, window: Window, more: &str, count: &mut u64) -> Result<()> {
-    let class = conn.get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)?;
-    // The window can be gone by now.
-    let Some(handle) = class.reply().ok().and_then(|p| handle_of(&p.value)) else { return Ok(()) };
+    let Some(handle) = handle(conn, window)? else { return Ok(()) };
     *count += 1;
     let _ = std::fs::write(requests.join(format!("{what}-{handle}-{}-{count}{more}", std::process::id())), b"");
     Ok(())
@@ -420,6 +470,14 @@ mod tests {
         assert!(unheard(Some(u32::MAX), &left(1, NotifyDetail::ANCESTOR, none)));
         for (at, other) in [(Some(500), left(514, NotifyDetail::ANCESTOR, none)), (Some(500), left(499, NotifyDetail::ANCESTOR, none)), (Some(500), left(500, NotifyDetail::ANCESTOR, held)), (Some(500), left(500, NotifyDetail::NONLINEAR, none)), (None, left(500, NotifyDetail::ANCESTOR, none))] {
             assert!(!unheard(at, &other));
+        }
+    }
+
+    #[test]
+    fn a_note_about_a_drag_counts_once_its_whole() {
+        assert_eq!(dragged_of("131372 639028\n"), Some(131372));
+        for part in ["", "1313", "131372 639028", "131372\n", "x 1\n"] {
+            assert_eq!(dragged_of(part), None);
         }
     }
 
