@@ -742,10 +742,10 @@ case "$MOS_FILE" in
     # strata-install offers to add the matching stratum itself.
     MOS_TOOL=strata-install;  MOS_WHAT="Linux package support"; MOS_SETUP="" ;;
   *.exe|*.msi|*.EXE|*.MSI)
-    # windows-install installs Wine on demand and asks before it commits.
+    # windows-install asks what to use, and installs that on demand.
     # MOS_OWN_UI: it draws its own dialogs and then hands over to a real Windows
     # installer window, so it must NOT be wrapped in a progress dialog (see below).
-    MOS_TOOL=windows-install; MOS_WHAT="Windows app support (Wine)"; MOS_SETUP="manifest windows-setup"
+    MOS_TOOL=windows-install; MOS_WHAT="Windows app support"; MOS_SETUP="manifest windows-setup"
     MOS_OWN_UI=1 ;;
   *) echo "manifest-install-gui: don't know how to install '$MOS_FILE'" >&2; exit 1 ;;
 esac
@@ -832,7 +832,7 @@ $(tail -n 3 "$MOS_TMP/log" 2>/dev/null)"
   fi
   if [ -n "$MOS_OWN_UI" ]; then
     # No progress dialog for a tool that talks to the user itself. windows-install
-    # asks Wine-or-VM in its own dialog and then hands over to the program's real
+    # asks what to use in its own dialog and then hands over to the program's real
     # installer window, which can be up for as long as the user wants -- there is
     # no moment a wrapper could call "finished", so an "Opening ..." window on top
     # of it is a window nothing ever closes. Report the outcome and get out of the
@@ -931,13 +931,13 @@ fn mime_xml() -> &'static str {
      </mime-info>\n"
 }
 
-/// The "Install with Wine" handler for `.exe`/`.msi`. Like the others it Execs
+/// The "Open Windows app" handler for `.exe`/`.msi`. Like the others it Execs
 /// the shared GUI wrapper, so it works with or without a terminal.
 fn windows_handler_desktop() -> &'static str {
     "[Desktop Entry]\n\
      Type=Application\n\
-     Name=Install with Wine (Windows app)\n\
-     Comment=Run or install a Windows program using Wine\n\
+     Name=Open Windows app\n\
+     Comment=Run or install a Windows program\n\
      Exec=/usr/local/bin/manifest-install-gui %f\n\
      TryExec=/usr/local/bin/manifest-install-gui\n\
      Icon=wine\n\

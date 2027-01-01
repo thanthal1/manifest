@@ -149,8 +149,8 @@ pub struct Manifest {
     pub android: Option<Android>,
 
     /// Windows applications (Phase 6, `docs/strata-design.md` §14). Tiered:
-    /// `wine` runs an app directly with no VM (the cheap default); the VM tiers
-    /// are design-only so far. Each app is checked against the compatibility
+    /// `wine` runs an app directly with no VM (the cheap default), `proton` is for
+    /// games, and `vm` for what neither can run. Each app is checked against the compatibility
     /// oracle first, so a Wine-hostile app is flagged rather than silently
     /// half-installed. See [`crate::windows`].
     pub windows: Option<Windows>,
@@ -525,9 +525,8 @@ impl Android {
     }
 }
 
-/// Windows-application support. v1 implements the **wine** tier only; the
-/// `vm-rdp`/`vm-vfio` tiers are designed but not built (`docs/strata-design.md`
-/// §14), so an app the oracle says needs a VM is reported, not silently run.
+/// Windows-application support. Apps for `wine` and `proton` are installed. One for `vm`
+/// is only named, since setting that up takes a whole Windows (`manifest windows-vm`).
 #[derive(Debug, Default, Deserialize)]
 pub struct Windows {
     /// Windows apps to install and expose.
@@ -642,9 +641,8 @@ pub struct WindowsApp {
     #[serde(default)]
     pub installer: Option<String>,
 
-    /// Which backend to use: `wine` (default when the oracle allows it), or
-    /// `vm-rdp`/`vm-vfio` (designed, not yet implemented). Omit for `auto` —
-    /// the oracle decides.
+    /// What runs it: `wine`, `proton` or `vm`. Omit for `auto`: Proton for what looks
+    /// like a game, and Wine for the rest. `vm-rdp` and `vm-vfio` mean `vm` too.
     #[serde(default)]
     pub tier: Option<String>,
 
@@ -660,6 +658,15 @@ pub struct WindowsApp {
     /// Windows version the prefix reports (`win10`, `win7`, …).
     #[serde(default)]
     pub windows_version: Option<String>,
+
+    /// Which Proton, such as `GE-Proton11-1`. Omit for the newest GE-Proton, which
+    /// updates itself. Pin it for a setup that has to stay the same.
+    #[serde(default)]
+    pub proton_version: Option<String>,
+
+    /// What umu's database calls this game (`umu-dauntless`), for the fixes it has.
+    #[serde(default)]
+    pub game_id: Option<String>,
 
     /// Skip the compatibility oracle's verdict and install anyway. For when you
     /// know better than the knowledge base — it still prints what it found.
@@ -1286,6 +1293,23 @@ impl Manifest {
                 );
             }
         }
+        for app in self.windows.iter().flat_map(|w| &w.apps) {
+            app.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl WindowsApp {
+    fn validate(&self) -> Result<()> {
+        if let Some(tier) = self.tier.as_deref().filter(|t| *t != "auto" && crate::wincompat::Tier::named(t).is_none()) {
+            anyhow::bail!("Windows app `{}`: unknown tier `{tier}` (expected `wine`, `proton`, `vm` or `auto`)", self.name);
+        }
+        for (field, value) in [("proton_version", &self.proton_version), ("game_id", &self.game_id)] {
+            if let Some(value) = value.as_deref().filter(|v| !crate::proton::fine(v)) {
+                anyhow::bail!("Windows app `{}`: `{field}` can't be `{value}`: it's a name of letters, digits, `-`, `_` and `.`", self.name);
+            }
+        }
         Ok(())
     }
 }
@@ -1305,6 +1329,19 @@ mod tests {
         // Empty (e.g. an unresolved token that fell through) → none, not an error.
         assert_eq!(scale_of(r#"{"schema_version":"1.0.0","display":{"scale":""}}"#), None);
         assert_eq!(scale_of(r#"{"schema_version":"1.0.0"}"#), None);
+    }
+
+    #[test]
+    fn a_windows_app_says_what_runs_it() {
+        let read = |app: &str| Manifest::from_str(&format!(r#"{{"schema_version":"1.0.0","windows":{{"apps":[{{"name":"Fun",{app}}}]}}}}"#));
+        for good in ["wine", "proton", "vm", "vm-rdp", "vm-vfio", "auto"] {
+            read(&format!(r#""tier":"{good}""#)).unwrap();
+        }
+        read(r#""tier":"proton","proton_version":"GE-Proton11-1","game_id":"umu-dauntless""#).unwrap();
+        for bad in [r#""tier":"bottles""#, r#""proton_version":"$(id)""#, r#""game_id":"a b""#] {
+            let e = read(bad).unwrap_err().to_string();
+            assert!(e.contains("Fun"), "{e}");
+        }
     }
 
     #[test]

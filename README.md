@@ -29,7 +29,7 @@ is changed.
 Beyond the host's own packages, a manifest can also declare **foreign
 software**: a `strata` block runs **Debian/Ubuntu/Fedora/Alpine** apps beside
 the host's, an `android` block runs **Android apps via Waydroid**, and a
-`windows` block runs **Windows apps** under Wine or, for what Wine can't run, in
+`windows` block runs **Windows apps** under Wine or Proton or, for what those can't run, in
 a Windows VM whose apps show up as ordinary windows. All of them launch from your
 normal menu. See [Foreign software](#foreign-software-run-non-arch-apps) below
 and [HANDOFF.md](https://github.com/thanthal1/manifest-os/blob/main/HANDOFF.md) for the full map and what's verified.
@@ -794,39 +794,79 @@ an exact image instead of "newest at install time", pin `system_channel` and
 
 ### Windows apps
 
-Two tiers, picked per app. A compatibility check tells you up front which one
-an app needs, before you spend twenty minutes on an install that can't work.
+Three tiers, picked per app: Wine for tools, Proton for games, and a real Windows for
+what neither can run.
 
 ```json
 "windows": {
   "winetricks": ["corefonts"],
   "apps": [
     { "name": "Notepad++", "installer": "https://…/npp.installer.x64.exe",
-      "exe": "Program Files/Notepad++/notepad++.exe" }
+      "exe": "Program Files/Notepad++/notepad++.exe" },
+    { "name": "Some Game", "installer": "/home/me/setup.exe", "tier": "proton",
+      "proton_version": "GE-Proton11-19", "exe": "Some Game/game.exe" }
   ],
   "vm": { "version": "11", "ram": "8G", "cpus": 4, "idle_minutes": 30 }
 }
 ```
 
-**Wine** is for small Windows tools, with no VM.
-- Each app gets its own prefix (`~/.local/share/manifest-os/wine/<app>`), so
-  one app's tweaks can't break another.
+- `tier` is `wine`, `proton`, `vm` or `auto`. Without one it's Proton for what looks
+  like a game, and Wine for the rest. That never depends on how an app went on this
+  computer, so a manifest does the same everywhere.
+- An app for the `vm` isn't installed by the manifest. You're told to open its
+  installer in the VM.
+- Each app gets its own prefix (`~/.local/share/manifest-os/wine/<app>` or
+  `…/proton/<app>`), so one app's tweaks can't break another. One that Wine made is
+  never opened with Proton, or the other way around.
 - Per app: `winetricks` verbs, a `windows_version` (`win10`, `win7`…), and the
   `exe` that the menu launcher opens.
-- Double-clicking an `.exe` or `.msi` offers to install it (`windows-install`).
+
+**Wine** is for small Windows tools, with no VM.
 - The first time, `manifest windows-setup` installs Wine and what apps need.
 - It's the base's own Wine. Debian's runs 64-bit programs only, and most installers
   are 32-bit, so there the engine also switches on the `i386` architecture and
   installs `wine32`.
 
+**Proton** is Valve's Wine with what games need, and Steam isn't needed for it.
+- [umu](https://github.com/Open-Wine-Components/umu-launcher) starts it.
+  `manifest windows-setup --proton` installs that, checked against a known checksum.
+- With the first app, umu downloads GE-Proton and the container it runs in: about
+  1 GB, and 2.5 GB on disk, for each user.
+- GE-Proton updates itself. `proton_version` keeps an app on one release.
+- `game_id` is the game's name in [umu's database](https://umu.openwinecomponents.org/),
+  for the fixes it has there.
+
+**Opening an `.exe` or `.msi`** asks once what to use, with the best guess first
+(`windows-install`).
+- The guess comes from what the file is, and from how it or another version of it went
+  before. One that worked opens the same way again, without a question.
+- If it fails, you see why, and the next best is one click away. When a known library
+  is missing, so is adding that.
+- What a program prints is in `~/.local/state/manifest-os/windows/`.
+- `manifest compat` lists how apps went, `manifest compat check <file>` says what it
+  would recommend and why, and `manifest compat forget` clears the list.
+
+**Sharing how apps went** is off until you turn it on. You're asked once, the first time
+an app fails, or use `manifest compat share on`.
+- Sent to manifestengine.org for each app you open from then on: its name and version as
+  its maker wrote it, the file's checksum, whether Wine or Proton ran it and which
+  version, whether it worked or what was missing, your distro, and the day.
+- Never sent: names of files or folders, your name, or anything that identifies the
+  computer. An app that doesn't say its own name isn't sent at all.
+- You get the list of what others found, whole, so the site doesn't learn which app you
+  have. It can change what's recommended, but never makes something open unasked.
+
 **The compatibility check** recognizes what Wine structurally can't run:
 kernel anti-cheat, kernel drivers, Store (MSIX/APPX) packages, hardware licence
 dongles and heavy CAD.
 - It matches the app's name against a knowledge base, and scans the installer
-  for telltale strings such as `EasyAntiCheat`, `vgk.sys` and `HASP`.
-- It always says why. `"force": true` installs anyway.
+  for telltale strings such as `vgk.sys` and `HASP`.
+- EasyAntiCheat and BattlEye work under Proton in games whose developer allows it, so
+  those are worth a try there.
+- It always says why. `"force": true` installs anyway, and so does naming a `tier`.
 
-**The Windows VM** is for everything else: CAD, anti-cheat, Store apps.
+**The Windows VM** is for everything else: CAD, drivers, Store apps. Some anti-cheat
+refuses to run in a VM too.
 - Windows runs in a container (dockur/windows installs it unattended), and FreeRDP
   shows each window of an app as its own window on your desktop. No Windows
   desktop, no taskbar, no sign-in screen, and nothing that starts by itself.
@@ -855,7 +895,8 @@ dongles and heavy CAD.
   generated and kept with 0600 permissions, and setup asks for the key. The
   marketplace scanner flags both.
 
-> Both tiers are verified on real hardware, the VM tier with Docker on niri. It
+> Wine and the VM are verified on real hardware, the VM tier with Docker on niri. Proton
+> has so far only been tried in WSL, with small test programs. It
 > needs an X display, which on niri is xwayland-satellite.
 
 **Update everything at once** — one command refreshes every source:
@@ -884,7 +925,7 @@ software is one prompt away:
   `waydroid` and Android is set up (`manifest android`).
 - Open a `.deb` or `.rpm` and it installs into the matching stratum. An `.apk`
   (or an APKMirror `.apkm`/`.apks`/`.xapk` bundle) installs into Android, and
-  an `.exe` or `.msi` into Wine.
+  an `.exe` or `.msi` asks whether to use Wine, Proton or the Windows VM.
 - Opened from a menu or file manager, with no terminal to type a password
   into, the install asks for it graphically instead.
 
@@ -1389,7 +1430,8 @@ manifest desktops | kernels                # list supported desktops/WMs / kerne
 manifest strata add <distro> [--expose …]  # add a Debian/Ubuntu/Fedora/Alpine/Arch stratum
 manifest paru                              # install the paru AUR helper
 manifest android                           # set up Android apps via Waydroid
-manifest windows-setup                     # install Wine and what Windows apps need
+manifest windows-setup [--proton]          # install Wine and what Windows apps need, or what runs Proton
+manifest compat [check <file> | share [on|off] | forget]   # how Windows apps went, and what to try one in
 manifest windows-vm [--link] [--debloat] [--file m.json]   # set up the Windows VM tier
 ```
 

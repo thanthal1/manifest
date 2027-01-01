@@ -796,10 +796,15 @@ guest) vs. a chroot's near-zero cost; and a hard hardware dependency for GPU app
 | Tier | Mechanism | Good for | Not for |
 |---|---|---|---|
 | **wine** | Wine/CrossOver, no VM | small, well-supported Windows tools | SolidWorks (Wine-hostile) |
+| **proton** | GE-Proton through umu, no VM and no Steam | games and their launchers | the same as Wine |
 | **vm-rdp** | Windows VM + FreeRDP RemoteApp, virtio GPU | most apps; office/eng tools | GPU-heavy 3D |
 | **vm-vfio** | VM + **GPU passthrough** + Looking Glass | SolidWorks, CAD, GPU compute | machines without IOMMU + a spare GPU |
 
-The engine picks (or the manifest pins) a tier. `wine` is the cheap default where
+The engine picks (or the manifest pins) a tier. For a manifest's own apps the pick depends
+only on the app; for a file someone opens, also on how it went before
+([`src/outcomes.rs`](../src/outcomes.rs)) and, for those who share that, on how it went
+for others. Bottles isn't one of them: it's Wine too, each app has a prefix of its own
+here already, and its makers only support their Flatpak. `wine` is the cheap default where
 it works; `vm-vfio` is the CAD path.
 
 ### 14.3 GPU passthrough — the hard part, and the actual novel feature
