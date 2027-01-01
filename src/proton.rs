@@ -109,6 +109,17 @@ pub fn wanted(version: Option<&str>) -> bool {
     pinned(version).is_some() && folder(version).is_none()
 }
 
+/// Whether the first thing that runs has to wait for the big download: there's no Proton
+/// yet, or not the pinned one.
+pub fn downloads(version: Option<&str>) -> bool {
+    let Some(home) = std::env::var_os("HOME") else { return true };
+    let any = || {
+        let all = std::fs::read_dir(PathBuf::from(home).join(PROTONS)).into_iter().flatten().flatten();
+        all.filter(|d| d.file_name().to_string_lossy().starts_with(NEWEST)).any(|d| d.path().join("proton").exists())
+    };
+    wanted(version) || (pinned(version).is_none() && !any())
+}
+
 /// What stopped umu itself, when something did. It ends with 0 then, as if all went well,
 /// and the program was never started. Pure — unit-tested.
 pub fn broke(log: &str) -> Option<String> {
@@ -138,16 +149,20 @@ pub fn used_in(prefix: &Path) -> Option<String> {
 pub fn command(prefix: &Path, version: Option<&str>, game: Option<&str>) -> Command {
     let mut c = Command::new(umu_run().unwrap_or_else(|| UMU_RUN.into()));
     c.env("WINEPREFIX", prefix).env("PROTONPATH", folder(version).map_or_else(|| version.unwrap_or(NEWEST).into(), PathBuf::into_os_string)).env("GAMEID", game.unwrap_or(NO_GAME));
-    // By default it first waits for everything in the prefix to end. With another app of
-    // it open, that's for ever.
+    // By default it first waits for everything in the prefix to end, and `run` does that
+    // after the app. With another app of it open, that's for ever, and nobody would hear
+    // that this one failed.
     if in_use(prefix) {
-        c.env("PROTON_VERB", "run");
+        c.env("PROTON_VERB", "runinprefix");
+        // What the other two do by themselves when there's no Steam.
+        let own = std::env::var("WINEDLLOVERRIDES").unwrap_or_default();
+        c.env("WINEDLLOVERRIDES", if own.is_empty() { "lsteamclient=d".into() } else { format!("{own};lsteamclient=d") });
     }
     c
 }
 
 /// Whether something runs in this prefix.
-fn in_use(prefix: &Path) -> bool {
+pub fn in_use(prefix: &Path) -> bool {
     let Ok(processes) = std::fs::read_dir("/proc") else { return false };
     let ours = format!("WINEPREFIX={}", prefix.display());
     processes.flatten().any(|p| {

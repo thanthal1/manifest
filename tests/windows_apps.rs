@@ -219,3 +219,52 @@ fn the_menu_opens_apps_in_their_own_prefix() {
     assert_eq!(home.read("asked"), "");
     assert_eq!(home.manifest(&["__winrun", "gone", "x.exe"], "").status.code(), Some(1));
 }
+
+#[test]
+fn a_second_app_in_a_prefix_doesnt_wait_for_the_first() {
+    let proton = format!("echo \"$PROTON_VERB $WINEDLLOVERRIDES\" >> \"$HOME/how\"; [ ! -e \"$HOME/missing\" ] || {{ {MISSING}; }}; exit 3");
+    let home = Home::new("second", "", &proton, &["Don't share", "Add it"]);
+    let prefix = home.0.join(".local/share/manifest-os/proton/fun");
+    fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    for made in ["system.reg", "drive_c/a.exe"] {
+        fs::write(prefix.join(made), "MZ").unwrap();
+    }
+    let run = || home.manifest(&["__winrun", "--tier", "proton", "fun", "a.exe"], "").status.code();
+    assert_eq!(run(), Some(3));
+    // As Proton's own looks from outside: a name, and the prefix with one folder more.
+    home.program("wineserver", "read line");
+    let mut first = Command::new(home.0.join("bin/wineserver")).env("WINEPREFIX", prefix.join("pfx/")).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let named = format!("/proc/{}/comm", first.id());
+    while fs::read_to_string(&named).unwrap().trim() != "wineserver" {
+        std::thread::yield_now();
+    }
+    assert_eq!(run(), Some(3));
+    // What's missing can't be added now, and that's said.
+    fs::write(home.0.join("missing"), "").unwrap();
+    assert_eq!(run(), Some(53));
+    assert!(home.read("shown").contains("still open") && !home.read("ran").contains("winetricks"), "{}", home.read("shown"));
+    first.kill().unwrap();
+    first.wait().unwrap();
+    assert_eq!(home.read("how"), " \nruninprefix lsteamclient=d\nruninprefix lsteamclient=d\n");
+}
+
+#[test]
+fn the_big_download_is_only_announced_when_there_is_one() {
+    let home = Home::new("announce", "", "exit 0", &[]);
+    let fun = home.0.join(".local/share/manifest-os/proton/fun");
+    fs::create_dir_all(fun.join("drive_c")).unwrap();
+    fs::write(fun.join("drive_c/a.exe"), "MZ").unwrap();
+    let said = |more: &[&str]| {
+        let _ = fs::remove_file(fun.join("system.reg"));
+        let args = [&["__winrun", "--tier", "proton"], more, &["fun", "a.exe"]].concat();
+        String::from_utf8(home.manifest(&args, "").stdout).unwrap()
+    };
+    assert!(said(&[]).contains("1 GB"));
+    let there = home.0.join(".local/share/Steam/compatibilitytools.d/GE-Proton11-20-x86_64");
+    fs::create_dir_all(&there).unwrap();
+    fs::write(there.join("proton"), "").unwrap();
+    for how in [&[][..], &["--proton-version", "GE-Proton11-20"]] {
+        let said = said(how);
+        assert!(said.contains("Getting Proton ready for this app") && !said.contains("1 GB"), "{said}");
+    }
+}

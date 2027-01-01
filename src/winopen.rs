@@ -106,6 +106,10 @@ impl Place {
     /// Adds what winetricks calls `verb`.
     fn add(&self, verb: &str) -> Result<()> {
         let done = if self.tier == Tier::Proton {
+            // It would wait for that with nothing to see.
+            if proton::in_use(&self.prefix()) {
+                bail!("Something of this app is still open. Close that first, and then try again: {verb} can only be added when nothing of it runs.");
+            }
             self.run(&[OsStr::new("winetricks"), OsStr::new("-q"), OsStr::new(verb)])?.code == Some(0)
         } else {
             let line = format!("{} -q {} >/dev/null 2>&1", windows::WINETRICKS, quote(verb));
@@ -403,10 +407,11 @@ fn set_up(place: &Place) -> Result<()> {
         let _window = busy(&format!("Installing {}. This can take a few minutes.", place.tier.label()));
         windows::setup(place.tier == Tier::Proton, &Ctx::new(false))?;
     }
-    let download = place.tier == Tier::Proton && proton::wanted(place.proton.as_deref());
+    let download = place.tier == Tier::Proton && proton::downloads(place.proton.as_deref());
     let _window = (download || !place.prefix().join("system.reg").exists()).then(|| {
         busy(match place.tier {
-            Tier::Proton => "Getting Proton ready. The first time, it downloads about 1 GB, which can take a while.",
+            Tier::Proton if download => "Getting Proton ready. The first time, it downloads about 1 GB, which can take a while.",
+            Tier::Proton => "Getting Proton ready for this app...",
             _ => "Getting Wine ready for this app...",
         })
     });

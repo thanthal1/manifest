@@ -833,6 +833,8 @@ what neither can run.
 - With the first app, umu downloads GE-Proton and the container it runs in: about
   1 GB, and 2.5 GB on disk, for each user.
 - GE-Proton updates itself. `proton_version` keeps an app on one release.
+- Close an app before you add a missing library to it: winetricks needs its prefix to
+  itself.
 - `game_id` is the game's name in [umu's database](https://umu.openwinecomponents.org/),
   for the fixes it has there.
 
@@ -896,8 +898,8 @@ refuses to run in a VM too.
   marketplace scanner flags both.
 
 > Wine and the VM are verified on real hardware, the VM tier with Docker on niri. Proton
-> has so far only been tried in WSL, with small test programs. It
-> needs an X display, which on niri is xwayland-satellite.
+> is too (GE-Proton11-20 on Intel graphics, with niri), but only with small test programs:
+> no real game yet. It needs an X display, which on niri is xwayland-satellite.
 
 **Update everything at once** — one command refreshes every source:
 
