@@ -13,7 +13,7 @@ use manifest::exec::Ctx;
 use manifest::manifest::Manifest;
 use manifest::{
     android, brl, desktop, diff, export, follow, history, install, kernel, load, lookup, pacman, pkglock, restore, secureboot, strata, system,
-    survey, update, winapps, wincompat, windows as winapps_wine,
+    survey, outcomes, update, winapps, wincompat, windows as winapps_wine, winopen,
 };
 use std::path::PathBuf;
 
@@ -35,6 +35,19 @@ enum Winlink {
     Serve,
     /// Open this path inside Windows, and wait until it's closed.
     Open { path: String },
+}
+
+#[derive(Subcommand)]
+enum Compat {
+    /// What to try a Windows program or installer in, and why. Runs nothing.
+    Check { file: PathBuf },
+    /// Whether how apps go here is shared with others: `on`, `off`, or what is sent.
+    Share {
+        #[arg(value_parser = ["on", "off"])]
+        to: Option<String>,
+    },
+    /// Forget how Windows apps went here.
+    Forget,
 }
 
 #[derive(Subcommand)]
@@ -129,7 +142,16 @@ enum Command {
     Android,
     /// Install Wine and the bits a Windows app needs. Run on demand the first
     /// time you open a Windows program — you don't need to run it yourself.
-    WindowsSetup,
+    WindowsSetup {
+        /// What runs Proton, for games, and not Wine.
+        #[arg(long)]
+        proton: bool,
+    },
+    /// How Windows apps went on this computer, and what to try one in.
+    Compat {
+        #[command(subcommand)]
+        what: Option<Compat>,
+    },
     /// Set up the **Windows VM tier** for apps Wine can't run (CAD, kernel
     /// anti-cheat, Store apps): a real Windows in a container, with individual
     /// apps shown as normal windows via WinApps + FreeRDP. Long-running — it
@@ -161,13 +183,23 @@ enum Command {
         #[command(subcommand)]
         what: Winlink,
     },
-    /// (internal) Compatibility hint for a Windows app, as `<verdict>|<reasons>`.
-    /// Used by `windows-install` to decide whether to warn before installing;
-    /// name matching is fuzzy, so it's advice, never a gate.
-    #[command(name = "__wincheck", hide = true)]
-    WinCheck {
-        /// App name or a path to an installer .exe/.msi.
-        app: String,
+    /// (internal) Open a Windows program or installer: what `windows-install` runs.
+    #[command(name = "__winopen", hide = true)]
+    WinOpen { file: PathBuf },
+    /// (internal) Open an installed Windows app: what `windows-app` runs.
+    #[command(name = "__winrun", hide = true)]
+    WinRun {
+        #[arg(long, default_value = "wine")]
+        tier: String,
+        #[arg(long)]
+        proton_version: Option<String>,
+        #[arg(long)]
+        game_id: Option<String>,
+        slug: String,
+        /// Its path on C:.
+        program: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// Update everything, everywhere: the Arch host (repos + AUR), every foreign
     /// stratum via its own package manager (apt/dnf/apk), Bedrock Linux, Flatpak
@@ -563,10 +595,10 @@ fn run() -> Result<()> {
             manifest::renew::after_update(&ctx);
             Ok(())
         }
-        Command::WindowsSetup => {
+        Command::WindowsSetup { proton } => {
             refuse_if_run_via_sudo("windows-setup")?;
             let ctx = Ctx::new(false);
-            winapps_wine::setup(&ctx)
+            winapps_wine::setup(proton, &ctx)
         }
         Command::WinvmApps => {
             let n = winapps::refresh_app_launchers()?;
@@ -601,34 +633,16 @@ fn run() -> Result<()> {
             };
             winapps::setup(&vm, &ctx)
         }
-        Command::WinCheck { app } => {
-            let is_path = std::path::Path::new(&app).exists();
-            let name = if is_path {
-                std::path::Path::new(&app)
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| app.clone())
-            } else {
-                app.clone()
+        Command::WinOpen { file } => std::process::exit(winopen::open(&file)?),
+        Command::WinRun { tier, proton_version, game_id, slug, program, args } => {
+            let tier = match wincompat::Tier::named(&tier) {
+                Some(tier) if tier != wincompat::Tier::Vm => tier,
+                _ => anyhow::bail!("unknown tier `{tier}` (expected `wine` or `proton`)"),
             };
-            let base = wincompat::assess(&name, Some(&app));
-            let a = if is_path {
-                wincompat::read_head(&app, 4 << 20)
-                    .map(|b| wincompat::assess_bytes(&base, &b))
-                    .unwrap_or(base)
-            } else {
-                base
-            };
-            // Machine-readable for the shell script: "<verdict>|<reasons>".
-            let v = match a.verdict {
-                wincompat::Verdict::Works => "works",
-                wincompat::Verdict::Likely => "likely",
-                wincompat::Verdict::Risky => "risky",
-                wincompat::Verdict::Blocked => "blocked",
-            };
-            println!("{v}|{}", a.reasons.join("; "));
-            Ok(())
+            let place = winopen::Place { tier, slug, proton: proton_version, game: game_id };
+            std::process::exit(winopen::launch(&place, &program, &args)?)
         }
+        Command::Compat { what } => compat(what),
         Command::Script { name } => {
             let body = match name.as_str() {
                 "android-install" => android::installer_script(manifest::base::Base::here()),
@@ -1074,4 +1088,46 @@ fn load_manifest(
 /// it, so recording one over a real manifest would lose them.
 fn system_manifest() -> Result<serde_json::Value> {
     Ok(serde_json::from_str(&history::with_changes()?.0)?)
+}
+
+fn compat(what: Option<Compat>) -> Result<()> {
+    match what {
+        None => {
+            let all = outcomes::all();
+            if all.is_empty() {
+                println!("No Windows app has been opened here yet.");
+            }
+            for o in &all {
+                let how = match &o.why {
+                    _ if o.worked => "worked".to_string(),
+                    Some(why) => format!("didn't work: {}", why.text()),
+                    None => "didn't work".to_string(),
+                };
+                println!("{}  {} with {} ({}): {how}", o.day, o.app, o.tier.label(), o.runner);
+            }
+            println!("\nSharing is {}.", if outcomes::sharing() == Some(true) { "on" } else { "off" });
+        }
+        Some(Compat::Check { file }) => {
+            let (app, a) = winopen::look(&file)?;
+            let advice = winopen::advice(&app, &a);
+            println!("{}: try {}", app.name(), advice.tier().label());
+            for why in a.reasons.iter().chain(&advice.why) {
+                println!("  · {why}");
+            }
+            let then: Vec<&str> = advice.order[1..].iter().map(|t| t.label()).collect();
+            println!("If that doesn't work: {}", then.join(", then "));
+        }
+        Some(Compat::Share { to: None }) => {
+            println!("{}\n\nSharing is {}.", winopen::SHARE, if outcomes::sharing() == Some(true) { "on" } else { "off" });
+        }
+        Some(Compat::Share { to: Some(to) }) => {
+            outcomes::share(to == "on")?;
+            println!("Sharing is {to}.{}", if to == "on" { " It starts with the next app. `manifest compat share` says what is sent." } else { " Nothing is sent." });
+        }
+        Some(Compat::Forget) => {
+            outcomes::forget()?;
+            println!("Forgotten.");
+        }
+    }
+    Ok(())
 }

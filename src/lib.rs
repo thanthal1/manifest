@@ -45,6 +45,7 @@ pub mod load;
 pub mod lookup;
 pub mod manifest;
 pub(crate) mod merge;
+pub mod outcomes;
 pub mod packages;
 pub mod pacman;
 pub mod pkglock;
@@ -52,6 +53,7 @@ pub mod placement;
 pub mod port;
 pub mod plugins;
 pub mod printing;
+pub mod proton;
 pub mod renew;
 pub mod repos;
 pub mod restore;
@@ -71,6 +73,7 @@ pub mod winapps;
 pub mod zypp;
 pub mod wincompat;
 pub mod windows;
+pub mod winopen;
 #[cfg(unix)]
 mod winfocus;
 #[cfg(unix)]

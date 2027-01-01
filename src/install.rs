@@ -257,11 +257,11 @@ pub(crate) fn apply(manifest: &Manifest, mode: Mode, dropped: &[diff::Dropped], 
             strata::apply(&strata, locale.as_deref(), ctx)?;
         }
 
-        // Windows apps (wine tier). After strata/Android so all the foreign-
+        // Windows apps. After strata/Android so all the foreign-
         // software steps sit together. Blocked apps are reported, not installed.
         if let Some(w) = &manifest.windows {
             if !w.is_empty() {
-                step("Setting up Windows apps (Wine)");
+                step("Setting up Windows apps");
                 winapps::apply(w, primary_user, ctx)?;
             }
         }
