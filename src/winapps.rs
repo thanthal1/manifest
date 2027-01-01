@@ -338,11 +338,11 @@ fn retire_winapps_step() -> &'static str {
 /// Starts Windows if it's stopped, and waits until it can be reached. Pure — unit-tested.
 fn vm_up_step() -> String {
     format!(
-        r#"{docker}{rdpready}
+        r#"{docker}{start}{rdpready}
        [ -f "{COMPOSE_DIR}/compose.yaml" ] || {{ echo "The Windows VM isn't set up yet. Set it up with: manifest windows-vm" >&2; exit 1; }}
        if [ "$(dk inspect -f '{{{{.State.Running}}}}' WinApps 2>/dev/null)" != true ]; then
          echo '  · starting Windows (it is stopped when idle)'
-         dk start WinApps >/dev/null 2>&1 || (cd "{COMPOSE_DIR}" && dk compose up -d) >/dev/null 2>&1 ||
+         start_vm >/dev/null 2>&1 ||
            {{ echo '  ! could not start the Windows container' >&2; exit 1; }}
        fi
        wait_ready 180 || {{
@@ -353,6 +353,7 @@ fn vm_up_step() -> String {
        mkdir -p "${{XDG_STATE_HOME:-$HOME/.local/state}}"
        : > "${{XDG_STATE_HOME:-$HOME/.local/state}}/windows-vm-activity""#,
         docker = docker_fn(),
+        start = start_vm_fn(),
         rdpready = rdp_ready_fn(),
     )
 }
@@ -666,6 +667,29 @@ dk() {
 "
 }
 
+/// Shell helper that starts a stopped VM. A setup from before the ports were kept to this
+/// PC answers the whole network, and an update doesn't reach its compose file. A container
+/// keeps the ports it was made with, so that one is made again: the Windows disk isn't in it.
+fn start_vm_fn() -> String {
+    // No space in the format: `sg` gets the command as one string.
+    format!(
+        r#"start_vm() {{
+         for c in "{COMPOSE_DIR}/compose.yaml" "{WINAPPS_CONF_DIR}/compose.yaml"; do
+             grep -qsE '^ *- (8006:8006|3389:3389)' "$c" &&
+                 sed -i -E 's/^( *- )(8006:8006|3389:3389)/\1127.0.0.1:\2/' "$c"
+         done
+         if grep -qs '127.0.0.1:3389:3389' "{COMPOSE_DIR}/compose.yaml"; then
+             case "$(dk inspect -f '{{{{.HostConfig.PortBindings}}}}' WinApps 2>/dev/null)" in
+                 '' | *127.0.0.1*) ;;
+                 *) dk rm WinApps >/dev/null 2>&1 && {{ (cd "{COMPOSE_DIR}" && dk compose up -d); return; }} ;;
+             esac
+         fi
+         dk start WinApps >/dev/null 2>&1 || (cd "{COMPOSE_DIR}" && dk compose up -d)
+     }}
+"#
+    )
+}
+
 /// Whether Windows is really serving RDP, and waiting until it does.
 ///
 /// A plain TCP connect to 3389 proves nothing: docker publishes that port when
@@ -777,7 +801,7 @@ VMDIR="$HOME/.local/share/manifest-os/windows-vm"
 mkdir -p "${{XDG_STATE_HOME:-$HOME/.local/state}}" 2>/dev/null
 STATE="${{XDG_STATE_HOME:-$HOME/.local/state}}"
 APPS="$HOME/.local/share/applications"
-{docker}{wipe}{ask}{setupwindow}
+{docker}{start}{wipe}{ask}{setupwindow}
 # Without a terminal nobody sees what's printed. This says how it's going, in passing.
 tell() {{
   echo "$1"
@@ -849,7 +873,7 @@ cp -f "$VMDIR/compose.yaml" "$HOME/.config/winapps/compose.yaml" 2>/dev/null || 
 state=$(dk inspect -f '{{{{.State.Running}}}}' WinApps 2>/dev/null || echo missing)
 if [ "$state" != "true" ]; then
   tell "Starting Windows. This takes a moment..."
-  dk start WinApps >/dev/null 2>&1 || (cd "$VMDIR" && dk compose up -d) || {{
+  start_vm || {{
     fail "The Windows VM could not be started."; }}
 fi
 
@@ -1003,6 +1027,7 @@ tell "Added to your apps: $name"
 exit 0
 "####,
         docker = docker_fn(),
+        start = start_vm_fn(),
         wipe = wipe_storage_fn(),
         rdpready = rdp_ready_fn(),
         ask = crate::android::ask_fn(),
@@ -1222,9 +1247,11 @@ pub fn compose_yaml(vm: &WindowsVm, password: &str) -> String {
              security_opt:\n      \
                - label=disable\n    \
              ports:\n      \
-               - 8006:8006   # web viewer (watch the install)\n      \
-               - 3389:3389/tcp   # RDP — how apps are painted onto your desktop\n      \
-               - 3389:3389/udp\n    \
+               # Only from this PC. Your home is shared with Windows, and the viewer asks\n      \
+               # for no password.\n      \
+               - 127.0.0.1:8006:8006   # web viewer (watch the install)\n      \
+               - 127.0.0.1:3389:3389/tcp   # RDP — how apps are painted onto your desktop\n      \
+               - 127.0.0.1:3389:3389/udp\n    \
              volumes:\n      \
                - {COMPOSE_DIR}/storage:/storage\n      \
                - ${{HOME}}:/shared\n\
@@ -2197,8 +2224,10 @@ mod tests {
         assert!(c.contains("PASSWORD: \"secret123\""), "{c}");
         // Needs KVM and the RDP port, or apps can't be painted onto the desktop.
         assert!(c.contains("/dev/kvm"), "{c}");
-        assert!(c.contains("3389:3389/tcp"), "{c}");
-        assert!(c.contains("8006:8006"), "web viewer: {c}");
+        // And only from this PC: the home folder is shared with Windows.
+        let ports: Vec<&str> = c.lines().filter_map(|l| l.trim().strip_prefix("- ")).filter(|l| l.contains("3389") || l.contains("8006")).collect();
+        assert!(ports.len() == 3 && ports.iter().all(|p| p.starts_with("127.0.0.1:")), "{c}");
+        assert!(c.contains("3389:3389/tcp") && c.contains("8006:8006"), "{c}");
     }
 
     #[test]
@@ -2415,7 +2444,7 @@ mod tests {
         for file in ["podman", "podman-compose", "docker", "sg", "sudo", "pgrep", "notify-send"] {
             let body = match file {
                 "podman" | "docker" => format!(
-                    "echo \"{file} $*\" >> \"$HOME/calls\"\ncase \"$*\" in\n  *Running*) echo true ;;\n  \
+                    "echo \"{file} $*\" >> \"$HOME/calls\"\ncase \"$*\" in\n  *Running*) echo true ;;\n  *PortBindings*) cat \"$HOME/ports\" ;;\n  \
                      *StartedAt*) TZ=CET-1 date -d '{up}' '+%Y-%m-%d %H:%M:%S.123456789 %z CET' ;;\nesac\n"
                 ),
                 "pgrep" => "exit 1\n".into(),
@@ -2504,6 +2533,34 @@ mod tests {
         let script = format!("{}dk start WinApps; dk compose up -d", docker_fn());
         assert_eq!(container_calls("podman", "podman", &script, "now"), ["podman start WinApps", "podman-compose up -d"]);
         assert_eq!(container_calls("docker", "docker", &script, "now"), ["docker start WinApps", "docker compose up -d"]);
+    }
+
+    /// A container keeps the ports it was made with, and no update reaches its compose file.
+    #[test]
+    fn a_setup_open_to_the_network_is_closed_when_windows_starts() {
+        let old = compose_yaml(&vm(), "p").replace("127.0.0.1:", "");
+        assert!(old.contains("- 3389:3389/udp"), "{old}");
+        let start = |compose: &str, ports: &str| {
+            format!(
+                "mkdir -p \"{COMPOSE_DIR}\"; echo '{ports}' > \"$HOME/ports\"\n\
+                 cat > \"{COMPOSE_DIR}/compose.yaml\" <<'E'\n{compose}E\ncp \"{COMPOSE_DIR}/compose.yaml\" \"{WINAPPS_CONF_DIR}/\"\n\
+                 {}{}start_vm || exit 1\nfor d in \"{COMPOSE_DIR}\" \"{WINAPPS_CONF_DIR}\"; do\n\
+                 [ \"$(grep -c '^      - 127.0.0.1:[0-9]*:' \"$d/compose.yaml\")\" = 3 ] || exit 1; done",
+                docker_fn(),
+                start_vm_fn()
+            )
+        };
+        let (open, closed) = ("map[3389/tcp:[{ 3389}] 8006/tcp:[{ 8006}]]", "map[3389/tcp:[{127.0.0.1 3389}] 8006/tcp:[{127.0.0.1 8006}]]");
+        let look = "inspect -f {{.HostConfig.PortBindings}} WinApps";
+        for (backend, compose_up) in [("docker", "docker compose up -d"), ("podman", "podman-compose up -d")] {
+            let again = [format!("{backend} {look}"), format!("{backend} rm WinApps"), compose_up.into()];
+            assert_eq!(container_calls(&format!("open-{backend}"), backend, &start(&old, open), "now"), again);
+            // Changed already, by a setup that was interrupted: the container is still the old one.
+            let new = compose_yaml(&vm(), "p");
+            assert_eq!(container_calls(&format!("half-{backend}"), backend, &start(&new, open), "now"), again);
+            let just_start = [format!("{backend} {look}"), format!("{backend} start WinApps")];
+            assert_eq!(container_calls(&format!("closed-{backend}"), backend, &start(&new, closed), "now"), just_start);
+        }
     }
 
     #[test]
