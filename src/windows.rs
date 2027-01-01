@@ -102,7 +102,9 @@ fn in_wine(app: &WindowsApp, user: Option<&str>, ctx: &Ctx) -> bool {
     }
 }
 
-fn write_launcher(ctx: &Ctx) -> Result<()> {
+/// What menu entries run. Also written where file types are: with an umu or a Wine that's
+/// there already, nothing is set up when an app is opened, and its entry needs this.
+pub(crate) fn write_launcher(ctx: &Ctx) -> Result<()> {
     ctx.write_root(LAUNCHER, launcher_script())?;
     ctx.sudo("chmod", &["0755", LAUNCHER])
 }
@@ -234,7 +236,7 @@ fn install_app(app: &WindowsApp, w: &Windows, primary_user: Option<&str>, ctx: &
         println!("    running the installer (it may open a setup window)");
         // It needs a screen, which there is none of while a disk is installed to.
         if let Err(e) = ctx.shell_as(primary_user, &run) {
-            println!("  · warning: '{}' couldn't be installed ({e:#}). Open its installer once you're logged in.", app.name);
+            println!("  · warning: '{}' couldn't be installed ({e:#}). Once you're logged in, install this manifest again.", app.name);
         }
     }
 
@@ -262,7 +264,7 @@ fn install_with_proton(app: &WindowsApp, w: &Windows, primary_user: Option<&str>
     if let Some(line) = proton_step(app, &place, &verbs(app, w)) {
         println!("    running the installer (it may open a setup window)");
         if let Err(e) = ctx.shell_as(primary_user, &line) {
-            println!("  · warning: '{}' couldn't be installed ({e:#}). Open its installer once you're logged in.", app.name);
+            println!("  · warning: '{}' couldn't be installed ({e:#}). Once you're logged in, install this manifest again.", app.name);
         }
     }
     menu_entry(app, &place, ctx)

@@ -463,7 +463,7 @@ fn finish(app: &App, place: &Place, before: &BTreeSet<PathBuf>) -> Result<i32> {
 pub fn launch(place: &Place, program: &str, args: &[String]) -> Result<i32> {
     let prefix = place.prefix();
     if !prefix.is_dir() {
-        let text = format!("There's nothing installed for '{}'. Open its installer again.", place.slug);
+        let text = format!("There's nothing installed for '{}'. Open its installer again, or install the manifest it's from again.", place.slug);
         tell(&text);
         bail!(text);
     }
@@ -587,7 +587,7 @@ fn target(link: &[u8]) -> Option<String> {
     }
     let path = if u32_at(at + 4)? >= 36 {
         let from = link.get(at.checked_add(u32_at(at + 28)? as usize)?..)?;
-        let units: Vec<u16> = from.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
+        let units: Vec<u16> = from.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|u| *u != 0).collect();
         String::from_utf16(&units).ok()?
     } else {
         let from = link.get(at.checked_add(u32_at(at + 16)? as usize)?..)?;

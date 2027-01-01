@@ -604,6 +604,7 @@ fn write_mime(ctx: &Ctx) -> Result<()> {
     // itself is NOT installed here — windows-install offers that on first use.
     ctx.write_root("/usr/local/bin/windows-install", &thin_stub("windows-install"))?;
     ctx.sudo("chmod", &["0755", "/usr/local/bin/windows-install"])?;
+    crate::windows::write_launcher(ctx)?;
     // The VM handoff target, so declining Wine always has somewhere to go — even
     // before `manifest windows-vm` has ever run. (Setting the VM up is still
     // lazy; this only makes the command exist.)
@@ -1552,6 +1553,15 @@ exit 0"#,
             assert_eq!(arm.contains("python3-venv"), base.apt(), "Debian has it apart: {base:?}");
             assert!(base == Base::Arch || !(install.contains("pacman -S ") || arm.contains("pacman -S ")), "{base:?}");
         }
+    }
+
+    /// With Wine or umu there already, opening an app sets nothing up, and then there was
+    /// an entry in the menu for a program that wasn't there.
+    #[test]
+    fn what_menu_entries_run_comes_with_the_file_types() {
+        let ctx = Ctx::planning();
+        refresh_file_handlers(&ctx).unwrap();
+        assert!(ctx.planned()["/usr/local/bin/windows-app"].contains("__winrun"));
     }
 
     #[test]

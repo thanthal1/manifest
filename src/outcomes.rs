@@ -279,7 +279,7 @@ fn report(app: &App, o: &Outcome, base: &str) -> Option<Report> {
         app: app.product.clone()?,
         sha256: o.sha256.clone(),
         tier: o.tier,
-        runner: o.runner.clone(),
+        runner: released(&o.runner).unwrap_or(o.tier.id()).into(),
         worked: o.worked,
         said: o.said,
         // A library that isn't Microsoft's can have the name of who made it.
@@ -287,6 +287,14 @@ fn report(app: &App, o: &Outcome, base: &str) -> Option<Report> {
         base: base.into(),
         day: o.day.clone(),
     })
+}
+
+/// `runner`, if it's called as a release is. One that someone made themselves has a name
+/// they gave it, and that's a folder's. Pure.
+fn released(runner: &str) -> Option<&str> {
+    let version = ["GE-Proton", "UMU-Proton-", "wine-"].iter().find_map(|name| runner.strip_prefix(name))?;
+    let plain = version.trim_end_matches("-x86_64").replace("-rc", "-");
+    (plain.starts_with(|c: char| c.is_ascii_digit()) && plain.chars().all(|c| c.is_ascii_digit() || "-.".contains(c))).then_some(runner)
 }
 
 /// Whether someone wants to share how apps go. `None` when they haven't been asked.
@@ -462,6 +470,12 @@ mod tests {
         assert!(sent.contains("7-Zip") && !sent.contains("Ada"), "{sent}");
         let unnamed = app(None, "Ada Lovelace's tool", "ab");
         assert_eq!(report(&unnamed, &outcome(&unnamed), "arch"), None);
+        // Nor is a folder's, which is what a Proton of one's own is called by.
+        let runner = |name: &str| report(&named, &Outcome { runner: name.into(), ..outcome(&named) }, "arch").unwrap().runner;
+        for known in ["wine-10.0", "wine-11.0-rc2", "GE-Proton11-19", "GE-Proton11-19-x86_64", "UMU-Proton-9.0-3.2"] {
+            assert_eq!(runner(known), known);
+        }
+        assert_eq!((runner("Adas-Own-Proton"), runner("GE-Proton11-19-ada"), runner("wine")), ("wine".into(), "wine".into(), "wine".into()));
         // All there is in one. A new one has to be in the question people are asked, and
         // in the site's privacy policy.
         let fields: Vec<String> = serde_json::to_value(report(&named, &outcome(&named), "arch")).unwrap().as_object().unwrap().keys().cloned().collect();

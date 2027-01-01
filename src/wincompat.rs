@@ -339,7 +339,7 @@ fn capital(s: &str) -> String {
 pub fn product_name(bytes: &[u8]) -> Option<String> {
     let key: Vec<u8> = "ProductName\0".bytes().flat_map(|b| [b, 0]).collect();
     let at = bytes.windows(key.len()).position(|w| w == key)? + key.len();
-    let mut units = bytes[at..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).peekable();
+    let mut units = bytes[at..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).peekable();
     // It starts at a multiple of 4 bytes.
     while units.next_if_eq(&0).is_some() {}
     let name: Vec<u16> = units.take(65).take_while(|u| *u != 0).collect();
