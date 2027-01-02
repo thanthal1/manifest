@@ -657,8 +657,12 @@ dk() {
              shift; podman-compose \"$@\"; return
          fi
          if docker \"$@\" 2>/dev/null; then return 0; fi
+         # It may have been reached and said no, as for a container that isn't there.
+         if docker version >/dev/null 2>&1; then return 1; fi
          if sg docker -c \"docker $*\" 2>/dev/null; then return 0; fi
+         if sg docker -c 'docker version' >/dev/null 2>&1; then return 1; fi
          if sudo -n docker \"$@\" 2>/dev/null; then return 0; fi
+         if sudo -n docker version >/dev/null 2>&1; then return 1; fi
          msg='Log out and back in once — your user was added to the `docker` group and a session only picks that up at login.'
          echo \"windows-vm: cannot reach docker. $msg\" >&2
          command -v notify-send >/dev/null 2>&1 && notify-send 'Windows VM' \"$msg\"
@@ -667,26 +671,43 @@ dk() {
 "
 }
 
-/// Shell helper that starts a stopped VM. A setup from before the ports were kept to this
-/// PC answers the whole network, and an update doesn't reach its compose file. A container
-/// keeps the ports it was made with, so that one is made again: the Windows disk isn't in it.
-fn start_vm_fn() -> String {
-    // No space in the format: `sg` gets the command as one string.
+/// Shell helper that closes a setup from before the ports were kept to this PC. It answers
+/// the whole network, and an update doesn't reach its compose file. A container keeps the
+/// ports it was made with, so that one goes, and the next start makes a new one: the Windows
+/// disk isn't in it. Succeeds if it took one away.
+///
+/// One that's running is in use, and stays until it has stopped. But its `restart:
+/// on-failure` is taken from it, or Docker brings it back when the computer starts.
+fn close_ports_fn() -> String {
+    // No space in the format: `sg` gets the command as one string. By its id, as another
+    // start may have put a new one in its place meanwhile.
     format!(
-        r#"start_vm() {{
+        r#"close_ports() {{
          for c in "{COMPOSE_DIR}/compose.yaml" "{WINAPPS_CONF_DIR}/compose.yaml"; do
              grep -qsE '^ *- (8006:8006|3389:3389)' "$c" &&
                  sed -i -E 's/^( *- )(8006:8006|3389:3389)/\1127.0.0.1:\2/' "$c"
          done
-         if grep -qs '127.0.0.1:3389:3389' "{COMPOSE_DIR}/compose.yaml"; then
-             case "$(dk inspect -f '{{{{.HostConfig.PortBindings}}}}' WinApps 2>/dev/null)" in
-                 '' | *127.0.0.1*) ;;
-                 *) dk rm WinApps >/dev/null 2>&1 && {{ (cd "{COMPOSE_DIR}" && dk compose up -d); return; }} ;;
-             esac
-         fi
-         dk start WinApps >/dev/null 2>&1 || (cd "{COMPOSE_DIR}" && dk compose up -d)
+         grep -qs '127.0.0.1:3389:3389' "{COMPOSE_DIR}/compose.yaml" || return 1
+         vm=$(dk inspect -f '{{{{.Id}}}}={{{{.State.Running}}}}={{{{.HostConfig.PortBindings}}}}' WinApps 2>/dev/null)
+         case "$vm" in
+             '' | *127.0.0.1*) return 1 ;;
+             *=true=*) dk update --restart=no "${{vm%%=*}}" >/dev/null 2>&1; return 1 ;;
+             *) dk rm "${{vm%%=*}}" >/dev/null 2>&1 ;;
+         esac
      }}
 "#
+    )
+}
+
+/// Shell helper that starts a stopped VM, and never with ports open to the network.
+fn start_vm_fn() -> String {
+    format!(
+        r#"{close}start_vm() {{
+         if close_ports; then (cd "{COMPOSE_DIR}" && dk compose up -d); return; fi
+         dk start WinApps >/dev/null 2>&1 || (cd "{COMPOSE_DIR}" && dk compose up -d)
+     }}
+"#,
+        close = close_ports_fn()
     )
 }
 
@@ -972,7 +993,8 @@ if [ "$rc" = {no_answer} ]; then
   flock 8 2>/dev/null
   if [ "$(stat -c %Y "$VMDIR/.restarted" 2>/dev/null || echo 0)" -lt "$began" ]; then
     tell "Windows isn't responding, so it's being restarted..."
-    dk restart -t 120 WinApps >/dev/null 2>&1
+    dk stop -t 120 WinApps >/dev/null 2>&1
+    start_vm >/dev/null 2>&1
     : > "$VMDIR/.restarted"
   fi
   exec 8>&-
@@ -1117,8 +1139,10 @@ pub fn vm_idle_script() -> String {
 # ships to nobody, because the file on disk never changes again.
 IDLE_MINUTES=$([ -r {IDLE_CONF} ] && . {IDLE_CONF} 2>/dev/null; echo "${{IDLE_MINUTES:-30}}")
 IDLE=$((IDLE_MINUTES * 60))
+{docker}{close}
+# Here and not only when Windows is started: Docker can bring it back without us.
+close_ports && echo "windows-vm-idle: took away a container that was open to the network"
 [ "$IDLE" -eq 0 ] && exit 0   # 0 = never auto-stop
-{docker}
 state=$(dk inspect -f '{{{{.State.Running}}}}' WinApps 2>/dev/null || echo missing)
 [ "$state" = "true" ] || exit 0    # not running, nothing to do
 # A live FreeRDP client means an app is on screen — keep it up.
@@ -1140,10 +1164,12 @@ started=$(date -d "$(echo "$started" | cut -d' ' -f1-3)" +%s 2>/dev/null || echo
 if should_stop "$now" "$act" "$started" "$IDLE"; then
   echo "windows-vm-idle: stopping the idle Windows VM"
   dk stop -t 120 WinApps >/dev/null 2>&1 || true
+  close_ports || true
 fi
 "####,
         IDLE_CONF = IDLE_CONF,
         docker = docker_fn(),
+        close = close_ports_fn(),
         decide = idle_decision_fn(),
     )
 }
@@ -2444,7 +2470,7 @@ mod tests {
         for file in ["podman", "podman-compose", "docker", "sg", "sudo", "pgrep", "notify-send"] {
             let body = match file {
                 "podman" | "docker" => format!(
-                    "echo \"{file} $*\" >> \"$HOME/calls\"\ncase \"$*\" in\n  *Running*) echo true ;;\n  *PortBindings*) cat \"$HOME/ports\" ;;\n  \
+                    "echo \"{file} $*\" >> \"$HOME/calls\"\ncase \"$*\" in\n  *PortBindings*) cat \"$HOME/ports\" ;;\n  *Running*) echo true ;;\n  \
                      *StartedAt*) TZ=CET-1 date -d '{up}' '+%Y-%m-%d %H:%M:%S.123456789 %z CET' ;;\nesac\n"
                 ),
                 "pgrep" => "exit 1\n".into(),
@@ -2550,17 +2576,41 @@ mod tests {
                 start_vm_fn()
             )
         };
-        let (open, closed) = ("map[3389/tcp:[{ 3389}] 8006/tcp:[{ 8006}]]", "map[3389/tcp:[{127.0.0.1 3389}] 8006/tcp:[{127.0.0.1 8006}]]");
-        let look = "inspect -f {{.HostConfig.PortBindings}} WinApps";
+        let (open, closed) = ("1d=false=map[3389/tcp:[{ 3389}] 8006/tcp:[{ 8006}]]", "1d=false=map[3389/tcp:[{127.0.0.1 3389}] 8006/tcp:[{127.0.0.1 8006}]]");
+        let look = "inspect -f {{.Id}}={{.State.Running}}={{.HostConfig.PortBindings}} WinApps";
         for (backend, compose_up) in [("docker", "docker compose up -d"), ("podman", "podman-compose up -d")] {
-            let again = [format!("{backend} {look}"), format!("{backend} rm WinApps"), compose_up.into()];
+            let again = [format!("{backend} {look}"), format!("{backend} rm 1d"), compose_up.into()];
             assert_eq!(container_calls(&format!("open-{backend}"), backend, &start(&old, open), "now"), again);
             // Changed already, by a setup that was interrupted: the container is still the old one.
             let new = compose_yaml(&vm(), "p");
             assert_eq!(container_calls(&format!("half-{backend}"), backend, &start(&new, open), "now"), again);
             let just_start = [format!("{backend} {look}"), format!("{backend} start WinApps")];
             assert_eq!(container_calls(&format!("closed-{backend}"), backend, &start(&new, closed), "now"), just_start);
+
+            // Docker may start it without us, so the check for an idle one closes it as well,
+            // also where Windows is never to be stopped.
+            let idle = |compose: &str, ports: &str| {
+                start(compose, ports).replace("start_vm || exit 1", &format!("(\n{}\n) || exit 1", vm_idle_script()))
+            };
+            let calls = |name: &str, script: &str| container_calls(&format!("{name}-{backend}"), backend, script, "now");
+            let has = |calls: &[String], what: &str| calls.iter().any(|c| *c == format!("{backend} {what}"));
+            let stopped = calls("idle-open", &idle(&old, open));
+            assert!(has(&stopped, "rm 1d") && !stopped.iter().any(|c| c.contains("up -d") || c.contains("update")), "{stopped:?}");
+            let running = calls("idle-runs", &idle(&old, &open.replace("false", "true")));
+            assert!(has(&running, "update --restart=no 1d") && !running.iter().any(|c| c.contains(" rm ")), "in use: {running:?}");
+            let fine = calls("idle-closed", &idle(&new, closed));
+            assert!(!fine.iter().any(|c| c.contains(" rm ") || c.contains("update")), "{fine:?}");
         }
+    }
+
+    /// Or a container that's gone would ask you to log out and back in, every five minutes.
+    #[test]
+    fn a_container_that_isnt_there_is_no_unreachable_docker() {
+        let missing = format!("{}! dk inspect -f '{{{{.HostConfig.PortBindings}}}}' WinApps", docker_fn());
+        assert_eq!(
+            container_calls("missing", "docker", &missing, "now"),
+            ["docker inspect -f {{.HostConfig.PortBindings}} WinApps", "docker version"]
+        );
     }
 
     #[test]
@@ -2777,21 +2827,23 @@ mod tests {
         let (calls, code, _) = launched("refused", r"C:\w.exe", "echo 'Error: Windows says: not found' >&2; exit 1", &|_| ());
         assert!(errors(&calls).len() == 1 && errors(&calls)[0].contains("w.exe could not be opened.  Error: Windows says: not found"), "{calls:#?}");
         assert_eq!(code, crate::android::SAID);
-        assert!(!calls.iter().any(|c| c.contains("restart")), "only for a Windows that doesn't respond: {calls:#?}");
+        assert!(!calls.iter().any(|c| c.contains("docker stop")), "only for a Windows that doesn't respond: {calls:#?}");
 
         // Restarted once, and that's enough.
         let once = "[ -e \"$HOME/again\" ] && exit 0; : > \"$HOME/again\"; exit 3";
         let (calls, code, _) = launched("stuck", r"C:\w.exe", once, &|_| ());
         assert_eq!((errors(&calls).len(), code), (0, 0), "{calls:#?}");
-        assert_eq!(calls.iter().filter(|c| c.as_str() == "docker restart -t 120 WinApps").count(), 1, "{calls:#?}");
+        assert_eq!(calls.iter().filter(|c| c.as_str() == "docker stop -t 120 WinApps").count(), 1, "{calls:#?}");
+        let at = |what: &str| calls.iter().position(|c| c.starts_with(what)).unwrap();
+        assert!(at("docker stop") < at("docker start WinApps"), "{calls:#?}");
 
         // Another app that waited as well has just had it restarted.
         let shared = ": > \"$HOME/.local/share/manifest-os/windows-vm/.restarted\"; ".to_string() + once;
         let (calls, code, _) = launched("shared", r"C:\w.exe", &shared, &|_| ());
-        assert!(code == 0 && !calls.iter().any(|c| c.contains("restart -t")), "{calls:#?}");
+        assert!(code == 0 && !calls.iter().any(|c| c.contains("stop -t")), "{calls:#?}");
 
         let (calls, _, _) = launched("dead", r"C:\w.exe", "exit 3", &|_| ());
-        assert_eq!(calls.iter().filter(|c| c.contains("restart -t")).count(), 1, "{calls:#?}");
+        assert_eq!(calls.iter().filter(|c| c.contains("stop -t")).count(), 1, "{calls:#?}");
         assert!(errors(&calls).len() == 1 && errors(&calls)[0].contains("even after a restart"), "{calls:#?}");
     }
 
@@ -2866,7 +2918,7 @@ mod tests {
         //     starts, so it answers while Windows is still downloading and says
         //     nothing whatsoever about the guest.
         assert!(!s.contains("storage/windows.boot"), "windows.boot only exists after a stop: {s}");
-        assert!(!s.contains("3389"), "docker publishes 3389 before Windows listens: {s}");
+        assert!(!s.replace(&close_ports_fn(), "").contains("3389"), "docker publishes 3389 before Windows listens: {s}");
         // The container's own start time has to reach the decision — the rest
         // of the rule is exercised against a clock in
         // `the_idle_decision_holds_up_against_a_clock`.
