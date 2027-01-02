@@ -403,6 +403,11 @@ pub fn apply(d: &Resolved, ctx: &Ctx) -> Result<()> {
     if d.window_manager {
         crate::session::apply(d.key, &d.display_name.to_lowercase(), ctx)?;
     }
+    match wallet(std::fs::read_to_string(WALLET_PATH).ok().as_deref(), &d.packages) {
+        Some(true) => ctx.write_root(WALLET_PATH, WALLET)?,
+        Some(false) => ctx.sudo("rm", &["-f", WALLET_PATH])?,
+        None => {}
+    }
 
     // Software-rendering fallback for virtual / 3D-less GPUs. DESKTOP_BASE
     // makes llvmpipe/lavapipe *available*, but availability isn't selection: a
@@ -437,6 +442,24 @@ fn chosen_in_debian(dm: &DisplayManager, ctx: &Ctx) -> Result<()> {
         _ => return Ok(()),
     };
     ctx.write_root("/etc/X11/default-display-manager", &format!("{program}\n"))
+}
+
+const WALLET_PATH: &str = "/etc/xdg/kwalletrc";
+
+/// KDE apps, such as Dolphin, save passwords in KDE's wallet, which comes with
+/// them. Beside gnome-keyring it can't be opened: saving a password fails, and
+/// nothing says so. Without its own store it uses the one that's running.
+const WALLET: &str = "# Managed by Manifest OS: KDE apps save passwords in gnome-keyring, which logging\n\
+                      # in unlocks.\n[KSecretD]\nEnabled=false\n";
+
+/// Whether to write [`WALLET`] (`Some(true)`) or take it away, given what's there
+/// now. Plasma keeps its own wallet, and someone's own file stays.
+fn wallet(there: Option<&str>, packages: &[String]) -> Option<bool> {
+    let ours = |text: &str| text.starts_with("# Managed by Manifest OS");
+    match packages.iter().any(|p| p == "gnome-keyring") {
+        true => there.is_none_or(ours).then_some(true),
+        false => there.is_some_and(ours).then_some(false),
+    }
 }
 
 const GPU_FALLBACK_PATH: &str = "/etc/profile.d/manifest-gpu-fallback.sh";
@@ -1118,6 +1141,17 @@ mod tests {
         assert!(greetd_command(Some("  "), None, "niri-session").starts_with("tuigreet "));
         // it sits inside a TOML basic string
         assert_eq!(greetd_command(Some(r#"sh -c "x\y""#), None, ""), r#"sh -c \"x\\y\""#);
+    }
+
+    #[test]
+    fn kde_apps_use_the_keyring_that_login_unlocks() {
+        for (desktop, theirs) in [("niri", true), ("sway", true), ("i3", true), ("gnome", true), ("cinnamon", true), ("plasma", false)] {
+            let packages = resolve(&manifest_with_desktop(desktop)).unwrap().unwrap().packages;
+            assert_eq!(wallet(None, &packages), theirs.then_some(true), "{desktop}");
+            // Left by another desktop, it's renewed or taken away.
+            assert_eq!(wallet(Some(WALLET), &packages), Some(theirs), "{desktop}");
+            assert_eq!(wallet(Some("[Wallet]\nEnabled=false\n"), &packages), None, "{desktop}");
+        }
     }
 
     #[test]

@@ -1136,6 +1136,11 @@ older sign they still look for. It's left out where `http_proxy` or the like is
 set, because Chromium and Electron would then ignore the proxy. Start such an
 app with `--password-store=gnome-libsecret` there.
 
+KDE apps, such as Dolphin, bring a wallet of their own, which can't be opened
+beside `gnome-keyring`: saving a password failed without a word. So on every
+desktop that has `gnome-keyring`, `/etc/xdg/kwalletrc` has them save in that.
+Plasma keeps its wallet, and a file of your own there is left alone.
+
 A config of your own decides whether to run it, so a setup with its own shell can
 go its own way. (i3 and Openbox start it wherever autostart entries run. A
 `~/.config/autostart/manifest-session.desktop` of your own replaces that one.) A
